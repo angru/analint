@@ -225,7 +225,7 @@ input to proof planning. Read `model.attempts` for subsequent projections,
 reduced graphs, and backend decisions. A capped run can still explain its
 dependencies because closure construction does not require a completed search.
 
-**Unreleased (#68, recovery diagnostics).** Use
+**0.4.0 (#68, recovery diagnostics).** Use
 `analint check PATH --check QUERY --explain-recovery` for a terminal explanation
 of a sliced `NoDeadEnd` check. JSON includes these details in `queries[].model`.
 The final entry of `attempts` identifies the native deciding graph. Earlier
@@ -465,7 +465,7 @@ an explanation in `message`: the root is invalid under model invariants and was
 not expanded. Native traces retain that root with zero steps; TLC includes its
 number and explanation without state snapshots.
 
-**Unreleased (#78).** `NoDeadEnd` prefers a legal state from which recovery is impossible
+**0.4.0 (#78).** `NoDeadEnd` prefers a legal state from which recovery is impossible
 (`query.dead_end`). If all dead ends are invalid, it reports the first invalid
 state (`query.invalid_state`). Both choices follow breadth-first order, giving
 a shortest trace within the chosen class. Invalid states are identified by

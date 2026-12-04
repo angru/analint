@@ -508,7 +508,7 @@ One-sided saturation applies to effect results and `Create`, before postconditio
 The opposite bound, exclusive bounds and `values` remain checked after clamping.
 Initial snapshots and event payloads are validated without clamping.
 
-### Boolean predicate values (unreleased)
+### Boolean predicate values
 
 `BoolValue(predicate)` turns a DSL predicate into an ordinary boolean operand.
 It also accepts a bare boolean field. This lets a parameterized action update

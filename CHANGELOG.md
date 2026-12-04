@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-04
+
 ### Added
 
 - `explore --observed-values` reports field and presence values found during

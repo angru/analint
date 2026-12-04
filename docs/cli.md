@@ -28,12 +28,35 @@ The overall verdict includes all of these stages.
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
 | `--max-states N` | Override canonical and query budgets with a positive integer |
 | `--no-slice` | Use whole-model exploration instead of property slices |
+| `--fast` | Try exact symbolic exploration with the optional native BDD engine |
 | `--tlc` | Hand supported INCONCLUSIVE properties to TLC |
 | `--tlc-timeout SECONDS` | Timeout per exported TLC check, at least 1 second; default unlimited |
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
 
 Scenario/tag filters select scenario execution; they do not turn the command
 into a scenario-only validation that skips invariants, flows or queries.
+
+### Exact symbolic checks
+
+```bash
+analint check ./my-spec --fast
+```
+
+The symbolic backend checks finite models using binary decision diagrams (BDDs)
+and replays reported traces through the transition kernel. It supports
+`--check` and uses the normal sliced verdict as its reference. JSON reports mark
+its results with `backend: "fast"`.
+
+On first use, analint builds its bundled C source with the system compiler on
+macOS and Linux. It keeps the library in a private per-user cache. Set
+`ANALINT_FAST_CACHE_DIR` to choose an owned, mode-0700 directory. Compiler
+or library failures produce a warning and use the standard checker.
+
+An unsupported slice or an exhausted symbolic resource limit uses the standard
+checker for that slice. `--max-states` applies to that fallback.
+`--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
+`--cache` and the `--explain-*` options. Use `analint trace` for standard
+checker traces.
 
 ### Selecting checks over one model
 
@@ -166,7 +189,7 @@ PASS, including the effect of `--strict`.
 | `exploration` | Findings encountered while exploring transitions |
 | `summary` | Aggregated counts, including inconclusive and unchecked invariants |
 
-Property results can include `slice`, `elapsed_ms` and `backend: "tlc"`.
+Property results can include `slice`, `elapsed_ms` and a `backend` of `"tlc"` or `"fast"`.
 `elapsed_ms` measures incremental work for that property; shared exploration is
 charged to its first consumer, and invariant retries are included. Query timing
 includes safety attempts (even discarded attempts) and action coverage requested
@@ -341,6 +364,7 @@ and it never appears in a failed scenario. Verdicts and statuses are unchanged.
 | `flow.` | `flow.step_not_run`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
 | `query.` | `query.invalid`, `query.invalid_root`, `query.invalid_state`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
+| `fast.` | `fast.unavailable`, `fast.replay_failed` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
 
 ## show

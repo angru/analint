@@ -23,7 +23,7 @@ from functools import lru_cache
 from itertools import product
 from math import prod
 from time import perf_counter
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
@@ -68,6 +68,10 @@ from analint.validator.slicing import (
 )
 from analint.validator.state_checks import InvariantPlan
 from analint.validator.structural import _collect_field_refs, _describe
+
+if TYPE_CHECKING:
+    from analint.backends.fast.check import FastRun
+
 
 StateKey = bytes
 Query = Reachable | Unreachable | AlwaysHolds | NoDeadEnd | DeadActions
@@ -1251,26 +1255,7 @@ def _run_query(
             firing_proofs=firing_proofs if dead_actions else None,
         )
         if dead_actions:
-            result = _eval_dead_actions_sliced(qid, spec, per_action)
-            if firing_proofs:
-                from analint.validator.derived_proof import root_source
-
-                result.model = {
-                    "relation": (
-                        "under-approx: replayed"
-                        if result.status == QueryStatus.PASS
-                        else "exact"
-                        if result.status == QueryStatus.FAIL
-                        else None
-                    ),
-                    "system_id": spec.id,
-                    "view_id": None,
-                    "proof_rule": "projection",
-                    "root_source": root_source(query),
-                    "root_numbers": list(range(1, len(initials) + 1)),
-                    "attempts": firing_proofs,
-                }
-            return result
+            return _dead_actions_result(query, spec, per_action, firing_proofs, initials)
         recovery = None
         if isinstance(query, NoDeadEnd):  # a closed lock creates dead ends
             piece = analysis.predicate_slice(
@@ -1763,6 +1748,7 @@ def verify_invariants(
     analysis: SliceAnalysis | None = None,
     explorations: dict[str, Exploration] | None = None,
     all_actions: bool = True,
+    fast_run: FastRun | None = None,
 ) -> tuple[list[InvariantResult], Exploration | None]:
     """Verify every world invariant over the reachable states of the canonical
     model (or only ``invariants`` when supplied, without changing constraints).
@@ -1815,10 +1801,20 @@ def verify_invariants(
 
         pending = []
         proved = {}
+        trusted = set()
         probes = {}
         for inv in targets:
             started = perf_counter()
             piece = analysis.invariant_slice(inv, unconstrained=True, reasons=analysis.explain(inv))
+            if fast_run is not None:
+                symbolic = fast_run.invariant(inv, analysis, piece, initials, max_states)
+                if symbolic is not None:
+                    result, proved_without_pruning = symbolic
+                    result.elapsed_ms = (perf_counter() - started) * 1000
+                    proved[id(inv)] = result
+                    if proved_without_pruning:
+                        trusted.add(id(inv))
+                    continue
             probe = attempt(inv, analysis, piece, initials, max_states)
             if probe is not None:
                 probes[id(inv)] = probe
@@ -1836,6 +1832,7 @@ def verify_invariants(
                     _retain_exact_statistics(result, analysis, piece, initials, max_states)
                     result.elapsed_ms = (perf_counter() - started) * 1000
                     proved[id(inv)] = result
+                    trusted.add(id(inv))
                     explorations[inv.id] = probe.graph
                     continue
             exp, used = explore_slice(
@@ -1855,7 +1852,7 @@ def verify_invariants(
             if result.status == QueryStatus.PASS:
                 analysis.trusted.add(id(inv))
             checked.append((inv, result, used, exp))
-        analysis.trusted.update(proved)
+        analysis.trusted.update(trusted)
         # Phase 2: a FAIL is true of the whole model only on an exact slice.
         results_by_target = dict(proved)
         for inv, result, used, exp in checked:
@@ -1886,9 +1883,10 @@ def verify_invariants(
             results_by_target[id(inv)] = result
         # defects parity with the full canonical exploration (see cover_actions)
         if all_actions:
-            coverage = cover_actions(analysis, initials, max_states, cache, canonical=True)
+            cover = fast_run.cover if fast_run is not None else cover_actions
+            coverage = cover(analysis, initials, max_states, cache, canonical=True)
             for inv in targets:
-                if id(inv) not in proved:
+                if id(inv) not in probes or id(inv) not in proved:
                     continue
                 piece = analysis.invariant_slice(
                     inv, unconstrained=True, reasons=analysis.explain(inv)
@@ -2583,6 +2581,35 @@ def _eval_dead_actions(query: DeadActions, qid: str, exp: Exploration, spec: Spe
     )
 
 
+def _dead_actions_result(
+    query: DeadActions,
+    spec: Spec,
+    per_action: dict[int, Exploration],
+    firing_proofs: list[dict],
+    initials: list[dict],
+) -> QueryResult:
+    result = _eval_dead_actions_sliced(query.id or type(query).__name__, spec, per_action)
+    if firing_proofs:
+        from analint.validator.derived_proof import root_source
+
+        result.model = {
+            "relation": (
+                "under-approx: replayed"
+                if result.status == QueryStatus.PASS
+                else "exact"
+                if result.status == QueryStatus.FAIL
+                else None
+            ),
+            "system_id": spec.id,
+            "view_id": None,
+            "proof_rule": "projection",
+            "root_source": root_source(query),
+            "root_numbers": list(range(1, len(initials) + 1)),
+            "attempts": firing_proofs,
+        }
+    return result
+
+
 def _eval_dead_actions_sliced(
     qid: str, spec: Spec, per_action: dict[int, Exploration]
 ) -> QueryResult:
@@ -2598,7 +2625,7 @@ def _eval_dead_actions_sliced(
         elif action.id not in exp.fired:
             (undecided if exp.capped else dead).append(action.id)
     distinct = {id(exp): exp for exp in per_action.values()}.values()
-    explored = sum(len(exp.states) for exp in distinct)
+    explored = sum(exp.state_count for exp in distinct)
     findings = []
     if dead:
         findings.append(

@@ -108,6 +108,9 @@ def check(
         min=1,
         help="Override every exploration budget (canonical and per query) for this run",
     ),
+    fast: bool = typer.Option(
+        False, "--fast", help="Try the exact symbolic engine before stock exploration"
+    ),
     no_slice: bool = typer.Option(
         False,
         "--no-slice",
@@ -150,6 +153,8 @@ def check(
     if compact and format != OutputFormat.json:
         raise typer.BadParameter("requires --format json", param_hint="--compact")
     try:
+        if fast and explain_recovery:
+            raise SelectionError("--fast is incompatible with --explain-recovery")
         result = validate(
             path,
             checks=checks,
@@ -163,6 +168,7 @@ def check(
             tlc=tlc,
             tlc_timeout=tlc_timeout,
             cache=cache,
+            fast=fast,
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

@@ -155,6 +155,7 @@ def validate(
     checks: list[str] | None = None,
     explain_slice: bool = False,
     explain_work: bool = False,
+    fast: bool = False,
 ) -> ValidationResult:
     """``checks`` selects flow/query/invariant ids (or KIND:ID). None retains
     the full check; [] or unknown/ambiguous ids raise SelectionError. Selection
@@ -172,7 +173,10 @@ def validate(
     slice (``validator/tlc_fallback.py``, research/36 R6).
 
     ``cache`` memoises explorations on disk (``validator/exploration_cache.py``):
-    the result is the one a fresh run gives."""
+    the result is the one a fresh run gives.
+
+    ``fast`` tries exact symbolic verification before stock exploration. The
+    state budget applies only to checks using stock."""
     prepared = prepare_model(path, what_if=extra)
     return _validate_prepared(
         prepared,
@@ -186,6 +190,7 @@ def validate(
         cache=cache,
         explain_slice=explain_slice,
         explain_work=explain_work,
+        fast=fast,
     )
 
 
@@ -202,6 +207,7 @@ def validate_spec(
     cache: bool = False,
     explain_slice: bool = False,
     explain_work: bool = False,
+    fast: bool = False,
 ) -> ValidationResult:
     """Verify a reusable Spec with invocation-only selection/settings.
 
@@ -221,6 +227,7 @@ def validate_spec(
         cache=cache,
         explain_slice=explain_slice,
         explain_work=explain_work,
+        fast=fast,
     )
 
 
@@ -237,6 +244,7 @@ def _validate_prepared(
     cache: bool = False,
     explain_slice: bool = False,
     explain_work: bool = False,
+    fast: bool = False,
     decided: dict[str, Exploration] | None = None,
 ) -> ValidationResult:
     from analint.validator.exploration_cache import use_store
@@ -245,6 +253,12 @@ def _validate_prepared(
         raise SelectionError("max_states must be a positive integer")
     if tlc_timeout is not None and tlc_timeout <= 0:
         raise SelectionError("tlc_timeout must be positive")
+    if fast and (
+        not sliced or tlc or tlc_timeout is not None or cache or explain_slice or explain_work
+    ):
+        raise SelectionError(
+            "--fast is incompatible with --no-slice, --tlc, --tlc-timeout, --cache and --explain-*"
+        )
     with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
         result = _run_checks(
             prepared,
@@ -258,6 +272,7 @@ def _validate_prepared(
             cache,
             decided,
             explain_slice,
+            fast,
         )
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
@@ -276,6 +291,7 @@ def _run_checks(
     cache: bool,
     decided: dict[str, Exploration] | None,
     explain_slice: bool,
+    fast: bool,
 ) -> ValidationResult:
     spec, load_errors = prepared.spec, prepared.load_errors
 
@@ -300,6 +316,22 @@ def _run_checks(
 
     work = current_work.get()
     selection = select_checks(spec, checks, scenario_ids, tags)
+    fast_run = None
+    if fast and (selection.invariants or selection.queries):
+        from analint.backends.fast.check import FastRun
+        from analint.backends.fast.native import NativeUnavailable, load
+
+        try:
+            fast_run = FastRun(load(), selected=checks is not None)
+        except NativeUnavailable as exc:
+            result.exploration_findings.append(
+                Finding(
+                    Severity.WARNING,
+                    f"spec:{spec.id}",
+                    f"fast unavailable, using stock: {exc}",
+                    Code.FAST_UNAVAILABLE,
+                )
+            )
     safety_proofs: dict[str, SafetyProof] = {}
     probe_ms: dict[str, float] = {}
     derived_attempts = {}
@@ -315,14 +347,19 @@ def _run_checks(
             started = perf_counter()
             if work is not None:
                 work.query_phase(query)
-            proof = prove_query(
-                query,
-                spec,
-                probe_analysis,
-                max_states=max_states,
-                tlc=tlc,
-                tlc_timeout=tlc_timeout,
-            )
+            if fast_run is None:
+                proof = prove_query(
+                    query,
+                    spec,
+                    probe_analysis,
+                    max_states=max_states,
+                    tlc=tlc,
+                    tlc_timeout=tlc_timeout,
+                )
+            else:
+                from analint.backends.fast.check import prove_safety
+
+                proof = prove_safety(fast_run, query, spec, probe_analysis, max_states)
             probe_ms[query.id] = (perf_counter() - started) * 1000
             if proof is not None:
                 if probe_analysis.reasons is not None:
@@ -354,6 +391,8 @@ def _run_checks(
             "tlc_timeout": tlc_timeout,
             "cache": cache,
         }
+        if fast:
+            result.selection["options"]["fast"] = True
         result.selection["budgets"] = {
             "canonical": max_states or spec.max_states,
             "queries": {
@@ -455,6 +494,7 @@ def _run_checks(
                 analysis=analysis,
                 explorations=native_graphs,
                 all_actions=verification_scope is None,
+                fast_run=fast_run,
             )
             if work is not None and native_graphs is not None:
                 for checked in result.invariant_results:
@@ -471,7 +511,8 @@ def _run_checks(
             )
 
             if analysis is not None and canonical_initials is not None:
-                cover_actions(
+                cover = fast_run.cover if fast_run is not None else cover_actions
+                cover(
                     analysis,
                     canonical_initials,
                     max_states or spec.max_states,
@@ -516,20 +557,37 @@ def _run_checks(
                 if work is not None:
                     work.query_phase(query)
                 native_graphs = decided if decided is not None or work is None else {}
-                query_result = run_query(
-                    query,
-                    spec,
-                    explorations,
-                    max_states=max_states,
-                    analysis=analysis,
-                    explorations=native_graphs,
-                    initial_state=initial_state,
-                    coverage_actions=(
-                        verification_scope.actions_for([f"query:{query.id}"])
-                        if verification_scope is not None
-                        else None
-                    ),
+                actions = (
+                    verification_scope.actions_for([f"query:{query.id}"])
+                    if verification_scope is not None
+                    else None
                 )
+                query_result = None
+                if fast_run is not None and analysis is not None and initial_state[0] is not None:
+                    from analint.backends.fast.check import run_query_fast
+
+                    started = perf_counter()
+                    query_result = run_query_fast(
+                        fast_run,
+                        query,
+                        analysis,
+                        initial_state[0],
+                        query_budget(query, spec.max_states, max_states),
+                        explorations,
+                        actions,
+                    )
+                    setup_ms += (perf_counter() - started) * 1000
+                if query_result is None:
+                    query_result = run_query(
+                        query,
+                        spec,
+                        explorations,
+                        max_states=max_states,
+                        analysis=analysis,
+                        explorations=native_graphs,
+                        initial_state=initial_state,
+                        coverage_actions=actions,
+                    )
                 if work is not None and native_graphs is not None:
                     work.link(f"query:{query.id}", native_graphs.get(query.id))
                 del native_graphs
@@ -579,6 +637,9 @@ def _run_checks(
                 else None
             ),
         )
+
+    if fast_run is not None:
+        result.exploration_findings.extend(fast_run.warnings)
 
     if verification_scope is not None:
         verification_scope.collect(result, explorations, analysis)

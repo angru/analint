@@ -510,6 +510,7 @@ class FastRun:
                     canonical=canonical,
                     actions=tuple(missing),
                     limit_projection_work=limit_projection_work,
+                    assessed=frozenset(covered),
                 )
             )
         return covered

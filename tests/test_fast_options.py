@@ -364,3 +364,31 @@ def test_earlier_checks_do_not_use_up_the_limit_of_later_ones():
         result = validate_spec(spec, fast=True)
         assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "fast")] * 16
         assert sum(q.elapsed_ms for q in result.query_results) > 10
+
+
+def test_stock_fallback_can_rely_on_actions_assessed_symbolically():
+    class A(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+
+    class B(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+        price: float = 0.5
+
+    class C(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+        flag: bool = False
+
+    spec = Spec(
+        id="partial",
+        name="Partial coverage",
+        actions=[
+            Action(id="a0", pre=[A.v < 2, B.price < 0.7], effect=[Add(B.v, 1), Set(B.price, 1.5)]),
+            Action(id="a1", effect=[Add(C.v, 1), Set(C.flag, True)]),
+            Action(id="a2", effect=[Add(C.v, 1), Set(B.price, 1.5)]),
+            Action(id="a3", pre=[A.v < 2], effect=[Add(A.v, 1)]),
+        ],
+        invariants=[Invariant(And(C.v <= 3, C.v <= 3), id="bounded")],
+        max_states=40,
+    )
+    assert _statuses(validate_spec(spec)) == {"bounded": "PASS"}
+    assert _statuses(validate_spec(spec, fast=True)) == {"bounded": "PASS"}

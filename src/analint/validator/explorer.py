@@ -1485,10 +1485,12 @@ def cover_actions(
     actions: tuple[Action, ...] | None = None,
     firing_proofs: list[dict] | None = None,
     limit_projection_work: bool = False,
+    assessed: frozenset[int] = frozenset(),
 ) -> dict[int, Exploration]:
     """Explore the requested actions in their own slices to assess defects and
     fireability. With no subset, this is the sliced counterpart of one full
-    exploration. Results are keyed by id(action)."""
+    exploration. Results are keyed by id(action). ``assessed`` holds the ids of
+    actions the caller has already assessed, so a projection can rely on them."""
     from analint.validator.derived_proof import (
         _witness_budget,
         cover_defects,
@@ -1500,7 +1502,7 @@ def cover_actions(
     actions = tuple(analysis.spec.actions) if actions is None else actions
     root_key = (analysis.roots_key(initials), max_states, canonical)
     require_firing = firing_proofs is not None
-    key = (*root_key, tuple(map(id, actions)), require_firing, limit_projection_work)
+    key = (*root_key, tuple(map(id, actions)), require_firing, limit_projection_work, assessed)
     if key not in analysis.covered:
         # largest slices first, so the nested ones reuse their explorations
         pieces = []
@@ -1557,7 +1559,7 @@ def cover_actions(
                     proofs[identity] = proof
             return proofs[identity]
 
-        requested = {id(action) for action in actions}
+        requested = assessed.union(map(id, actions))
 
         def projected(action: Action, piece: Slice, *, retry: bool = False) -> Exploration | None:
             proof = prove(action, retry=retry)

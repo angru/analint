@@ -278,8 +278,9 @@ path and retry up to three times. Each round lists its retained and newly
 added fields. For a projected safety PASS with transition-only blockers,
 independent clean action coverage can clear the blockers. The attempt
 lists those actions in `covered_transition_actions`.
-A `Reachable` proof requires an error-free
-covering scan and a concrete witness from each legal root. The check's trace
+A `Reachable` proof requires a concrete witness from each admissible root;
+speculative predicate errors on a projected graph trigger an exact-slice retry
+so only real reachable errors are reported as query warnings. The check's trace
 is concrete. `DeadActions` can use replayed action-entry witnesses alongside
 exact results for other actions. Transition defects require independent
 coverage after a firing witness. Each action has its own coverage obligation.

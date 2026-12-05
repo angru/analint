@@ -50,6 +50,7 @@ LARGE_SCAN_MODELS = {
 def _interpreted_scan(exp, predicate, *, collect_matches=False):
     """Reference scan using the applicability and evaluation loop from fb04fc6."""
     scan = explorer._Scan()
+    error_states = {}
     refs = explorer._collect_field_refs(predicate)
     for idx, key in enumerate(exp.order):
         ctx = explorer.decode_state(key)
@@ -63,9 +64,11 @@ def _interpreted_scan(exp, predicate, *, collect_matches=False):
                 if scan.first_match is None:
                     scan.first_match = key
         except Exception as exc:
-            message = f"evaluation error: {exc} [at: {explorer._trace_str(exp.trace_to(key))}]"
-            if message not in scan.errors:
-                scan.errors.append(message)
+            error_states.setdefault(str(exc), key)
+    scan.errors = [
+        f"evaluation error: {error} [at: {explorer._trace_str(exp.trace_to(key))}]"
+        for error, key in error_states.items()
+    ]
     return scan
 
 
@@ -128,7 +131,7 @@ def test_query_scan_reuses_slot_decoding(monkeypatch):
 
 def test_query_scan_preserves_late_errors_and_escaped_codes(monkeypatch):
     class ZAccount(Entity):
-        divisor: int = 1
+        divisor: int | None = 1
 
     class Earlier(Entity):
         value: int = 0
@@ -141,7 +144,7 @@ def test_query_scan_preserves_late_errors_and_escaped_codes(monkeypatch):
     for value in range(escape + 1):
         explorer._intern(layout_id, 0, (value,))
     graph = explorer.Exploration()
-    for idx, (value, divisor) in enumerate([(0, 1), (1, 0), (escape, 0)]):
+    for idx, (value, divisor) in enumerate([(0, 1), (1, 0), (escape, None)]):
         key = explorer.state_key(
             {ZAccount: ZAccount(divisor=divisor), Earlier: Earlier(value=value)}
         )
@@ -149,9 +152,9 @@ def test_query_scan_preserves_late_errors_and_escaped_codes(monkeypatch):
 
     scan = explorer._scan_states(graph, 1 // ZAccount.divisor == 1)
     assert scan.first_match == graph.keys[0]
-    assert len(scan.errors) == 2
-    assert all("division" in error for error in scan.errors)
-    assert "step_2" in scan.errors[-1]
+    first, escaped = scan.errors
+    assert "division by zero" in first and "[at: step_1]" in first
+    assert "requires numeric operands" in escaped and "[at: step_1 → step_2]" in escaped
 
 
 def test_restricted_context_preserves_quantification_and_presence():

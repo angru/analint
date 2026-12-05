@@ -25,6 +25,7 @@ from analint import (
     Sum,
 )
 from analint.query import describe, spec_overview
+from analint.reporter.base import Code, Severity
 from analint.validator.exploration_cache import digest
 from analint.validator.explorer import (
     build_canonical_initials,
@@ -105,8 +106,14 @@ def test_absent_required_slots_can_be_created_with_explicit_values():
     assert result.status == "PASS"
     assert result.trace == ["create"]
     unguarded = run_query(Reachable(a.value == 2, id="unsafe"), spec, {})
-    assert unguarded.status == "FAIL"
-    assert "is absent" in unguarded.findings[0].message
+    assert unguarded.status == "PASS"
+    assert unguarded.trace == ["create"]
+    assert any(
+        f.code == Code.QUERY_EVALUATION_ERROR
+        and f.severity == Severity.WARNING
+        and "is absent" in f.message
+        for f in unguarded.findings
+    )
 
 
 def test_initial_relation_can_mix_explicit_presence_and_finite_field_roots():

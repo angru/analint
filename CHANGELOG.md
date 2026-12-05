@@ -9,6 +9,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- `Reachable` now passes once every admissible root has a concrete witness path,
+  keeping any observed predicate evaluation errors visible as
+  `query.evaluation_error` `WARNING` diagnostics (which still fail `--strict`).
+  Uncovered roots remain `INCONCLUSIVE` on capped or excluded graphs and `FAIL`
+  (retaining error diagnostics) on complete graphs, across stock (sliced and
+  whole-model), `--fast`, and TLA+/TLC. (#116)
 - Parameterized action `where=` clauses reject state-dependent field reads. Use `pre=` for those conditions. (#120)
 - Top-level `Action.pre` is now order-independent for slot presence: a positive
   `Present(slot)` conjunct anywhere in `pre` (including top-level `And(...)`)

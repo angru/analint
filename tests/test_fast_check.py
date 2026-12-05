@@ -360,14 +360,20 @@ def test_reading_an_absent_slot():
     result = run_fast(spec)
     assert statuses(result) == {
         "error": "FAIL",
-        "witness_and_error": "FAIL",
+        "witness_and_error": "PASS",
         "guards": "PASS",
         "vacuous_forall": "PASS",
-        "empty_min": "FAIL",
+        "empty_min": "PASS",
         "empty_sum": "PASS",
         "never": "NOT_CHECKED",
         "later": "PASS",
     }
+    for qid in ("witness_and_error", "empty_min"):
+        qr = next(q for q in result.query_results if q.query_id == qid)
+        assert any(
+            f.code == Code.QUERY_EVALUATION_ERROR and f.severity == Severity.WARNING
+            for f in qr.findings
+        )
     assert defects(result) == {(Code.EVALUATION_ERROR, "action:careless")}
 
 
@@ -415,6 +421,30 @@ def test_an_invariant_violation_does_not_prune_queries():
         "inv": "FAIL",
     }
     assert defects(result) == {(Code.INVARIANT_VIOLATED, "invariant:inv")}
+
+
+@pytest.mark.parametrize("mode", ["stock", "whole", "fast"])
+@pytest.mark.parametrize(
+    "goal, verdict, severity", [(2, "PASS", Severity.WARNING), (129, "FAIL", Severity.ERROR)]
+)
+def test_reachable_reports_repeated_evaluation_error_once(mode, goal, verdict, severity):
+    class CounterState(Entity):
+        n: int = Field(0, ge=0, le=128)
+
+    n = CounterState.n
+    up = Action(id="up", pre=[n < 128], effect=[Add(n, 1)])
+    spec = model(up, queries=[Reachable(Or(n == goal, 1 // (n - n) == 7), id="reach")])
+    result = run_fast(spec) if mode == "fast" else validate_spec(spec, sliced=mode == "stock")
+
+    [query] = result.query_results
+    assert query.status == result.verdict == verdict
+    assert query.states_explored == 129
+    if mode == "fast" and not ORACLE:
+        assert query.backend == "fast"
+    [error] = [f for f in query.findings if f.code == Code.QUERY_EVALUATION_ERROR]
+    assert error.severity == severity
+    assert error.location == "query:reach"
+    assert "(initial state)" in error.message
 
 
 def test_reachable_means_from_every_root_and_unreachable_from_none():
@@ -514,10 +544,22 @@ def test_the_full_graph_may_overturn_a_pass_stock_decided_on_a_prefix():
     query = Reachable(Or(Free.n == 2, 1 // (Free.n - 18) == 7), id="q")
     error = model(up, queries=[query], max_states=5)
     defect = model(up, over, queries=[Reachable(Free.n == 2, id="q")], max_states=5)
-    for spec, status in ((error, "FAIL"), (defect, "PASS")):
-        assert validate_spec(spec).verdict == "PASS"
-        result = run_fast(spec)
-        assert (statuses(result), result.verdict) == ({"q": status}, "FAIL")
+
+    prefix_error = validate_spec(error)
+    assert prefix_error.verdict == "PASS"
+    assert not any(
+        f.code == Code.QUERY_EVALUATION_ERROR for f in prefix_error.query_results[0].findings
+    )
+    full_error = run_fast(error)
+    assert (statuses(full_error), full_error.verdict) == ({"q": "PASS"}, "PASS")
+    assert any(
+        f.code == Code.QUERY_EVALUATION_ERROR and f.severity == Severity.WARNING
+        for f in full_error.query_results[0].findings
+    )
+
+    assert validate_spec(defect).verdict == "PASS"
+    full_defect = run_fast(defect)
+    assert (statuses(full_defect), full_defect.verdict) == ({"q": "PASS"}, "FAIL")
 
 
 def test_an_infinite_model_terminates_without_a_proof():

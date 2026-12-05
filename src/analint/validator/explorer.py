@@ -2119,7 +2119,7 @@ class _Scan:
     first_match: StateKey | None = None
     matches: array = dc_field(default_factory=lambda: array("i"))
     applicable: int = 0
-    errors: list = dc_field(default_factory=list)
+    errors: list[str] = dc_field(default_factory=list)
 
 
 def _query_contexts(exp: Exploration, predicate: Predicate, required: frozenset) -> Iterator[dict]:
@@ -2165,6 +2165,7 @@ def _query_contexts(exp: Exploration, predicate: Predicate, required: frozenset)
 
 def _scan_states(exp: Exploration, predicate: Predicate, *, collect_matches: bool = False) -> _Scan:
     scan = _Scan()
+    seen_errors: set[str] = set()
     required = frozenset(field_context_key(ref) for ref in _collect_field_refs(predicate, {}))
     check = None
     contexts = _query_contexts(exp, predicate, required)
@@ -2181,9 +2182,12 @@ def _scan_states(exp: Exploration, predicate: Predicate, *, collect_matches: boo
                 if scan.first_match is None:
                     scan.first_match = key
         except Exception as exc:
-            message = f"evaluation error: {exc} [at: {_trace_str(exp.trace_to(key))}]"
-            if message not in scan.errors:
-                scan.errors.append(message)
+            error = str(exc)
+            if error not in seen_errors:
+                seen_errors.add(error)
+                scan.errors.append(
+                    f"evaluation error: {error} [at: {_trace_str(exp.trace_to(key))}]"
+                )
     return scan
 
 
@@ -2256,20 +2260,24 @@ def _eval_reachable(
     text = query.label or _describe(query.predicate)
     multi_root = expect_reachable and len(exp.roots) > 1
     scan = _scan_states(exp, query.predicate, collect_matches=multi_root)
-    if scan.errors:
+    if scan.errors and not expect_reachable:
         return _model_error_result(qid, kind, exp, scan.errors)
     if scan.applicable == 0:
         return _never_applicable_result(qid, kind, exp, text)
     found = scan.first_match
+    error_warnings = [
+        Finding(Severity.WARNING, f"query:{qid}", p, Code.QUERY_EVALUATION_ERROR)
+        for p in scan.errors
+    ]
 
     if multi_root:
         reached = _co_reachable(exp, scan.matches)
         missing = next((root for root in exp.roots if not reached[exp.index[root]]), None)
         if missing is not None:
             if exp.capped:
-                return _inconclusive(qid, kind, exp)
+                return _inconclusive(qid, kind, exp, extra_findings=error_warnings)
             if exp.excluded:
-                return _excluded_actions_result(qid, kind, exp)
+                return _excluded_actions_result(qid, kind, exp, extra_findings=error_warnings)
             return QueryResult(
                 query_id=qid,
                 kind=kind,
@@ -2286,6 +2294,10 @@ def _eval_reachable(
                         Code.NOT_REACHABLE,
                     ),
                     *_origin_findings(exp, missing, qid),
+                    *[
+                        Finding(Severity.ERROR, f"query:{qid}", p, Code.QUERY_EVALUATION_ERROR)
+                        for p in scan.errors
+                    ],
                 ],
             )
 
@@ -2308,6 +2320,7 @@ def _eval_reachable(
                         Code.WITNESS,
                     ),
                     *_origin_findings(exp, found, qid),
+                    *error_warnings,
                 ],
             )
         return QueryResult(
@@ -2329,10 +2342,12 @@ def _eval_reachable(
         )
 
     if exp.capped:
-        return _inconclusive(qid, kind, exp)
+        return _inconclusive(qid, kind, exp, extra_findings=error_warnings)
     if exp.excluded:
-        return _excluded_actions_result(qid, kind, exp)
+        return _excluded_actions_result(qid, kind, exp, extra_findings=error_warnings)
     if expect_reachable:
+        if scan.errors:
+            return _model_error_result(qid, kind, exp, scan.errors)
         return QueryResult(
             query_id=qid,
             kind=kind,
@@ -2662,7 +2677,9 @@ def _cap_hint(exp: Exploration, *, tlc: bool) -> str:
     return "raise max_states" + (", or decide it with --tlc" if tlc else "")
 
 
-def _inconclusive(qid: str, kind: str, exp: Exploration) -> QueryResult:
+def _inconclusive(
+    qid: str, kind: str, exp: Exploration, *, extra_findings: Iterable[Finding] = ()
+) -> QueryResult:
     tlc = kind in {"Reachable", "Unreachable", "AlwaysHolds"}
     return QueryResult(
         query_id=qid,
@@ -2675,12 +2692,15 @@ def _inconclusive(qid: str, kind: str, exp: Exploration) -> QueryResult:
                 f"query:{qid}",
                 f"state space exceeded max_states={len(exp.states)} — {_cap_hint(exp, tlc=tlc)}",
                 Code.BUDGET_EXHAUSTED,
-            )
+            ),
+            *extra_findings,
         ],
     )
 
 
-def _excluded_actions_result(qid: str, kind: str, exp: Exploration) -> QueryResult:
+def _excluded_actions_result(
+    qid: str, kind: str, exp: Exploration, *, extra_findings: Iterable[Finding] = ()
+) -> QueryResult:
     return QueryResult(
         query_id=qid,
         kind=kind,
@@ -2694,7 +2714,8 @@ def _excluded_actions_result(qid: str, kind: str, exp: Exploration) -> QueryResu
                 + ", ".join(sorted(exp.excluded))
                 + "] were excluded from exploration, so the transition relation is incomplete",
                 Code.EXCLUDED_ACTIONS,
-            )
+            ),
+            *extra_findings,
         ],
     )
 

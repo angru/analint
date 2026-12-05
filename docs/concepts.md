@@ -59,10 +59,16 @@ queries must satisfy their requirement for **every** admissible root; for
 `Reachable`, each root must have a path to a matching state. A trace records which
 root it starts from. For a passing multi-root `Reachable`, the trace is one
 representative witness; the verdict checks every root, including paths that
-merge. A complete failure identifies an initial state with no path (a native
-trace has that root and zero steps). Missing paths under a capped or excluded
-transition relation remain INCONCLUSIVE. TLC checks projected roots separately;
-its state count sums those runs, and its timeout applies to each export.
+merge. A concrete witness from every root establishes `PASS` even if another
+reachable state hits a predicate evaluation error; any observed error stays
+visible as a `query.evaluation_error` warning (causing `--strict` to fail).
+A complete failure identifies an initial state with no path (a native
+trace has that root and zero steps) and retains any evaluation-error
+diagnostic. Missing paths under a capped or excluded transition relation
+remain INCONCLUSIVE (retaining any observed evaluation-error warning). TLC
+checks projected roots separately and runs a separate error scan when
+presence-dependent reads can fail; its witness state count sums the witness
+runs, and its timeout applies to each export.
 
 Every declared initial state is expanded normally for queries, even if it
 violates a world invariant. Invariant violations and evaluation errors fail their
@@ -208,8 +214,11 @@ Invariants are pure checks in TLA+ as well: they do not prune transitions. See
 The exporter mirrors the transition kernel and refuses constructs it cannot
 represent. Unsupported exports and timeouts leave the property INCONCLUSIVE.
 Current fallback supports invariants and `Reachable`, `Unreachable` and
-`AlwaysHolds`; `NoDeadEnd` and `DeadActions` are not exported. Floats,
-`Min`/`Max` and unsafe absent-slot reads are examples of export restrictions.
+`AlwaysHolds`; `NoDeadEnd` and `DeadActions` are not exported. For `Reachable`,
+witness discovery and presence-error scanning use separate targets so an early
+absent-slot error does not mask a valid witness. Floats, `Min`/`Max`, variable
+divisors, and unsafe non-`Reachable` absent-slot reads are examples of export
+restrictions.
 **0.1.0:** emitted payload constraints use the same post-state, nullable and
 non-clamping rules as native verification. A transition defect found by TLC makes
 the run FAIL; the target property's status can remain INCONCLUSIVE when TLC stops

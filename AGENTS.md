@@ -126,6 +126,10 @@ evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
 ### Scenario execution order (scenario_runner.py)
 
 1. World invariants (skipped when `given` lacks the referenced entities) + `action.pre`
+   (top-level positive `Present(slot)` conjuncts and `Set`/`Add`/`Subtract`/`Delete`
+   targets guard reads of that slot across `pre`, rejecting absent slots cleanly;
+   `Create` keeps its occupied-target check after `pre`; other unguarded scoped
+   reads warn structurally and stay evaluation defects)
 2. Terminal guard: entity whose lifecycle field is terminal must not be touched by effects
 3. Effects applied **simultaneously**: all right-hand sides resolved against the *pre*-state
 4. `action.post` + invariants re-checked against the post-state
@@ -307,8 +311,11 @@ is a predicate AST node. Quantifiers and aggregates range only over present
 slots. Empty-domain semantics: ForAll=true, Exists=false, Count/Sum=0,
 Min/Max=evaluation error. Scenario slots omitted from `given` are absent;
 explorer defaults remain present for backwards compatibility. Reading or
-modifying an absent slot is rejected. `Present` is state-dependent and is
-allowed in `pre`, not static `where`.
+modifying an absent slot is rejected when guarded (either via a positive
+`Present(slot)` conjunct anywhere in top-level `Action.pre`, local
+`Implies`/`And` short-circuit, or as a `Set`/`Add`/`Subtract`/`Delete` target);
+other unguarded reads of an absent slot warn structurally and fail as evaluation
+errors. `Present` is state-dependent and is allowed in `pre`, not static `where`.
 
 Since 0.0.4: `Scope(..., initially_present=False)` opts into absent
 canonical/query defaults. Explicit present/absent snapshots override the policy;

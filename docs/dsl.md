@@ -226,9 +226,18 @@ absent, while exploration defaults them to present unless overridden.
 
 Ordinary field reads and writes need a present slot. `Create` requires absence,
 `Delete` requires presence; a mismatch rejects the action before effects. Keys
-never grow dynamically. Guard a possibly absent field read with
-`And(Present(ref), ref.field == value)` so absence does not cause an evaluation
-error.
+never grow dynamically.
+
+In `Action.pre`, the top-level precondition list is a conjunction for presence:
+a positive `Present(ref)` conjunct anywhere in `pre` (including top-level
+`And(...)`), or targeting `ref` with `Set`, `Add`, `Subtract` or `Delete` in
+`effect`, guarantees `ref` is present for its reads across `pre`. `Create` does
+not imply pre-state presence, `Present` under `Not` or `Or` guards nothing on
+its own, and `Implies` / quantifiers retain their local short-circuit rules.
+Other unguarded reads of a scoped slot emit a structural warning and raise an
+evaluation error when the slot is absent. In invariants and queries, guard
+possibly absent reads explicitly with `And(Present(ref), ref.field == value)`
+or `Implies(Present(ref), ...)`.
 
 ### Declared keys and initial presence
 
@@ -536,10 +545,12 @@ deposit = Action(
 
 CARD sets the flag; WALLET preserves its previous value. Every effect RHS reads
 the pre-state, including predicates inside `BoolValue`. `Create` fields use the
-same rule; emitted payload templates still read the post-state. Scope Params,
-quantifiers and presence guards bind normally. Reading an absent instance without
-a guard remains an evaluation defect. References inside the predicate participate
-in model closure, impact reports, slicing and cache identity.
+same rule; emitted payload templates still read the post-state. Scope Params, quantifiers and presence guards bind normally. In `Action.pre`,
+positive `Present(slot)` conjuncts and `Set`/`Add`/`Subtract`/`Delete` targets
+guard reads of those slots regardless of condition order; reading any other
+absent instance without a guard warns statically and remains an evaluation
+defect. References inside the predicate participate in model closure, impact
+reports, slicing and cache identity.
 
 Use `True`/`False` directly for constants. `BoolValue` does not accept Python
 callbacks or coerce Python truthiness. A raw predicate in `Set` remains invalid:

@@ -116,7 +116,11 @@ invariants are checks, never state-space filters.
 
 An action cannot modify **any field** of an entity whose lifecycle is terminal,
 or delete that terminal entity. Two effects writing the same field are a
-structural error. Reading or modifying an absent scoped instance is rejected.
+structural error. In `Action.pre`, top-level positive `Present(slot)` conjuncts
+and `Set`/`Add`/`Subtract`/`Delete` targets imply presence for their slot
+reads regardless of order (so an absent slot rejects cleanly); other unguarded
+reads of an absent scoped instance warn statically and remain evaluation defects,
+and `Create`'s occupied-target check remains after `pre`.
 
 `Expect.FAIL` passes only for an intended pre-execution rejection. An effect
 error, failed postcondition or failed `then` assertion is still a failed scenario.

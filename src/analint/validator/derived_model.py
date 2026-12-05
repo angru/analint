@@ -7,6 +7,7 @@ from typing import Any
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.predicate import _And
+from analint.models.quantifier import Present
 from analint.models.root import Spec
 from analint.models.scope import InstanceRef, context_key_label
 from analint.validator.kernel import _has_plain_copy
@@ -22,7 +23,12 @@ from analint.validator.slicing import (
     _Unsliceable,
     _whole_slot,
 )
-from analint.validator.structural import _collect_field_refs
+from analint.validator.structural import (
+    _collect_field_refs,
+    _implied_effect_present,
+    _implied_pre_present,
+    _unguarded_scoped_reads,
+)
 
 
 def _label(var: Var) -> str:
@@ -210,7 +216,25 @@ def derive(
                             "reason": "writes only erased fields",
                         }
                     )
-            actions.append(action.model_copy(update={"pre": pre, "effect": effects}))
+            projected_action = action.model_copy(update={"pre": pre, "effect": effects})
+            dropped_present = _implied_effect_present(action) - _implied_pre_present(
+                projected_action
+            )
+            if dropped_present:
+                pre_safe = frozenset(_implied_pre_present(projected_action))
+                missing_guards = sorted(
+                    {
+                        ref.instance
+                        for pred in pre
+                        for ref in _unguarded_scoped_reads(pred, pre_safe)
+                        if ref.instance in dropped_present and (ref.instance, PRESENT) in variables
+                    },
+                    key=context_key_label,
+                )
+                if missing_guards:
+                    pre.extend(Present(slot) for slot in missing_guards)
+                    projected_action = action.model_copy(update={"pre": pre, "effect": effects})
+            actions.append(projected_action)
         dropped.extend(
             {"location": f"invariant:{inv.id}", "reason": "not a transition constraint"}
             for inv in spec.invariants

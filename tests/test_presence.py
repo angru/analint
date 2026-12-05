@@ -6,15 +6,20 @@ from analint import (
     Absent,
     Action,
     AlwaysHolds,
+    And,
     Bound,
     Count,
+    Delete,
     Entity,
     Exists,
     Expect,
     Field,
     ForAll,
+    Implies,
     Max,
     Min,
+    Not,
+    Or,
     Param,
     Present,
     Reachable,
@@ -25,7 +30,7 @@ from analint import (
     Sum,
     Unreachable,
 )
-from analint.reporter.base import Severity
+from analint.reporter.base import Code, Severity
 from analint.validator.explorer import run_query
 from analint.validator.rule_checker import evaluate
 from analint.validator.scenario_runner import run_scenario
@@ -233,3 +238,46 @@ def test_presence_targets_are_structurally_validated():
     assert any("outside a quantifier" in finding.message for finding in errors)
     assert any("more than one Scope" in finding.message for finding in errors)
     assert any("where= only filters parameterized" in finding.message for finding in errors)
+
+
+def test_declarative_pre_presence_guards_and_warnings():
+    and_reversed = Action(id="and_reversed", pre=[And(alice.balance >= 0, Present(alice))])
+    implies_guarded = Action(
+        id="implies_guarded", pre=[Implies(Present(alice), alice.balance >= 0)]
+    )
+    or_unguarded = Action(id="or_unguarded", pre=[Or(Present(alice), alice.balance >= 0)])
+    not_unguarded = Action(id="not_unguarded", pre=[Not(Present(alice)), alice.balance >= 0])
+    delete_post_read = Action(
+        id="delete_post_read", effect=[Delete(alice)], post=[alice.balance == 0]
+    )
+    spec = Spec(
+        id="s",
+        name="S",
+        entities=[Account],
+        scopes=[accounts],
+        actions=[and_reversed, implies_guarded, or_unguarded, not_unguarded, delete_post_read],
+    )
+    warnings = [
+        f
+        for f in validate_structural(spec)
+        if f.severity == Severity.WARNING and f.code == Code.SCOPE_MISUSE
+    ]
+    warned_locs = {f.location for f in warnings}
+    assert "action:and_reversed" not in warned_locs
+    assert "action:implies_guarded" not in warned_locs
+    assert {
+        "action:or_unguarded",
+        "action:not_unguarded",
+        "action:delete_post_read",
+    } <= warned_locs
+
+    assert run_scenario(
+        Scenario(id="s1", name="s1", action=and_reversed, given=[], expected=Expect.FAIL), spec
+    ).passed
+    assert run_scenario(Scenario(id="s2", name="s2", action=implies_guarded, given=[]), spec).passed
+    assert not run_scenario(
+        Scenario(id="s3", name="s3", action=or_unguarded, given=[], expected=Expect.FAIL), spec
+    ).passed
+    assert not run_scenario(
+        Scenario(id="s4", name="s4", action=not_unguarded, given=[], expected=Expect.FAIL), spec
+    ).passed

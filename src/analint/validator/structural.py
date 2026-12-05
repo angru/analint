@@ -220,6 +220,52 @@ def validate_structural(spec: Spec) -> list[Finding]:
             findings.extend(_check_pred_refs(pred, spec.entities, spec.events, loc, spec.scopes))
             findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
 
+        pre_safe = frozenset(_implied_pre_present(action))
+        created = {
+            e.target
+            for e in action.effect
+            if isinstance(e, Create) and isinstance(e.target, InstanceRef)
+        }
+        deleted = {
+            e.target
+            for e in action.effect
+            if isinstance(e, Delete) and isinstance(e.target, InstanceRef)
+        }
+        post_safe = frozenset((pre_safe - deleted) | created)
+        unguarded: list[InstanceField] = []
+        for pred in action.pre:
+            unguarded.extend(_unguarded_scoped_reads(pred, pre_safe))
+        for effect in action.effect:
+            if isinstance(effect, Set):
+                unguarded.extend(_unguarded_operand_reads(effect.value, pre_safe))
+            elif isinstance(effect, (Add, Subtract)):
+                unguarded.extend(_unguarded_operand_reads(effect.amount, pre_safe))
+            elif isinstance(effect, Create):
+                for value in effect.fields.values():
+                    unguarded.extend(_unguarded_operand_reads(value, pre_safe))
+        for pred in action.post:
+            unguarded.extend(_unguarded_scoped_reads(pred, post_safe))
+        for emitted in action.emits:
+            if not isinstance(emitted, type):
+                for value in emitted.__dict__.values():
+                    unguarded.extend(_unguarded_operand_reads(value, post_safe))
+        seen_unguarded: set[tuple[InstanceRef, str]] = set()
+        for ref in unguarded:
+            if scoped_entities.get(ref.entity_cls) is not ref.instance.scope:
+                continue
+            marker = (ref.instance, ref.field_name)
+            if marker in seen_unguarded:
+                continue
+            seen_unguarded.add(marker)
+            findings.append(
+                warn(
+                    Code.SCOPE_MISUSE,
+                    loc,
+                    f"unguarded read of {ref!r} — require Present({ref.instance!r}) "
+                    f"or target it with Set/Add/Subtract/Delete",
+                )
+            )
+
         # emits: classes or payload templates (Event instances)
         for emitted in action.emits:
             event_cls = emitted if isinstance(emitted, type) else type(emitted)
@@ -1608,6 +1654,89 @@ def _collect_field_refs(
     elif isinstance(pred, _Present):
         pass
     return refs
+
+
+def _asserted_present(pred: Any) -> set[InstanceRef]:
+    """Slots positively asserted by Present(slot) in a top-level conjunction."""
+    if isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
+        return {pred.target}
+    if isinstance(pred, _And):
+        out: set[InstanceRef] = set()
+        for expr in pred.exprs:
+            out.update(_asserted_present(expr))
+        return out
+    return set()
+
+
+def _implied_effect_present(action: Action) -> set[InstanceRef]:
+    """Scoped slots targeted by Set/Add/Subtract/Delete (all require pre-state presence)."""
+    out: set[InstanceRef] = set()
+    for effect in action.effect:
+        if isinstance(effect, (Set, Add, Subtract)) and isinstance(effect.field, InstanceField):
+            out.add(effect.field.instance)
+        elif isinstance(effect, Delete) and isinstance(effect.target, InstanceRef):
+            out.add(effect.target)
+    return out
+
+
+def _implied_pre_present(action: Action) -> set[InstanceRef]:
+    """Slots guaranteed present across Action.pre by positive Present(...) or effect targets."""
+    present = _implied_effect_present(action)
+    for pred in action.pre:
+        present.update(_asserted_present(pred))
+    return present
+
+
+def _unguarded_scoped_reads(
+    pred: Any, safe: frozenset[InstanceRef] = frozenset()
+) -> list[InstanceField]:
+    """Scoped InstanceField reads not locally guarded by Present(...) or Implies(...)."""
+    reads: list[InstanceField] = []
+    if isinstance(pred, _And):
+        local_safe = set(safe)
+        for expr in pred.exprs:
+            reads.extend(_unguarded_scoped_reads(expr, frozenset(local_safe)))
+            local_safe.update(_asserted_present(expr))
+    elif isinstance(pred, _Or):
+        for expr in pred.exprs:
+            reads.extend(_unguarded_scoped_reads(expr, safe))
+    elif isinstance(pred, _Not):
+        reads.extend(_unguarded_scoped_reads(pred.expr, safe))
+    elif isinstance(pred, _Implies):
+        reads.extend(_unguarded_scoped_reads(pred.left, safe))
+        reads.extend(_unguarded_scoped_reads(pred.right, safe | _asserted_present(pred.left)))
+    elif isinstance(pred, (_ForAll, _Exists)):
+        reads.extend(_unguarded_scoped_reads(pred.predicate, safe))
+    elif isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
+        reads.extend(_unguarded_operand_reads(pred.left, safe))
+        reads.extend(_unguarded_operand_reads(pred.right, safe))
+    elif isinstance(pred, _In):
+        reads.extend(_unguarded_operand_reads(pred.operand, safe))
+        for value in pred.values:
+            reads.extend(_unguarded_operand_reads(value, safe))
+    elif isinstance(pred, (_IsNull, _IsNotNull)):
+        reads.extend(_unguarded_operand_reads(pred.operand, safe))
+    return reads
+
+
+def _unguarded_operand_reads(
+    operand: Any, safe: frozenset[InstanceRef] = frozenset()
+) -> list[InstanceField]:
+    if isinstance(operand, BoolValue):
+        return _unguarded_scoped_reads(operand.predicate, safe)
+    if isinstance(operand, InstanceField):
+        return [] if operand.instance in safe else [operand]
+    if isinstance(operand, _Count):
+        return _unguarded_scoped_reads(operand.predicate, safe)
+    if isinstance(operand, (_Sum, _Min, _Max)):
+        return _unguarded_operand_reads(operand.operand, safe)
+    if isinstance(operand, _Lookup):
+        return _unguarded_operand_reads(operand.selector, safe)
+    if isinstance(operand, _BinaryExpr):
+        return _unguarded_operand_reads(operand.left, safe) + _unguarded_operand_reads(
+            operand.right, safe
+        )
+    return []
 
 
 def _describe_operand(op: Any) -> str:

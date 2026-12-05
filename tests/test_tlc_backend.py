@@ -26,6 +26,7 @@ from analint import (
     Invariant,
     Lifecycle,
     Not,
+    Or,
     Present,
     Scope,
     Set,
@@ -264,6 +265,43 @@ def test_reading_a_slot_that_may_be_absent_is_refused():
         export_tla(spec, initials, target=Target("never", And(a.taken == True, Present(a))))  # noqa: E712
     with pytest.raises(ExportError, match="absent"):
         export_tla(spec, initials, target=Target("never", a.taken == True))  # noqa: E712
+
+    # Action.pre treats top-level Present(slot) and Set/Add/Subtract/Delete targets as guards
+    for pre in (
+        [a.taken == False, Present(a)],  # noqa: E712
+        [And(a.taken == False, Present(a))],  # noqa: E712
+    ):
+        spec_pre = Spec(
+            id="s",
+            name="s",
+            entities=[Seat],
+            scopes=[seats],
+            actions=[Action(id="make", effect=[Create(a)]), Action(id="check", pre=pre)],
+        )
+        export_tla(spec_pre, initials, target=Target("always", True))
+    spec_target = Spec(
+        id="s",
+        name="s",
+        entities=[Seat],
+        scopes=[seats],
+        actions=[
+            Action(id="make", effect=[Create(a)]),
+            Action(id="take", pre=[a.taken == False], effect=[Set(a.taken, True)]),  # noqa: E712
+        ],
+    )
+    export_tla(spec_target, initials, target=Target("always", True))
+    spec_or = Spec(
+        id="s",
+        name="s",
+        entities=[Seat],
+        scopes=[seats],
+        actions=[
+            Action(id="make", effect=[Create(a)]),
+            Action(id="bad", pre=[Or(Present(a), a.taken == False)]),  # noqa: E712
+        ],
+    )
+    with pytest.raises(ExportError, match="absent"):
+        export_tla(spec_or, initials, target=Target("always", True))
 
 
 def test_check_tlc_decides_what_the_budget_left_open(tmp_path):

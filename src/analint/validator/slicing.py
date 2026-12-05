@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from collections import deque
 from copy import copy
+from copyreg import dispatch_table
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -72,7 +73,7 @@ from analint.models.query import DeadActions, NoDeadEnd, Reachable
 from analint.models.root import Query, Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label, is_present
 from analint.models.value import is_literal_operand
-from analint.validator.kernel import Outcome, step
+from analint.validator.kernel import Outcome, _has_plain_copy, step
 from analint.validator.rule_checker import evaluate
 
 if TYPE_CHECKING:
@@ -450,7 +451,7 @@ class SliceAnalysis:
     def __init__(self, spec: Spec, *, explain_slice: bool = False) -> None:
         self.reasons: dict[int, SliceReasons] | None = {} if explain_slice else None
         self.spec = spec
-        self.state_limit_vars: set[Var] = set()
+        self.state_limit_reads: list[tuple[Predicate, set[Var]]] = []
         lock_fields: dict[type, list[str]] = {}
         for lc in spec.lifecycles:
             if lc.terminal:
@@ -480,13 +481,28 @@ class SliceAnalysis:
         self.flags: dict[Var, bool] = {}
         self.disablers: dict[Var, set[int]] = {}
         try:
+            limit_vars: set[Var] = set()
             for pred in spec.explore_states:
-                _pred_vars(pred, self.state_limit_vars)
+                reads: set[Var] = set()
+                _pred_vars(pred, reads)
+                self.state_limit_reads.append((pred, reads))
+                limit_vars.update(reads)
+            self.global_limit_vars = (
+                limit_vars
+                if limit_vars
+                and any(not _has_plain_copy(cls) or cls in dispatch_table for cls in spec.entities)
+                else set()
+            )
+            self.action_limit_vars: dict[int, set[Var]] = {}
             for action in spec.actions:
                 self.action_vars[id(action)], self.lock_vars[id(action)] = _action_vars(
                     action, lock_fields
                 )
-                for var in _action_writes(action):
+                writes = _action_writes(action)
+                self.action_limit_vars[id(action)] = set().union(
+                    *(reads for _, reads in self.state_limit_reads if reads & writes)
+                )
+                for var in writes:
                     self.writers.setdefault(var, []).append(action)
             for inv in spec.invariants:
                 found: set[Var] = set()
@@ -758,12 +774,17 @@ class SliceAnalysis:
         reading the flag would see the difference, hence ``keep``."""
         in_actions = {id(a) for a in actions}
         variables: set[Var] = set()
-        work = list(seed | self.state_limit_vars)
+        # A root already satisfies every state limit. Only an action writing
+        # one of a limit's inputs can change its outcome on a candidate edge.
+        limit_vars = self.global_limit_vars.union(
+            *(self.action_limit_vars[id(action)] for action in actions)
+        )
+        work = list(seed | limit_vars)
         if reasons is not None:
             reasons.mode = "slice"
             reasons.links.clear()
             reasons.fields(seed, "property", "property_reads")
-            reasons.fields(self.state_limit_vars, "spec:explore_states", "exploration_limit")
+            reasons.fields(limit_vars, "spec:explore_states", "exploration_limit")
         while work:
             var = work.pop()
             if var in variables:
@@ -785,6 +806,8 @@ class SliceAnalysis:
                     in_actions.add(id(action))
                     deps = self.action_vars[id(action)]
                     work.extend(deps)
+                    limits = self.action_limit_vars[id(action)]
+                    work.extend(limits)
                     if locks:
                         work.extend(self.lock_vars[id(action)])
                     if reasons is not None:
@@ -792,6 +815,7 @@ class SliceAnalysis:
                         writes = _action_writes(action)
                         reasons.fields(writes, member, "action_writes")
                         reasons.fields(deps - writes, member, "action_reads")
+                        reasons.fields(limits, "spec:explore_states", "exploration_limit")
                         if locks:
                             reasons.fields(self.lock_vars[id(action)], member, "terminal_lock")
         return Slice(

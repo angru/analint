@@ -117,12 +117,14 @@ def derive(
             if target_ids
             else _guard_vars(predicate)
         )
-        variables.update(retain | analysis.state_limit_vars)
+        variables.update(retain)
         if not variables:
             return None
+        state_limits: set[int] = set()
         while True:
             previous = set(variables)
             writers = {id(action) for var in previous for action in analysis.writers.get(var, ())}
+            writes: set[Var] = set()
             for action in spec.actions:
                 if id(action) not in writers and id(action) not in target_ids:
                     continue
@@ -130,6 +132,7 @@ def derive(
                     targets = _effect_vars(effect)
                     if not targets & variables:
                         continue
+                    writes.update(targets)
                     variables.update(targets)
                     if isinstance(effect, Set):
                         _operand_vars(effect.value, variables)
@@ -144,14 +147,18 @@ def derive(
                             for lc in spec.lifecycles
                             if lc.entity_cls is _entity_cls(key)
                         )
-                for limit in action.explore_pre:
-                    _pred_vars(limit, variables)
                 for post in action.post:
                     _pred_vars(post, variables)
                 for emitted in action.emits:
                     if not isinstance(emitted, type):
                         for value in emitted.__dict__.values():
                             _operand_vars(value, variables)
+            # A state limit can affect an edge only if a retained effect can
+            # change one of its inputs. Keep the entire predicate in that case.
+            for index, (_, reads) in enumerate(analysis.state_limit_reads):
+                if reads & writes:
+                    state_limits.add(index)
+                    variables.update(reads)
             variables.update(
                 {(key, PRESENT) for key, _ in variables if isinstance(key, InstanceRef)}
             )
@@ -218,7 +225,25 @@ def derive(
                             "reason": "writes only erased fields",
                         }
                     )
-            projected_action = action.model_copy(update={"pre": pre, "effect": effects})
+            # Like a business guard, a source limit with erased inputs may be
+            # relaxed for supporting writers. Obligations retain all inputs.
+            explore_pre = []
+            for index, limit in enumerate(action.explore_pre, 1):
+                missing = _guard_vars(limit) - variables
+                if not missing:
+                    explore_pre.append(limit)
+                    continue
+                dropped_guards.setdefault(action.id, []).append((limit, missing))
+                dropped.append(
+                    {
+                        "location": location,
+                        "element": f"explore_pre[{index}]",
+                        "reason": "reads erased fields",
+                    }
+                )
+            projected_action = action.model_copy(
+                update={"pre": pre, "effect": effects, "explore_pre": explore_pre}
+            )
             dropped_present = _implied_effect_present(action) - _implied_pre_present(
                 projected_action
             )
@@ -235,7 +260,7 @@ def derive(
                 )
                 if missing_guards:
                     pre.extend(Present(slot) for slot in missing_guards)
-                    projected_action = action.model_copy(update={"pre": pre, "effect": effects})
+                    projected_action = projected_action.model_copy(update={"pre": pre})
             actions.append(projected_action)
         dropped.extend(
             {"location": f"invariant:{inv.id}", "reason": "not a transition constraint"}
@@ -244,7 +269,17 @@ def derive(
     except _Unsliceable:
         return None
     return Projection(
-        spec.model_copy(update={"actions": actions, "invariants": []}),
+        spec.model_copy(
+            update={
+                "actions": actions,
+                "invariants": [],
+                "explore_states": [
+                    pred
+                    for index, (pred, _) in enumerate(analysis.state_limit_reads)
+                    if index in state_limits
+                ],
+            }
+        ),
         frozenset(variables),
         dropped,
         dropped_guards,

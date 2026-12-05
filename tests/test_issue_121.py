@@ -26,6 +26,7 @@ from analint import (
     Implies,
     In,
     NoDeadEnd,
+    Not,
     Param,
     Reachable,
     Scenario,
@@ -37,7 +38,9 @@ from analint.backends.tlc import TlcUnavailable, find_tlc
 from analint.reporter.base import Code, Severity, ValidationResult
 from analint.reporter.json_reporter import result_to_dict
 from analint.reporter.terminal import report_terminal
+from analint.validator.derived_model import derive
 from analint.validator.engine import validate, validate_spec
+from analint.validator.slicing import SliceAnalysis
 
 GRAPH_ENGINES = ("sliced", "whole", "fast", "tlc-sliced", "tlc-whole")
 RECOVERY_ENGINES = ("sliced", "whole", "fast")
@@ -191,6 +194,64 @@ def test_cut_edges_change_recovery_and_fired_actions(run, state_limit):
 
 class Signal(Entity):
     open: bool = False
+
+
+def test_limit_dependencies_follow_retained_writes():
+    class Ledger(Entity):
+        entries: int = 0
+
+    advance = Action(
+        id="advance",
+        effect=[Set(Account.balance, 2)],
+        **{"explore_pre": [Signal.open]},
+    )
+    log_entry = Action(id="log_entry", effect=[Add(Ledger.entries, 1)])
+    query = Unreachable(Account.balance == 2, id="balance_is_capped")
+    spec = Spec(
+        id="ledger",
+        name="Independent sampling limits",
+        actions=[advance, log_entry],
+        queries=[query],
+        **{"explore_states": [Account.balance <= 1, Ledger.entries <= 100]},
+    )
+    analysis = SliceAnalysis(spec)
+    exact = analysis.predicate_slice(query.predicate)
+    assert exact.summary()["fields"] == ["Account.balance", "Signal.open"]
+    assert [action.id for action in exact.actions] == ["advance"]
+
+    projection = derive(analysis, query.predicate, exact)
+    assert projection is not None
+    assert projection.fields == ["Account.balance"]
+    assert projection.spec.explore_states[0] is spec.explore_states[0]
+    assert len(projection.spec.explore_states) == 1
+    assert not projection.spec.actions[0].explore_pre
+    proof = report(validate_spec(spec, checks=[query.id], max_states=8))[query.id]
+    assert proof["status"] == "PASS"
+    assert proof["states_explored"] == 1
+
+
+def test_unchanged_state_limits_preserve_short_circuit_order():
+    class Divisor(Entity):
+        value: int = 1
+
+    zero = Action(id="zero", effect=[Set(Divisor.value, 0)])
+    query = Unreachable(Divisor.value == 0, id="nonzero")
+    limits = [Not(Signal.open), Divisor.value > 0, 1 // Divisor.value >= 1]
+    spec = Spec(
+        id="divisor",
+        name="Ordered state limits",
+        actions=[zero],
+        queries=[query],
+        **{"explore_states": limits},
+    )
+    assert validate_spec(spec).verdict == "PASS"
+
+    # The same candidate produces an evaluation error if its first changed
+    # predicate reads the denominator before the zero check can cut the edge.
+    reordered = spec.model_copy(update={"explore_states": [limits[0], limits[2], limits[1]]})
+    result = validate_spec(reordered)
+    assert result.verdict == "FAIL"
+    assert any(f.code == Code.EXPLORATION_LIMIT_ERROR for f in result.exploration_findings)
 
 
 @pytest.mark.parametrize("run", GRAPH_ENGINES, indirect=True)

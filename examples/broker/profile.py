@@ -165,10 +165,12 @@ documents_need_a_profile = Invariant(
 
 verification_can_complete = Reachable(Client.tier == Tier.FULL, max_states=BUDGET)
 final_rejection_can_happen = Reachable(Client.identity_doc == DocStatus.LOCKED, max_states=BUDGET)
-# P7: a lock is never a dead end — support reopens it. Termination (a later
-# increment) is the one deliberate way out of verification.
+# P7: a lock is never a dead end — support reopens it. Terminated clients
+# are outside the scope; active clients can always still reach FULL tier.
 verification_never_stuck = NoDeadEnd(
-    Or(Client.tier == Tier.FULL, Client.status == ClientStatus.TERMINATED), max_states=BUDGET
+    goal=Client.tier == Tier.FULL,
+    where=Client.status != ClientStatus.TERMINATED,
+    max_states=BUDGET,
 )
 
 # ── scenarios ────────────────────────────────────────────────────────────────

@@ -141,9 +141,10 @@ finite model, but cannot close an unbounded domain.
 `trace` follows the property exploration used by `check`; `trace --no-slice`
 selects the whole-model path. `explore` always explores the whole model for its
 chosen roots. Sliced traces keep out-of-slice fields at their root values.
-`NoDeadEnd` evaluates only the transition graph and its goal, independent of world
-invariants, so sliced and whole-model `NoDeadEnd` checks share the same recovery
-relation over their reachable transitions.
+`NoDeadEnd` evaluates only the transition graph, its goal, and any `where`
+selector, independent of world invariants, so sliced and whole-model
+`NoDeadEnd` checks share the same recovery relation over their reachable
+transitions.
 
 **Since 0.0.3:** `check --cache` persists explorations by a digest of the slice,
 roots, budget and engine source. An unchanged slice can reuse work across runs;
@@ -195,8 +196,12 @@ an unbounded or incomplete model into a proven system.
 
 ## Recoverability and scope boundaries
 
-`NoDeadEnd(goal=...)` asks whether a path to the goal exists from every reachable
-state. A system can satisfy this while repeatedly choosing a loop and never
+`NoDeadEnd(goal=..., *, where=None)` asks whether a path to the goal exists from
+every reachable state selected by `where` (or every reachable state when `where`
+is omitted). `where` selects only the states carrying the recovery obligation;
+intermediate paths and goal states can lie outside `where`. A complete check
+whose `where` scope selects no reachable states fails with `query.vacuous`. A
+system can satisfy `NoDeadEnd` while repeatedly choosing a loop and never
 finishing. The query establishes **recoverability**, not liveness, fairness or
 termination of every execution.
 

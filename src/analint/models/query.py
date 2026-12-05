@@ -71,10 +71,11 @@ class AlwaysHolds:
 
 @dataclass
 class NoDeadEnd:
-    """From every reachable state, `goal` must still be achievable.
+    """From every reachable state selected by `where`, `goal` must still be achievable.
 
     The classic softlock detector: fails with a trace to the first reachable
-    state from which no path to the goal exists.
+    selected state from which no path to the goal exists. Omitting `where`
+    selects every reachable state.
     """
 
     goal: Predicate
@@ -84,9 +85,12 @@ class NoDeadEnd:
     label: str = ""
     max_states: int | None = None  # inherit Spec.max_states when omitted
     initial: Initial | None = None
+    where: Predicate | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         self.goal = normalize_predicate(self.goal)
+        if self.where is not None:
+            self.where = normalize_predicate(self.where)
 
 
 @dataclass

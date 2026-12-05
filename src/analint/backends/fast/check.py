@@ -128,16 +128,29 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
         bdd.ensure()
         return result
 
-    def witness(states: int, expected: bool | None) -> Witness:
+    def witness(
+        states: int,
+        expected: bool | None,
+        target_pred: Any = predicate,
+        *,
+        scope_pred: Any = None,
+    ) -> Witness:
         found = graph.witness(states)
         try:
-            actual = evaluate(predicate, found.context)
+            actual = evaluate(target_pred, found.context)
         except Exception as exc:
             if expected is not None:
                 raise ReplayError("symbolic query witness failed evaluation") from exc
         else:
             if actual is not expected:
                 raise ReplayError("symbolic query witness evaluated differently on replay")
+        if scope_pred is not None:
+            try:
+                in_scope = evaluate(scope_pred, found.context)
+            except Exception as exc:
+                raise ReplayError("symbolic query scope failed evaluation on replay") from exc
+            if in_scope is not True:
+                raise ReplayError("symbolic query witness evaluated outside scope on replay")
         return found
 
     def origin(found: Witness) -> str:
@@ -167,19 +180,42 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
             raise Unsupported("excluded actions prevent a symbolic safety proof")
         return result
     if isinstance(query, NoDeadEnd):
+        where_yes = where_no = where_matches = 0
+        if query.where is not None:
+            scope_label = _describe(query.where)
+            if any(
+                field_var(ref)[0] not in graph.present_keys
+                for ref in _collect_field_refs(query.where)
+            ):
+                return fail(Code.QUERY_VACUOUS, f"'scope where {scope_label}' was never evaluable")
+            where_yes, where_no = graph.circuits.predicate(query.where)
+            where_matches = bdd.both(graph.reached, where_yes)
+            where_errors = bdd.both(graph.reached, bdd.either(where_yes, where_no) ^ 1)
+            bdd.ensure()
+            if where_errors:
+                found = witness(where_errors, None, query.where)
+                return fail(Code.QUERY_EVALUATION_ERROR, f"evaluation error [at: {origin(found)}]")
         if graph.excluded:
             raise Unsupported("excluded actions prevent a symbolic recovery check")
+        if query.where is not None and not where_matches:
+            return fail(
+                Code.QUERY_VACUOUS,
+                f"scope where '{_describe(query.where)}' selected no reachable states",
+            )
         if not matches:
             return fail(Code.GOAL_UNREACHABLE, f"goal '{label}' is not reachable at all")
-        reached, recovering = graph.back(matches, (yes, no), project=True)
-        if reached == recovering:
+        support = (yes, no, where_yes, where_no) if query.where is not None else (yes, no)
+        target = where_matches if query.where is not None else graph.reached
+        reached, recovering = graph.back(matches, support, project=True)
+        projected_target = bdd.both(reached, where_yes) if query.where is not None else reached
+        if not bdd.both(projected_target, recovering ^ 1):
             return result
         if reached != graph.reached:
-            reached, recovering = graph.back(matches, (yes, no), project=False)
-        bad = bdd.both(reached, recovering ^ 1)
+            reached, recovering = graph.back(matches, support, project=False)
+        bad = bdd.both(target, recovering ^ 1)
         if not bad:
             raise ReplayError("symbolic recovery certificate disagreed with its full graph")
-        found = witness(bad, False)
+        found = witness(bad, False, scope_pred=query.where)
         return fail(Code.DEAD_END, f"cannot recover to '{label}' from {origin(found)}", found)
 
     assert isinstance(query, Reachable)
@@ -535,8 +571,11 @@ def run_query_fast(
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
         return run.dead_actions(query, analysis, initials, budget, cache, canonical=canonical)
-    predicate = query.goal if isinstance(query, NoDeadEnd) else query.predicate
-    piece = analysis.predicate_slice(predicate, locks=isinstance(query, NoDeadEnd))
+    if isinstance(query, NoDeadEnd):
+        preds = (query.goal,) if query.where is None else (query.goal, query.where)
+        piece = analysis.predicate_slice(*preds, locks=True)
+    else:
+        piece = analysis.predicate_slice(query.predicate)
     found = run.query(query, analysis, piece, initials, budget, canonical=canonical)
     if found is None:
         return None

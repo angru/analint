@@ -1254,61 +1254,65 @@ def _run_query(
             return _dead_actions_result(query, spec, per_action, firing_proofs, initials)
         recovery = None
         if isinstance(query, NoDeadEnd):  # a closed lock creates dead ends
-            piece = analysis.predicate_slice(
-                query.goal, locks=True, reasons=analysis.explain(query)
-            )
-            from analint.validator.derived_proof import recovery_probe
+            preds = (query.goal,) if query.where is None else (query.goal, query.where)
+            piece = analysis.predicate_slice(*preds, locks=True, reasons=analysis.explain(query))
+            if query.where is None:
+                from analint.validator.derived_proof import recovery_probe
 
-            recovery = recovery_probe(query, analysis, piece, initials, budget, per_action)
-            if recovery.decision is not None:
-                result, explorations[qid] = recovery.decision
-                return result
-            candidate = analysis.recoverability_slice(query.goal, piece, initials)
-            if candidate is not None:
-                free, flag_count = candidate
-                exp, used = explore_slice(analysis, free, initials, budget, cache, clean_only=True)
-                # Restoring all flags maps every full state into this graph.
-                # Preserve the full slice's budget verdict even when the
-                # smaller graph completed within the budget.
-                restored_bound = (
-                    None if exp.capped or exp.excluded else exp.state_count << flag_count
-                )
-                blockers = []
-                if exp.capped:
-                    blockers.append("reduced exploration reached its state limit")
-                if exp.findings:
-                    blockers.append("reduced exploration has diagnostics")
-                if exp.excluded:
-                    blockers.append("reduced exploration excluded actions")
-                if restored_bound is not None and restored_bound >= budget:
-                    blockers.append("restored-state upper bound must be strictly below max_states")
-                details = {
-                    "graph": "restorable_flags",
-                    "restorable_flags": flag_count,
-                    "restored_state_bound": restored_bound,
-                    "proof_blockers": blockers,
-                }
-                if not blockers:
-                    result = _evaluate(query, qid, exp, spec)
-                    if result.status == QueryStatus.PASS:
-                        explorations[qid] = exp
-                        result.slice = {**used.summary(), "restorable_flags": flag_count}
-                        recovery.record_exact(result, exp, budget, details)
-                        return result
-                    blockers.append("reduced graph did not prove recovery")
-                recovery.model["attempts"].append(
-                    {
-                        **details,
-                        "relation": None,
-                        "backend": "native",
-                        "budget": budget,
-                        "states_explored": exp.state_count,
-                        "complete": not exp.capped and not exp.excluded,
-                        "status": QueryStatus.INCONCLUSIVE,
+                recovery = recovery_probe(query, analysis, piece, initials, budget, per_action)
+                if recovery.decision is not None:
+                    result, explorations[qid] = recovery.decision
+                    return result
+                candidate = analysis.recoverability_slice(query.goal, piece, initials)
+                if candidate is not None:
+                    free, flag_count = candidate
+                    exp, used = explore_slice(
+                        analysis, free, initials, budget, cache, clean_only=True
+                    )
+                    # Restoring all flags maps every full state into this graph.
+                    # Preserve the full slice's budget verdict even when the
+                    # smaller graph completed within the budget.
+                    restored_bound = (
+                        None if exp.capped or exp.excluded else exp.state_count << flag_count
+                    )
+                    blockers = []
+                    if exp.capped:
+                        blockers.append("reduced exploration reached its state limit")
+                    if exp.findings:
+                        blockers.append("reduced exploration has diagnostics")
+                    if exp.excluded:
+                        blockers.append("reduced exploration excluded actions")
+                    if restored_bound is not None and restored_bound >= budget:
+                        blockers.append(
+                            "restored-state upper bound must be strictly below max_states"
+                        )
+                    details = {
+                        "graph": "restorable_flags",
+                        "restorable_flags": flag_count,
+                        "restored_state_bound": restored_bound,
+                        "proof_blockers": blockers,
                     }
-                )
-                # BFS order and diagnostic traces belong to the full
-                # exploration whenever a proof fails.
+                    if not blockers:
+                        result = _evaluate(query, qid, exp, spec)
+                        if result.status == QueryStatus.PASS:
+                            explorations[qid] = exp
+                            result.slice = {**used.summary(), "restorable_flags": flag_count}
+                            recovery.record_exact(result, exp, budget, details)
+                            return result
+                        blockers.append("reduced graph did not prove recovery")
+                    recovery.model["attempts"].append(
+                        {
+                            **details,
+                            "relation": None,
+                            "backend": "native",
+                            "budget": budget,
+                            "states_explored": exp.state_count,
+                            "complete": not exp.capped and not exp.excluded,
+                            "status": QueryStatus.INCONCLUSIVE,
+                        }
+                    )
+                    # BFS order and diagnostic traces belong to the full
+                    # exploration whenever a proof fails.
         else:
             piece = analysis.predicate_slice(query.predicate, reasons=analysis.explain(query))
         from analint.validator.derived_proof import attempt, reach_witness
@@ -1669,14 +1673,20 @@ class ExplorationStorage(dict):
             wanted.add(None)
             return group
 
-        goal = query.goal if isinstance(query, NoDeadEnd) else query.predicate
-        piece = analysis.predicate_slice(goal, locks=locks)
-        wanted.add(None if piece.vars is None else piece.key)
-        if locks:
-            lock_free = analysis.predicate_slice(goal)
-            candidate = analysis.recoverability_slice(goal, piece, initials, free=lock_free)
-            first = candidate[0].key if candidate is not None else piece.key
-            wanted.add(first)
+        if isinstance(query, NoDeadEnd):
+            preds = (query.goal,) if query.where is None else (query.goal, query.where)
+            piece = analysis.predicate_slice(*preds, locks=True)
+            wanted.add(None if piece.vars is None else piece.key)
+            if query.where is None:
+                lock_free = analysis.predicate_slice(query.goal)
+                candidate = analysis.recoverability_slice(
+                    query.goal, piece, initials, free=lock_free
+                )
+                first = candidate[0].key if candidate is not None else piece.key
+                wanted.add(first)
+        else:
+            piece = analysis.predicate_slice(query.predicate, locks=False)
+            wanted.add(None if piece.vars is None else piece.key)
         return group
 
     def stores_edges(self, initials: list[dict], budget: int, piece: Slice | None) -> bool:
@@ -2332,9 +2342,35 @@ def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResu
         return _model_error_result(qid, "NoDeadEnd", exp, scan.errors)
     if scan.applicable == 0:
         return _never_applicable_result(qid, "NoDeadEnd", exp, text)
+    where_scan = None
+    if query.where is not None:
+        where_scan = _scan_states(exp, query.where, collect_matches=True)
+        if where_scan.errors:
+            return _model_error_result(qid, "NoDeadEnd", exp, where_scan.errors)
+        if where_scan.applicable == 0:
+            return _never_applicable_result(
+                qid, "NoDeadEnd", exp, f"scope where {_describe(query.where)}"
+            )
     if exp.excluded:
         # Missing transitions can both hide new dead ends and enable recovery.
         return _excluded_actions_result(qid, "NoDeadEnd", exp)
+    if query.where is not None and where_scan is not None and not where_scan.matches:
+        scope_text = _describe(query.where)
+        return QueryResult(
+            query_id=qid,
+            kind="NoDeadEnd",
+            status="FAIL",
+            states_explored=len(exp.states),
+            findings=[
+                Finding(
+                    Severity.ERROR,
+                    f"query:{qid}",
+                    f"scope where '{scope_text}' selected no reachable states "
+                    f"(explored all {len(exp.states)} states) — the verdict would be vacuous",
+                    Code.QUERY_VACUOUS,
+                )
+            ],
+        )
     if not scan.matches:
         return QueryResult(
             query_id=qid,
@@ -2352,7 +2388,11 @@ def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResu
         )
 
     co_reachable = _co_reachable(exp, scan.matches)
-    first = co_reachable.find(0)
+    first = (
+        co_reachable.find(0)
+        if where_scan is None
+        else next((idx for idx in where_scan.matches if not co_reachable[idx]), -1)
+    )
     if first >= 0:
         key = exp.order[first]
         trace = exp.trace_to(key)

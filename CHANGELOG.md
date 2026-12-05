@@ -23,6 +23,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- `NoDeadEnd(goal, *, where=None)` accepts an optional `where` selector over
+  starting states of the recovery obligation (without restricting paths or
+  goal states), across sliced, whole-model, and `--fast` symbolic engines,
+  reporting `query.vacuous` on a complete empty scope and
+  `query.evaluation_error` on selector evaluation failures. (#117)
+
 - `analint check --fast` and `validate(..., fast=True)` opt into exact symbolic
   verification for finite slices. The optional native core builds on first use,
   replays witnesses through the kernel, and falls back per slice to the standard

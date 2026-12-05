@@ -31,7 +31,7 @@ illustrative modelling bound. It also dogfoods explicit composition
 | P1 | deposits never exceed the tier limit | `deposits_within_tier_limit` invariant |
 | P2 | a withdrawal never takes an open position's margin | `margin_stays_covered` invariant |
 | P3 | archived/disabled accounts never trade or move money | `post` on money/trading actions + negative scenarios |
-| P7 | verification never gets stuck (support reopens a lock) | `verification_never_stuck` NoDeadEnd |
+| P7 | active verification never gets stuck (support reopens a lock) | `verification_never_stuck` NoDeadEnd (`where=Client.status != TERMINATED`) |
 | P8 | a withdrawal needs a fresh security code | guard + `sc_withdrawal_without_code_is_rejected` |
 | P11 | every action is usable | `every_action_is_usable` DeadActions |
 | P12 | no cent-class demo account | `no_cent_demo` Unreachable |

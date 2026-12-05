@@ -198,10 +198,14 @@ def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
         if qr.model and qr.model["proof_rule"] == "local-recovery":
             _print_recovery(qr.model)
         elif qr.states_explored:
-            console.print(
-                "         Recovery used whole-model exploration with slicing disabled.",
-                markup=False,
+            msg = (
+                "         Recovery used the exact closed slice."
+                if qr.slice is not None and qr.slice.get("fields") != ["*"]
+                else "         Recovery used whole-model exploration."
+                if qr.slice is not None
+                else "         Recovery used whole-model exploration with slicing disabled."
             )
+            console.print(msg, markup=False)
     for f in qr.findings:
         if f.severity == Severity.ERROR:
             console.print(f"         [red]↳[/red] {escape(f.message)}")

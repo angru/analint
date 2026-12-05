@@ -368,8 +368,8 @@ Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle
 including `show query` / `show queries` and `show entity` / `show entities`.
 
 Since 0.0.6, `show query ID` returns `kind: "query"`, the query
-`type`, `label`, effective `max_states` (query override or inherited Spec budget), `predicate` and `goal`. The predicate is
-null for NoDeadEnd/DeadActions; the goal is populated only for NoDeadEnd. This
+`type`, `label`, effective `max_states` (query override or inherited Spec budget), `predicate`, `goal`, and `where`. The predicate is
+null for NoDeadEnd/DeadActions; `goal` is populated for NoDeadEnd, and `where` is populated for scoped NoDeadEnd queries. This
 describes the check without running it; use `check` for a verdict and `trace`
 for a witness or counterexample.
 
@@ -464,9 +464,11 @@ witness; [] can mean the initial state). TLC state snapshots are not available:
 `final_state` is empty. The tool does not substitute a native rerun or invent
 state changes. Native traces retain the existing state-diff representation.
 
-`NoDeadEnd` evaluates only the transition graph and its goal, reporting the
-first reachable state (in BFS order) that can no longer reach the goal as
-`query.dead_end`, or `query.goal_unreachable` when the goal occurs nowhere.
+`NoDeadEnd` evaluates only the transition graph, its goal, and any `where`
+selector, reporting the first reachable state (in BFS order, within `where` when
+given) that can no longer reach the goal as `query.dead_end`,
+`query.goal_unreachable` when the goal occurs nowhere, or `query.vacuous` when
+a complete `where` scope selects no reachable states.
 Witness selection uses the deciding graph ([slicing semantics](concepts.md#slices-budgets-and-repeated-checks)).
 
 Successful trace retrieval is an inspection operation. Its process exit code

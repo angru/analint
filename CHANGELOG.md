@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
+## [Unreleased]
+
+### Fixed
+
+- Specs that declare `Spec.explore_states` no longer pull every limit's reads
+  into each slice. A state limit joins a slice only when a retained action
+  writes its inputs, and the stock explorer rechecks only the limits a
+  transition can change. On a migrated real-world spec the stock check dropped
+  from 666 s to 153 s. (#136)
+
 ## [0.5.0] — 2026-12-05
 
 ### Added

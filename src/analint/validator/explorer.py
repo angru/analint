@@ -53,7 +53,12 @@ from analint.models.scope import (
     is_present,
 )
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
-from analint.validator.exploration_limits import check_roots, step_explored
+from analint.validator.exploration_limits import (
+    admit_transition,
+    build_limit_plans,
+    check_roots,
+    step_explored,
+)
 from analint.validator.exploration_work import current_work
 from analint.validator.kernel import EnsurePlan, Outcome, build_plan, ensure_witness, step
 from analint.validator.rule_checker import compile_predicate, evaluate
@@ -871,7 +876,7 @@ def _explore(
     invalidated = _guard_invalidation(spec)
     rechecks = _invariant_rechecks(spec)
     plans = [build_plan(action, spec.lifecycles) for action in spec.actions]
-    limits = [bool(spec.explore_states or action.explore_pre) for action in spec.actions]
+    limits = build_limit_plans(spec)
     numbered = list(enumerate(zip(spec.actions, codes, plans, limits, strict=True)))
     slots_by_layout: dict[int, list[tuple]] = {}
     index_get = exp.index.get
@@ -896,14 +901,12 @@ def _explore(
                 for plan in plans
             ]
 
-        for i, (action, code, plan, limited) in numbered:
+        for i, (action, code, plan, limit) in numbered:
             if rejected >> i & 1 or action.id in exp.excluded:
                 continue
-            result = (
-                step_explored(spec, action, ctx, plan=plan)
-                if limited
-                else step(spec, action, ctx, explain=False, plan=plan, check_ensures=False)
-            )
+            result = step(spec, action, ctx, explain=False, plan=plan, check_ensures=False)
+            if limit is not None and result.outcome is Outcome.ACCEPTED:
+                result = admit_transition(spec, action, ctx, result, limits=limit)
             if result.entered:
                 exp.fired.add(action.id)
             if result.outcome is Outcome.CUT:
@@ -917,7 +920,7 @@ def _explore(
                 trace = exp._trace(idx)
                 findings = (
                     step_explored(spec, action, ctx, trace=trace, plan=plan)
-                    if limited
+                    if limit is not None
                     else step(spec, action, ctx, trace=trace, plan=plan)
                 ).findings
                 for finding in findings:

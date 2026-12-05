@@ -693,7 +693,11 @@ approximate division or ignored zero case is exported. `/` and `%` are not added
 
 `Scenario(action=..., given=[...], then=[...], expected=Expect.PASS)` checks one
 action. `then` accepts predicates and `Emitted` checks. `Expect.FAIL` expects
-pre-execution rejection, not a runtime defect.
+an evaluated precondition or an implicit presence or lifecycle guard to
+reject the action. Supply the entity snapshots an action's preconditions need
+in `given`. A missing input produces an error naming the entity and precondition
+and fails the scenario under either expectation. The same error fails a flow
+when its current state lacks a required precondition input.
 
 `Flow(given=[...], steps=[...])` executes a journey. Steps mix actions with
 `Assert(predicate)` and `Emitted(EventClass)` checkpoints. `given` is required;

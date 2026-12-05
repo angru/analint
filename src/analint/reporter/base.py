@@ -73,7 +73,6 @@ class Code(StrEnum):
     # one transition (scenarios, flows, exploration)
     EXPLORATION_LIMIT_ERROR = "exploration.limit_evaluation_error"
     PRE_FAILED = "transition.pre_failed"
-    PRE_NOT_APPLICABLE = "transition.pre_not_applicable"
     PRESENCE_REJECTED = "transition.presence_rejected"
     TERMINAL_LOCKED = "transition.terminal_locked"
     EVALUATION_ERROR = "transition.evaluation_error"

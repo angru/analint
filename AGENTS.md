@@ -141,7 +141,10 @@ evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
 3. Effects applied **simultaneously**: all right-hand sides resolved against the *pre*-state
 4. `action.post` + invariants re-checked against the post-state
 5. `then` assertions; `Emitted` accepts both event classes and payload templates in `emits`
-6. `Expect.FAIL` inverts pass/fail ("correctly blocked")
+6. `Expect.FAIL` passes when an evaluated precondition or an implicit presence
+   or terminal guard rejects the action in a valid starting state. Missing
+   entity inputs to a precondition are evaluation errors under either
+   expectation and also fail flows.
 
 ### Loader (python_loader.py)
 
@@ -220,8 +223,9 @@ encoding/decoding. Public Finding JSON is unchanged.
   transition defects keep their existing rules
 - a query predicate that is applicable in zero states → FAIL ("vacuous"),
   not a silent PASS
-- `Expect.FAIL` passes only on **pre-execution rejection** (invariant/pre/
-  terminal); a broken effect/post/then under Expect.FAIL fails the scenario
+- `Expect.FAIL` passes only on **pre-execution rejection** (precondition,
+  presence guard, or terminal lock). Invalid starting states and evaluation
+  errors fail the scenario, including missing inputs to a precondition.
 - unsupported state domains (unhashable values) are rejected up front
 - actions with event-payload preconditions are **excluded** from exploration
   and reported (`Exploration.excluded`); DeadActions lists them as "not

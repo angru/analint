@@ -11,10 +11,10 @@ pip install analint
 analint check path/to/spec/
 ```
 
-Requires Python 3.12 or newer. This guide targets **analint 0.4.0**, including
-projected verification and coverage. The site tracks the main branch. Check
+Requires Python 3.12 or newer. This guide targets **analint 0.5.0**, including
+exact symbolic verification. The site tracks the main branch. Check
 your installed version with `analint --version` and read the
-[migration notes](dsl.md#migrating-to-030) before upgrading. To run this checkout from source:
+[migration notes](dsl.md#migrating-to-050) before upgrading. To run this checkout from source:
 
 ```bash
 git clone https://github.com/angru/analint

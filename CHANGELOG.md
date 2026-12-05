@@ -5,67 +5,46 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
-## [Unreleased]
-
-### Fixed
-
-- `Reachable` preserves separate obligations for initial states that differ
-  in terminal locks, including scoped slots. Stock slicing, `--fast`, and
-  TLC use the same root-aware dependencies and report the blocked root.
-  `show query` previews the slice. (#130)
-
-### Changed
-
-- `Reachable` now passes once every admissible root has a concrete witness path,
-  keeping any observed predicate evaluation errors visible as
-  `query.evaluation_error` `WARNING` diagnostics (which still fail `--strict`).
-  Uncovered roots remain `INCONCLUSIVE` on capped or excluded graphs and `FAIL`
-  (retaining error diagnostics) on complete graphs, across stock (sliced and
-  whole-model), `--fast`, and TLA+/TLC. (#116)
-- Parameterized action `where=` clauses reject state-dependent field reads. Use `pre=` for those conditions. (#120)
-- Top-level `Action.pre` is now order-independent for slot presence: a positive
-  `Present(slot)` conjunct anywhere in `pre` (including top-level `And(...)`)
-  or targeting `slot` with `Set`, `Add`, `Subtract`, or `Delete` guards reads
-  of that slot across `pre` in stock, `--fast`, and TLA+/TLC export. `Create`
-  keeps its occupied-target check after `pre`, `Present` under `Not`/`Or` guards
-  nothing on its own, and other unguarded scoped reads emit a structural
-  `WARNING` at `action:<id>` while retaining evaluation defects on absent slots.
-  (#119)
-- World invariants are now pure checks: invariant-violating states (including
-  roots) expand normally without pruning states or altering query verdicts, and
-  invariants report one shortest violation and one shortest evaluation error per
-  root set. `NoDeadEnd` depends only on the transition graph and its goal.
-  Bumped the exploration disk cache format to v5. (#115)
-
-### Removed
-
-- Removed invariant state pruning, `query.invalid_root`, `query.invalid_state`,
-  inert-root legality tracking, constrained/unconstrained slicing phases,
-  speculative `safety.py`, and TLA+ `Legal` constraints. (#115)
+## [0.5.0] — 2026-12-05
 
 ### Added
 
-- `Action.explore_pre` and `Spec.explore_states` declare source and state
-  limits for reachability checks. The explorer checks business transitions
-  before cutting edges and diagnoses roots outside the state limits. Scenarios
-  and flows ignore both lists. Affected negative reachability, recovery, and
-  action-coverage results identify the limited graph. (#121)
+- `analint check --fast` and `validate(..., fast=True)` enable exact symbolic
+  verification for finite slices. The native backend replays witnesses through
+  the transition kernel and falls back to the standard checker per check. (#122)
+- `NoDeadEnd(goal, where=...)` selects the starting states that must reach the
+  goal. Recovery paths can pass through any reachable state. (#117)
+- `Action.ensures` and `Old(expr)` check rules about a change using values from
+  before and after the action. Violations include an edge trace. (#118)
+- `If(condition, then_value, else_value)` adds lazy conditional value expressions.
+  (#120)
+- `Action.explore_pre` and `Spec.explore_states` bound exploration independently
+  of the business rules exercised by scenarios and flows. (#121)
 
-- `Action.ensures` and `Old(expr)` express action-scoped rules about changes.
-  The checker reports false rules and evaluation errors with an edge trace
-  while preserving reachability and tracks incomplete rule coverage. (#118)
-- `NoDeadEnd(goal, *, where=None)` accepts an optional `where` selector over
-  starting states of the recovery obligation (without restricting paths or
-  goal states), across sliced, whole-model, and `--fast` symbolic engines,
-  reporting `query.vacuous` on a complete empty scope and
-  `query.evaluation_error` on selector evaluation failures. (#117)
-- `If(condition, then_value, else_value)` adds lazy, typed conditional value
-  expressions to the DSL, with slicing, symbolic checking and TLA+ export. (#120)
+### Changed
 
-- `analint check --fast` and `validate(..., fast=True)` opt into exact symbolic
-  verification for finite slices. The optional native core builds on first use,
-  replays witnesses through the kernel, and falls back per slice to the standard
-  checker.
+- World invariants report violations and evaluation errors on reachable states.
+  Exploration continues through violating states, including roots. (#115)
+- `Reachable` passes once every admissible root has a witness. Observed goal
+  evaluation errors remain warnings and fail `--strict`. (#116)
+- Positive top-level `Present(slot)` conjuncts and `Set`, `Add`, `Subtract`, and
+  `Delete` targets guard scoped reads throughout `Action.pre` regardless of
+  order. An absent guarded slot rejects the action before execution. (#119)
+- Parameterized action `where=` filters reject state-dependent field reads.
+  Express runtime conditions in `pre=`. (#120)
+
+### Removed
+
+- Invariant state pruning, the `query.invalid_root` and `query.invalid_state`
+  diagnostics, inert-root legality tracking, constrained/unconstrained slicing
+  phases and TLA+ `Legal` constraints. The exploration disk cache format is now
+  v5. (#115)
+
+### Fixed
+
+- `Reachable` keeps separate witness obligations for roots that differ in a
+  relevant terminal lock, including scoped slots, and reports blocked roots
+  across the standard, symbolic, and TLC checkers. (#130)
 
 ## [0.4.0] — 2026-12-04
 

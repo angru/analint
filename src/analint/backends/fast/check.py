@@ -108,7 +108,7 @@ def _count(graph: Graph) -> int:
     return graph.state_count
 
 
-def _query_result(graph: Graph, query: Query) -> QueryResult:
+def _query_result(graph: Graph, query: Query, *, multi_root: bool) -> QueryResult:
     if not isinstance(query, (Reachable, Unreachable, AlwaysHolds, NoDeadEnd)):
         raise Unsupported("unsupported symbolic query")
     predicate = query.goal if isinstance(query, NoDeadEnd) else query.predicate
@@ -243,7 +243,7 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
                 f"evaluation error [at: {origin(found_err)}]",
                 Code.QUERY_EVALUATION_ERROR,
             )
-        if len(graph.roots) > 1:
+        if multi_root:
             found = graph.witness(missing, allowed_roots=missing)
             res = fail(
                 Code.NOT_REACHABLE, f"'{label}' is not reachable from init #{found.number}", found
@@ -514,7 +514,7 @@ class FastRun:
         canonical: bool,
     ) -> tuple[QueryResult, Summary] | None:
         def decide(graph: Graph) -> tuple[QueryResult, Summary]:
-            result = _query_result(graph, query)
+            result = _query_result(graph, query, multi_root=len(initials) > 1)
             return result, self._diagnostics(graph)
 
         # Witness extraction visits each transition at each breadth-first layer.

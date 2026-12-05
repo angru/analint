@@ -1299,6 +1299,7 @@ def _run_query(
                 )
             ],
         )
+    multi_root = len(initials) > 1
     if analysis is not None:
         # the full exploration of these roots would surface every action's
         # defects; the per-action slices do the same and decide DeadActions
@@ -1394,7 +1395,7 @@ def _run_query(
         exact_reach = None
         for used, exp in prior_graphs:
             if used.key == piece.key:
-                exact_reach = _evaluate(query, qid, exp, spec)
+                exact_reach = _evaluate(query, qid, exp, spec, multi_root=multi_root)
                 if exact_reach.status == QueryStatus.PASS:
                     explorations[qid] = exp
                     exact_reach.slice = used.summary()
@@ -1424,7 +1425,7 @@ def _run_query(
                 return probe.result
         exp, used = explore_slice(analysis, piece, initials, budget, cache)
         explorations[qid] = exp
-        result = exact_reach or _evaluate(query, qid, exp, spec)
+        result = exact_reach or _evaluate(query, qid, exp, spec, multi_root=multi_root)
         result.slice = used.summary()
         if recovery is not None:
             recovery.record_exact(
@@ -1445,12 +1446,14 @@ def _run_query(
         return result
     exp = explore_cached(spec, initials, budget, cache)
     explorations[qid] = exp
-    return _evaluate(query, qid, exp, spec)
+    return _evaluate(query, qid, exp, spec, multi_root=multi_root)
 
 
-def _evaluate(query: Query, qid: str, exp: Exploration, spec: Spec) -> QueryResult:
+def _evaluate(
+    query: Query, qid: str, exp: Exploration, spec: Spec, *, multi_root: bool = False
+) -> QueryResult:
     if isinstance(query, Reachable):
-        return _eval_reachable(query, qid, exp, expect_reachable=True)
+        return _eval_reachable(query, qid, exp, expect_reachable=True, multi_root=multi_root)
     if isinstance(query, Unreachable):
         return _eval_reachable(query, qid, exp, expect_reachable=False)
     if isinstance(query, AlwaysHolds):
@@ -2250,11 +2253,13 @@ def _eval_reachable(
     qid: str,
     exp: Exploration,
     expect_reachable: bool,
+    *,
+    multi_root: bool = False,
 ) -> QueryResult:
     kind = type(query).__name__
     text = query.label or _describe(query.predicate)
-    multi_root = expect_reachable and len(exp.roots) > 1
-    scan = _scan_states(exp, query.predicate, collect_matches=multi_root)
+    check_each_root = expect_reachable and len(exp.roots) > 1
+    scan = _scan_states(exp, query.predicate, collect_matches=check_each_root)
     if scan.errors and not expect_reachable:
         return _model_error_result(qid, kind, exp, scan.errors)
     if scan.applicable == 0:
@@ -2265,9 +2270,12 @@ def _eval_reachable(
         for p in scan.errors
     ]
 
-    if multi_root:
-        reached = _co_reachable(exp, scan.matches)
-        missing = next((root for root in exp.roots if not reached[exp.index[root]]), None)
+    if check_each_root or (expect_reachable and multi_root and found is None):
+        if check_each_root:
+            reached = _co_reachable(exp, scan.matches)
+            missing = next((root for root in exp.roots if not reached[exp.index[root]]), None)
+        else:
+            missing = next(iter(exp.roots))
         if missing is not None:
             if exp.capped:
                 return _inconclusive(qid, kind, exp, extra_findings=error_warnings)
@@ -2288,7 +2296,7 @@ def _eval_reachable(
                         f"(explored all {len(exp.states)} states)",
                         Code.NOT_REACHABLE,
                     ),
-                    *_origin_findings(exp, missing, qid),
+                    initial_state_finding(qid, exp.roots[missing], exp.states[missing]),
                     *[
                         Finding(Severity.ERROR, f"query:{qid}", p, Code.QUERY_EVALUATION_ERROR)
                         for p in scan.errors

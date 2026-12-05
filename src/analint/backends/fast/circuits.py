@@ -9,6 +9,7 @@ from itertools import product
 from typing import Any
 
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.expr import (
     _AddExpr,
     _BinaryExpr,
@@ -20,6 +21,7 @@ from analint.models.expr import (
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
 from analint.models.predicate import (
+    Predicate,
     _And,
     _Eq,
     _Gt,
@@ -147,6 +149,8 @@ def abstract(node: Any, fields: dict[Var, set[Atom]], check: Callable[[], None])
         return {atom(node.target.key)}
     if isinstance(node, BoolValue):
         return {atom(False), atom(True)}
+    if isinstance(node, _If):
+        return _bounded(value for arm in node.arms for value in abstract(arm, fields, check))
     if isinstance(node, _Lookup):
         return {atom(value) for _, value in node.entries}
     if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
@@ -231,6 +235,19 @@ class Circuits:
         if isinstance(node, BoolValue):
             yes, no = self.predicate(node.predicate)
             return {atom(True): yes, atom(False): no}
+        if isinstance(node, _If):
+            condition = node.condition
+            if isinstance(condition, Predicate):
+                masks = self.predicate(condition)
+            else:
+                values = self.operand(condition)
+                masks = values.get(atom(True), 0), values.get(atom(False), 0)
+            result: Values = {}
+            for mask, arm in zip(masks, node.arms, strict=True):
+                if mask:
+                    for value, guard in self.operand(arm).items():
+                        self.put(result, value, self.bdd.both(mask, guard))
+            return result
         if isinstance(node, _Lookup):
             return self.transform(self.operand(node.selector), node.value)
         if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
@@ -344,6 +361,8 @@ class Circuits:
             parts = (node.selector,)
         elif isinstance(node, _Not):
             parts = (node.expr,)
+        elif isinstance(node, _If):
+            parts = (node.condition,)
         elif isinstance(node, BoolValue):
             parts = (node.predicate,)
         else:

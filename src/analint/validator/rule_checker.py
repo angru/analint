@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr, floor_divide
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
@@ -52,6 +53,12 @@ class UnsupportedPredicateError(TypeError):
     """
 
 
+def _if_condition(value: Any) -> bool:
+    if type(value) is not bool:
+        raise TypeError("If condition must evaluate to a boolean")
+    return value
+
+
 def resolve(
     operand: Any,
     context: Context,
@@ -60,6 +67,15 @@ def resolve(
     bindings = bindings or {}
     if isinstance(operand, BoolValue):
         return evaluate(operand.predicate, context, bindings)
+    if isinstance(operand, _If):
+        condition = operand.condition
+        test = evaluate if isinstance(condition, Predicate) else resolve
+        arm = (
+            operand.then_value
+            if _if_condition(test(condition, context, bindings))
+            else operand.else_value
+        )
+        return resolve(arm, context, bindings)
     if isinstance(operand, _Lookup):
         return operand.value(resolve(operand.selector, context, bindings))
     if isinstance(operand, Key):
@@ -270,6 +286,15 @@ def _compile_pred(pred: Any) -> Any:
 def _compile_operand(operand: Any) -> Any:
     if isinstance(operand, BoolValue):
         return _compile_pred(operand.predicate)
+    if isinstance(operand, _If):
+        condition = operand.condition
+        test = (
+            _compile_pred(condition)
+            if isinstance(condition, Predicate)
+            else _compile_operand(condition)
+        )
+        yes, no = map(_compile_operand, operand.arms)
+        return lambda ctx, b: (yes if _if_condition(test(ctx, b)) else no)(ctx, b)
     if isinstance(operand, _Lookup):
         selector = _compile_operand(operand.selector)
         return lambda ctx, b: operand.value(selector(ctx, b))

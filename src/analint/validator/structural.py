@@ -11,6 +11,7 @@ from typing import Any
 
 from analint.models.action import Action
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import FieldDescriptor, all_fields
 from analint.models.event import Event
@@ -34,6 +35,7 @@ from analint.models.predicate import (
     _Ne,
     _Not,
     _Or,
+    normalize_predicate,
 )
 from analint.models.quantifier import (
     Bound,
@@ -240,7 +242,11 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     findings.extend(_check_value_operand(value, spec.scopes, loc))
                 findings.extend(
                     _check_scoped_refs(
-                        [value for value in emitted.__dict__.values() if is_field_ref(value)],
+                        [
+                            ref
+                            for value in emitted.__dict__.values()
+                            for ref in _operand_refs(value)
+                        ],
                         scoped_entities,
                         loc,
                     )
@@ -275,6 +281,9 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     known = all_fields(target.entity_cls)
                     for value in effect.fields.values():
                         findings.extend(_check_value_operand(value, spec.scopes, loc))
+                        findings.extend(
+                            _check_scoped_refs(_operand_refs(value), scoped_entities, loc)
+                        )
                     for name in effect.fields:
                         if name not in known:
                             findings.append(
@@ -671,6 +680,13 @@ def _required_operand_refs(
 ) -> list[FieldDescriptor | InstanceField]:
     if isinstance(operand, BoolValue):
         return _required_field_refs(operand.predicate, bound)
+    if isinstance(operand, _If):
+        walk = (
+            _required_field_refs
+            if isinstance(operand.condition, Predicate)
+            else _required_operand_refs
+        )
+        return walk(operand.condition, bound)
     if is_field_ref(operand):
         return [operand]
     if isinstance(operand, BoundField):
@@ -922,6 +938,46 @@ def _field_types(cls: type, name: str) -> frozenset[type] | None:
     return None
 
 
+def _operand_types(value: Any) -> frozenset[type] | None:
+    if is_field_ref(value) or isinstance(value, BoundField):
+        return _field_types(value.entity_cls, value.field_name)
+    if isinstance(value, _If):
+        return _merge_types([_operand_types(arm) for arm in value.arms])
+    if isinstance(value, BoolValue):
+        return frozenset({bool})
+    if isinstance(value, (_Count, _Lookup)):
+        return frozenset({int})
+    if isinstance(value, Key):
+        target = value.target
+        keys = (
+            [target.key] if isinstance(target, InstanceRef) else [ref.key for ref in target.scope]
+        )
+        return frozenset(map(type, keys))
+    if isinstance(value, (_BinaryExpr, _Sum, _Min, _Max)):
+        parts = (value.left, value.right) if isinstance(value, _BinaryExpr) else (value.operand,)
+        kinds = _merge_types([_operand_types(part) for part in parts])
+        if kinds and kinds <= {int, float}:
+            return kinds
+    if isinstance(value, (bool, int, float, str, Enum)) or value is None:
+        return frozenset({type(value)})
+    return None
+
+
+def _accepts_type(target: type, source: type) -> bool:
+    if source is bool:
+        return target is bool
+    return issubclass(source, target) or (target is float and issubclass(source, int))
+
+
+def _conditional_assignment_conflict(value: Any, target: frozenset[type]) -> bool:
+    if isinstance(value, _If):
+        return any(_conditional_assignment_conflict(arm, target) for arm in value.arms)
+    source = _operand_types(value)
+    return bool(source) and not any(
+        _accepts_type(expected, actual) for expected in target for actual in source or ()
+    )
+
+
 def _known_bool_or_int(value: Any) -> tuple[type | None, str]:
     if type(value) is bool or type(value) is int:
         return type(value), f"{type(value).__name__} {value!r}"
@@ -941,9 +997,11 @@ def _known_bool_or_int(value: Any) -> tuple[type | None, str]:
     return None, ""
 
 
-def _contains_bool_value(op: Any) -> bool:
+def _contains_bool_value(op: Any, *, in_arithmetic: bool = True) -> bool:
     if isinstance(op, BoolValue):
-        return True
+        return in_arithmetic
+    if isinstance(op, _If):
+        return any(_contains_bool_value(arm, in_arithmetic=in_arithmetic) for arm in op.arms)
     if isinstance(op, _BinaryExpr):
         return _contains_bool_value(op.left) or _contains_bool_value(op.right)
     if isinstance(op, (_Sum, _Min, _Max)):
@@ -958,7 +1016,7 @@ def _check_value_against_field(
     loc: str,
     context_desc: str,
 ) -> list[Finding]:
-    if isinstance(val, (_BinaryExpr, _Sum, _Min, _Max)) and _contains_bool_value(val):
+    if _contains_bool_value(val, in_arithmetic=False):
         return [
             Finding(
                 Severity.ERROR,
@@ -971,16 +1029,20 @@ def _check_value_against_field(
     target = _field_types(target_cls, field_name)
     if target is None:
         return []
-    kind, description = _known_bool_or_int(val)
-    if kind is bool:
-        compatible = bool in target
-    elif kind is int:
-        # Retain int promotion and the existing IntEnum/int scalar semantics.
-        compatible = any(t is float or (t is not bool and issubclass(t, int)) for t in target)
-        if is_field_ref(val) and bool not in target:
-            return []  # Other field-to-field annotations keep their previous treatment.
+    if isinstance(val, _If):
+        compatible = not _conditional_assignment_conflict(val, target)
+        description = _describe_operand(val)
     else:
-        return []
+        kind, description = _known_bool_or_int(val)
+        if kind is bool:
+            compatible = bool in target
+        elif kind is int:
+            # Retain int promotion and the existing IntEnum/int scalar semantics.
+            compatible = any(t is float or (t is not bool and issubclass(t, int)) for t in target)
+            if is_field_ref(val) and bool not in target:
+                return []  # Other field-to-field annotations keep their previous treatment.
+        else:
+            return []
     if compatible:
         return []
     expected = " | ".join(sorted("None" if t is type(None) else t.__name__ for t in target))
@@ -1014,7 +1076,14 @@ def _check_add_subtract_effect(effect: Add | Subtract, loc: str) -> list[Finding
         )
     amount = effect.amount
     kind, description = _known_bool_or_int(amount)
-    if kind is bool or _contains_bool_value(amount):
+    if (
+        kind is bool
+        or _contains_bool_value(amount)
+        or (
+            isinstance(amount, _If)
+            and _conditional_assignment_conflict(amount, frozenset({int, float}))
+        )
+    ):
         description = description if kind is bool else _describe_operand(amount)
         findings.append(
             Finding(
@@ -1219,6 +1288,37 @@ def _check_operand_nodes(
     findings: list[Finding] = []
     if isinstance(operand, BoolValue):
         return _check_pred_nodes(operand.predicate, loc, bound)
+    if isinstance(operand, _If):
+        condition = operand.condition
+        if isinstance(condition, Predicate):
+            findings.extend(_check_pred_nodes(condition, loc, bound))
+        elif type(condition) is not bool:
+            findings.extend(_check_operand_nodes(condition, bound, loc))
+            if not isinstance(normalize_predicate(condition), Predicate):
+                findings.append(
+                    Finding(Severity.ERROR, loc, "If condition must be boolean", Code.TYPE_CONFLICT)
+                )
+        for arm in operand.arms:
+            findings.extend(_check_operand_nodes(arm, bound, loc))
+        left, right = (_operand_types(arm) for arm in operand.arms)
+        if (
+            left
+            and right
+            and not any(
+                a is type(None) or b is type(None) or _accepts_type(a, b) or _accepts_type(b, a)
+                for a in left
+                for b in right
+            )
+        ):
+            findings.append(
+                Finding(
+                    Severity.ERROR,
+                    loc,
+                    f"type conflict between arms of {_describe_operand(operand)}",
+                    Code.TYPE_CONFLICT,
+                )
+            )
+        return findings
     if isinstance(operand, Key):
         if isinstance(operand.target, Bound):
             if operand.target not in bound:
@@ -1280,6 +1380,18 @@ def _check_operand_nodes(
     elif isinstance(operand, (_AddExpr, _SubExpr, _MulExpr, _FloorDivExpr)):
         findings.extend(_check_operand_nodes(operand.left, bound, loc))
         findings.extend(_check_operand_nodes(operand.right, bound, loc))
+        for child in (operand.left, operand.right):
+            if isinstance(child, _If) and _conditional_assignment_conflict(
+                child, frozenset({int, float, str})
+            ):
+                findings.append(
+                    Finding(
+                        Severity.ERROR,
+                        loc,
+                        f"type conflict in arithmetic operand {_describe_operand(child)}",
+                        Code.TYPE_CONFLICT,
+                    )
+                )
         if isinstance(operand, _FloorDivExpr) and type(operand.right) is int and operand.right == 0:
             findings.append(
                 Finding(Severity.ERROR, loc, "integer floor division by zero", Code.INVALID_ENTRY)
@@ -1357,6 +1469,16 @@ def _check_operand_scopes(
     findings: list[Finding] = []
     if isinstance(operand, BoolValue):
         return _check_quantifier_scopes(operand.predicate, spec_scopes, loc)
+    if isinstance(operand, _If):
+        walk = (
+            _check_quantifier_scopes
+            if isinstance(operand.condition, Predicate)
+            else _check_operand_scopes
+        )
+        findings.extend(walk(operand.condition, spec_scopes, loc))
+        for arm in operand.arms:
+            findings.extend(_check_operand_scopes(arm, spec_scopes, loc))
+        return findings
     if isinstance(operand, Key):
         if operand.target.scope not in spec_scopes:
             findings.append(
@@ -1412,6 +1534,13 @@ def _operand_refs(
     """Field references inside an operand: a descriptor or an expression tree."""
     if isinstance(operand, BoolValue):
         return _collect_field_refs(operand.predicate, context)
+    if isinstance(operand, _If):
+        walk = _collect_field_refs if isinstance(operand.condition, Predicate) else _operand_refs
+        refs = walk(operand.condition, context)
+        if context is None:
+            for arm in operand.arms:
+                refs.extend(_operand_refs(arm))
+        return refs
     if is_field_ref(operand):
         return [operand]
     if isinstance(operand, _Count):
@@ -1444,10 +1573,10 @@ def _operand_refs(
 def _collect_field_refs(
     pred: Predicate, context: dict | None = None
 ) -> list[FieldDescriptor | InstanceField]:
-    """All structural references, or all but known-absent quantified members with a context.
+    """Collect all static references, or only applicability references with a context.
 
-    Direct references remain required even when absent. Structural validation
-    and slicing omit context and continue to inspect the entire finite universe.
+    Applicability excludes absent quantified members and leaves conditional arms
+    to the evaluator, where a missing read matters only on the chosen path.
     """
     refs: list[FieldDescriptor | InstanceField] = []
     if isinstance(pred, (_And, _Or)):
@@ -1484,6 +1613,9 @@ def _collect_field_refs(
 def _describe_operand(op: Any) -> str:
     if isinstance(op, BoolValue):
         return f"BoolValue({_describe(op.predicate)})"
+    if isinstance(op, _If):
+        show = _describe if isinstance(op.condition, Predicate) else _describe_operand
+        return f"If({show(op.condition)}, {_describe_operand(op.then_value)}, {_describe_operand(op.else_value)})"
     if isinstance(op, Param):
         return op.name
     if isinstance(op, Key):

@@ -33,6 +33,7 @@ from typing import Any
 
 from analint.models.action import Action
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import _MISSING, FieldDescriptor, all_fields
 from analint.models.event import Event
@@ -40,6 +41,7 @@ from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
 from analint.models.predicate import (
+    Predicate,
     _And,
     _BinaryComparison,
     _Eq,
@@ -219,6 +221,10 @@ def _require_integer_operand(model: _Model, operand: Any, seen: set) -> None:
     """
     if isinstance(operand, int) and not isinstance(operand, bool):
         return
+    if isinstance(operand, _If):
+        for arm in operand.arms:
+            _require_integer_operand(model, arm, seen)
+        return
     if isinstance(operand, Key) and isinstance(operand.target, InstanceRef):
         return _require_integer_operand(model, operand.target.key, seen)
     if isinstance(operand, (_AddExpr, _SubExpr, _MulExpr, _FloorDivExpr)):
@@ -273,6 +279,10 @@ def _require_boolean_operand(model: _Model, operand: Any, seen: set) -> None:
     """Prove a boolean domain, including roots and all writes, not annotations."""
     if isinstance(operand, (bool, BoolValue)):
         return
+    if isinstance(operand, _If):
+        for arm in operand.arms:
+            _require_boolean_operand(model, arm, seen)
+        return
     if isinstance(operand, (FieldDescriptor, InstanceField)):
         key = operand.instance if isinstance(operand, InstanceField) else operand.entity_cls
         name = operand.field_name
@@ -308,6 +318,13 @@ def _has_boolean_value(model: _Model, operand: Any, seen: set | None = None) -> 
     """Track new boolean values through copies when choosing numeric export."""
     if isinstance(operand, BoolValue):
         return True
+    if isinstance(operand, _If):
+        from analint.validator.structural import _operand_types
+
+        return any(
+            bool in (_operand_types(arm) or ()) or _has_boolean_value(model, arm, seen)
+            for arm in operand.arms
+        )
     if isinstance(operand, (FieldDescriptor, InstanceField)):
         key = operand.instance if isinstance(operand, InstanceField) else operand.entity_cls
         name = operand.field_name
@@ -360,6 +377,16 @@ class _Renderer:
     def operand(self, op: Any) -> str:
         if isinstance(op, BoolValue):
             return self.pred(op.predicate)
+        if isinstance(op, _If):
+            condition = op.condition
+            if isinstance(condition, (bool, Predicate)):
+                test = self.pred(condition)
+            else:
+                _require_boolean_operand(self.model, condition, set())
+                test = self.operand(condition)
+            yes = _Renderer(self.model, self.rec, self.safe | _asserted(condition))
+            no = _Renderer(self.model, self.rec, self.safe | _asserted(condition, truth=False))
+            return f"(IF {test} THEN {yes.operand(op.then_value)} ELSE {no.operand(op.else_value)})"
         if isinstance(op, _Lookup):
             enum = type(op.entries[0][0])
             if isinstance(op.selector, (FieldDescriptor, InstanceField)):
@@ -493,12 +520,14 @@ class _Renderer:
         raise ExportError(f"predicate node {type(pred).__name__} is not exported")
 
 
-def _asserted(pred: Any) -> set:
-    """Slots a true ``pred`` proves present (top-level Present conjuncts)."""
-    if isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
+def _asserted(pred: Any, truth: bool = True) -> set:
+    """Slots that the predicate's outcome proves present."""
+    if isinstance(pred, _Not):
+        return _asserted(pred.expr, not truth)
+    if truth and isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
         return {pred.target}
-    if isinstance(pred, _And):
-        return set().union(*(_asserted(e) for e in pred.exprs))
+    if (truth and isinstance(pred, _And)) or (not truth and isinstance(pred, _Or)):
+        return set().union(*(_asserted(e, truth) for e in pred.exprs))
     return set()
 
 
@@ -510,6 +539,11 @@ def _outside_refs(pred: Any) -> list[Any]:
     def operand(op: Any) -> None:
         if isinstance(op, BoolValue):
             walk(op.predicate)
+        elif isinstance(op, _If):
+            if isinstance(op.condition, Predicate):
+                walk(op.condition)
+            else:
+                operand(op.condition)
         elif isinstance(op, (FieldDescriptor, InstanceField)):
             out.append(op)
         elif isinstance(op, _Lookup):
@@ -711,7 +745,7 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
                 )
                 ok.append(f"({new} = {old} \\/ <<{old}, {new}>> \\in {{{edges}}})")
 
-    post_safe = rhs_safe | set(created)
+    post_safe = (rhs_safe - deleted) | set(created)
     ok += [_Renderer(model, post_rec, post_safe).pred(pred) for pred in action.post]
     for emitted in action.emits:
         if not isinstance(emitted, type):

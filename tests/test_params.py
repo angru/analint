@@ -1,6 +1,21 @@
 """Parameterized actions: one declaration over finite domains (research/15)."""
 
-from analint import Action, Add, Entity, Field, Param, Scenario, Set, Spec, Subtract
+import pytest
+
+from analint import (
+    Action,
+    Add,
+    Bound,
+    Count,
+    Entity,
+    Field,
+    Param,
+    Scenario,
+    Scope,
+    Set,
+    Spec,
+    Subtract,
+)
 from analint.reporter.base import Severity
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.structural import validate_structural
@@ -73,6 +88,18 @@ def test_bind_rejects_where_violation():
         raise AssertionError("should have raised")
     except ValueError as e:
         assert "where" in str(e)
+
+
+def test_expansion_rejects_where_field_reads_inside_count():
+    accounts = Scope(Red, keys=["first", "second"], id="accounts")
+    account = Bound("account", accounts)
+    limit = Param("limit", 1, 2)
+    action = Action(
+        id="transfer", params=[limit], where=[Count(account, account.coins > 0) < limit]
+    )
+
+    with pytest.raises(TypeError, match=r"field reads are state-dependent.*put them in pre="):
+        Spec(id="s", name="S", actions=[action])
 
 
 def test_bind_rejects_wrong_param_names():

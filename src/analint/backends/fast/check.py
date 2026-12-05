@@ -156,7 +156,9 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
     def origin(found: Witness) -> str:
         return f"{_origin(graph, found)}{_trace_str(found.trace)}"
 
-    if any(field_var(ref)[0] not in graph.present_keys for ref in _collect_field_refs(predicate)):
+    if any(
+        field_var(ref)[0] not in graph.present_keys for ref in _collect_field_refs(predicate, {})
+    ):
         return fail(Code.QUERY_VACUOUS, f"'{label}' was never evaluable")
     yes, no = graph.circuits.predicate(predicate)
     matches = bdd.both(graph.reached, yes)

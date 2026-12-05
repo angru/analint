@@ -450,7 +450,7 @@ class Graph:
                             legal = bdd.either(legal, bdd.both(before, after))
                 require(legal, Code.UNDECLARED_LIFECYCLE_EDGE)
         for pred in action.post:
-            if all(field_var(ref)[0] in self.present_keys for ref in _collect_field_refs(pred)):
+            if all(field_var(ref)[0] in self.present_keys for ref in _collect_field_refs(pred, {})):
                 yes, no = post.predicate(pred)
                 require(bdd.either(yes, no), Code.EVALUATION_ERROR)
                 require(yes, Code.POSTCONDITION_VIOLATED)

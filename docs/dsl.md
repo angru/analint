@@ -685,7 +685,7 @@ Unnamed flows retain their previous report shape. The tutorial shows complete ex
 
 | Declaration | Requirement |
 | --- | --- |
-| `Reachable(predicate)` | A matching state can be reached from each root |
+| `Reachable(predicate)` | A matching state can be reached from each root (observed predicate errors stay warnings when all roots have witnesses) |
 | `Unreachable(predicate)` | No matching state can be reached |
 | `AlwaysHolds(predicate)` | The predicate holds in every applicable reachable state |
 | `NoDeadEnd(goal=predicate, *, where=None)` | A goal state remains reachable from every reachable state selected by `where` (default: all reachable states) |

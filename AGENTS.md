@@ -209,8 +209,15 @@ encoding/decoding. Public Finding JSON is unchanged.
 
 **Soundness rules (research/14 §7 — do not regress):**
 - an unknown predicate node raises `UnsupportedPredicateError`, never `True`
-- evaluation errors become findings (`Exploration.report_once`) or FAIL the
-  query — they are never swallowed into "no violation"
+- evaluation errors become findings (`Exploration.report_once`) or FAIL
+  non-reachability checks — they are never swallowed into "no violation"
+- for `Reachable`: a concrete witness path from every admissible root proves
+  PASS; any observed predicate evaluation error stays visible as a
+  `query.evaluation_error` `WARNING` at `query:<id>` (default verdict stays
+  PASS; `--strict` fails). An uncovered root stays `INCONCLUSIVE` on a capped
+  or excluded graph (keeping any error warning) and `FAIL` on a complete graph
+  (keeping the error diagnostic). Vacuity, invalid initial relations, and
+  transition defects keep their existing rules
 - a query predicate that is applicable in zero states → FAIL ("vacuous"),
   not a silent PASS
 - `Expect.FAIL` passes only on **pre-execution rejection** (invariant/pre/

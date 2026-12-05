@@ -18,6 +18,9 @@ class Reachable:
     `initial=Initial(...)` generates that set from finite field domains and
     shared predicate constraints.
     Passing produces a witness trace — the sequence of actions leading there.
+    A concrete witness path from every admissible root proves PASS even if
+    another reachable state raises a predicate evaluation error (which stays
+    visible as a `query.evaluation_error` warning).
     """
 
     predicate: Predicate

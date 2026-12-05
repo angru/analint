@@ -164,14 +164,14 @@ def _run(
     loc: str,
     findings: list[Finding],
     defect_actions: set[str] | None = None,
-) -> TlcResult | None:
+) -> tuple[TlcResult | None, TlaExport | None]:
     try:
         export = _exported(spec, piece, analysis, initials, target, defect_actions)
     except ExportError as exc:
         findings.append(
             Finding(Severity.INFO, loc, f"--tlc: not exported — {exc}", Code.TLC_NOT_EXPORTED)
         )
-        return None
+        return None, None
     outcome = run_tlc(export, timeout=timeout)
     if (work := current_work.get()) is not None:
         work.tlc_runs.append(
@@ -191,7 +191,7 @@ def _run(
         findings.append(
             Finding(Severity.WARNING, loc, f"--tlc: TLC failed — {detail}", Code.TLC_FAILED)
         )
-        return None
+        return None, export
     if outcome.violated and outcome.violated.startswith("NoDefect_"):
         name = outcome.violated.removeprefix("NoDefect_")
         action = export.actions.get(name, name)
@@ -206,8 +206,8 @@ def _run(
                 Code.TLC_TRANSITION_DEFECT,
             )
         )
-        return None
-    return outcome
+        return None, export
+    return outcome, export
 
 
 def _note(outcome: TlcResult) -> Finding:
@@ -261,7 +261,7 @@ def _decide_invariant(
     defect_actions: set[str] | None = None,
 ) -> None:
     loc = f"invariant:{inv.id}"
-    outcome = _run(
+    outcome, _ = _run(
         spec,
         piece,
         analysis,
@@ -294,7 +294,7 @@ def _decide_invariant(
     # no violation: it holds wherever applicable — is it applicable anywhere?
     scoped = any(isinstance(r, InstanceField) for r in _outside_refs(inv.expression))
     if scoped:
-        witness = _run(
+        witness, _ = _run(
             spec,
             piece,
             analysis,
@@ -333,14 +333,14 @@ def _decide_query(
     timeout: float | None,
     defect_actions: set[str] | None = None,
 ) -> None:
-    if isinstance(query, Reachable) and len(initials) > 1:
+    if isinstance(query, Reachable):
         _decide_reachable_roots(
             spec, res, query, piece, analysis, initials, timeout, defect_actions
         )
         return
     loc = f"query:{res.query_id}"
     kind = "always" if isinstance(query, AlwaysHolds) else "never"
-    outcome = _run(
+    outcome, _ = _run(
         spec,
         piece,
         analysis,
@@ -357,30 +357,57 @@ def _decide_query(
     res.states_explored = outcome.distinct_states or 0
     found = outcome.status == "violation"
     text = query.label or res.query_id
-    if isinstance(query, Reachable):
-        res.status = QueryStatus.PASS if found else QueryStatus.FAIL
-        message = (
-            f"'{text}' reachable (TLC): {' → '.join(outcome.trace) or '(initial state)'}"
-            if found
-            else f"'{text}' is not reachable in any explored state (TLC)"
-        )
-    else:
-        res.status = QueryStatus.FAIL if found else QueryStatus.PASS
-        message = (
-            f"'{text}' breaks (TLC): {' → '.join(outcome.trace) or '(initial state)'}"
-            if found
-            else f"'{text}' holds in every explored state (TLC)"
-        )
+    res.status = QueryStatus.FAIL if found else QueryStatus.PASS
+    message = (
+        f"'{text}' breaks (TLC): {' → '.join(outcome.trace) or '(initial state)'}"
+        if found
+        else f"'{text}' holds in every explored state (TLC)"
+    )
     res.trace = outcome.trace if found else None
     severity = Severity.ERROR if res.status == QueryStatus.FAIL else Severity.INFO
-    if isinstance(query, Reachable):
-        code = Code.WITNESS if found else Code.NOT_REACHABLE
-    elif not found:
+    if not found:
         code = Code.HOLDS
     else:
         code = Code.PROPERTY_VIOLATED if isinstance(query, AlwaysHolds) else Code.REACHED_FORBIDDEN
     finding = Finding(severity, loc, message, code)
     res.findings = [finding, _note(outcome)]
+
+
+def _error_scan_tlc(
+    spec: Spec,
+    query: Reachable,
+    piece: Slice | None,
+    analysis: SliceAnalysis | None,
+    roots: list[dict],
+    timeout: float | None,
+    loc: str,
+    findings: list[Finding],
+    defect_actions: set[str] | None,
+) -> tuple[TlcResult | None, bool]:
+    start = len(findings)
+    outcome, _ = _run(
+        spec,
+        piece,
+        analysis,
+        roots,
+        Target("reach_error", query.predicate),
+        timeout,
+        loc,
+        findings,
+        defect_actions,
+    )
+    if outcome is None and any(f.code == Code.TLC_TRANSITION_DEFECT for f in findings[start:]):
+        return None, True
+    return outcome, False
+
+
+def _reach_error_finding(loc: str, error_outcome: TlcResult, *, found: bool) -> Finding:
+    return Finding(
+        Severity.WARNING if found else Severity.ERROR,
+        loc,
+        f"evaluation error (TLC): {' → '.join(error_outcome.trace) or '(initial state)'}",
+        Code.QUERY_EVALUATION_ERROR,
+    )
 
 
 def _decide_reachable_roots(
@@ -406,22 +433,26 @@ def _decide_reachable_roots(
         else (initials, list(range(1, len(initials) + 1)))
     )
     seen = set()
+    unique_roots: list[tuple[int, dict]] = []
+    for root, number in zip(roots, numbers, strict=True):
+        key = state_key(root)
+        if key not in seen:
+            seen.add(key)
+            unique_roots.append((number, root))
+
     outcomes = []
     failure = None
+    error_possible = False
     added_findings_start = len(res.findings)
     loc = f"query:{res.query_id}"
     text = query.label or res.query_id
-    for root, number in zip(roots, numbers, strict=True):
-        key = state_key(root)
-        if key in seen:
-            continue
-        seen.add(key)
-        outcome = _run(
+    for number, root in unique_roots:
+        outcome, export = _run(
             spec,
             piece,
             analysis,
             [root],
-            Target("never", query.predicate),
+            Target("reach_witness", query.predicate),
             timeout,
             loc,
             res.findings,
@@ -430,6 +461,7 @@ def _decide_reachable_roots(
         if outcome is None:
             return
         outcomes.append((number, root, outcome))
+        error_possible = error_possible or (export is not None and export.error_possible)
         if outcome.status == "ok":
             failure = outcomes[-1]
             break
@@ -439,26 +471,65 @@ def _decide_reachable_roots(
     representative_number, _, representative = outcomes[0]
     if found:
         number = representative_number
+
+    error_outcome = None
+    if error_possible:
+        error_outcome, stopped_by_defect = _error_scan_tlc(
+            spec,
+            query,
+            piece,
+            analysis,
+            [r for _, r in unique_roots],
+            timeout,
+            loc,
+            res.findings,
+            defect_actions,
+        )
+        if stopped_by_defect:
+            return
+
     res.backend = "tlc"
     res.status = QueryStatus.PASS if found else QueryStatus.FAIL
     res.states_explored = sum(outcome.distinct_states or 0 for _, _, outcome in outcomes)
     res.trace = representative.trace if found else None
-    message = (
-        f"'{text}' reachable from all {len(outcomes)} initial states (TLC); "
-        f"representative witness from init #{number}: "
-        f"{' → '.join(representative.trace) or '(initial state)'}"
-        if found
-        else f"'{text}' is not reachable from init #{number} (TLC)"
+    trace = " → ".join(representative.trace) or "(initial state)"
+    origins = []
+    if len(initials) > 1:
+        message = (
+            f"'{text}' reachable from all {len(outcomes)} initial states (TLC); "
+            f"representative witness from init #{number}: {trace}"
+            if found
+            else f"'{text}' is not reachable from init #{number} (TLC)"
+        )
+        rendered = ", ".join(f"{k}={v}" for k, v in render_state(root).items())
+        origins.append(
+            Finding(Severity.INFO, loc, f"init #{number}: {rendered}", Code.INITIAL_STATE)
+        )
+    else:
+        message = (
+            f"'{text}' reachable (TLC): {trace}"
+            if found
+            else f"'{text}' is not reachable in any explored state (TLC)"
+        )
+    errors = (
+        [_reach_error_finding(loc, error_outcome, found=found)]
+        if error_outcome is not None and error_outcome.status == "violation"
+        else []
     )
-    rendered = ", ".join(f"{k}={v}" for k, v in render_state(root).items())
+    verdict = Finding(
+        Severity.INFO if found else Severity.ERROR,
+        loc,
+        message,
+        Code.WITNESS if found else Code.NOT_REACHABLE,
+    )
+    findings = (
+        [*errors, verdict] if len(initials) == 1 and not found else [verdict, *origins, *errors]
+    )
+    notes = [_note(outcome) for _, _, outcome in outcomes]
+    if error_outcome is not None:
+        notes.append(_note(error_outcome))
     res.findings = [
-        Finding(
-            Severity.INFO if found else Severity.ERROR,
-            loc,
-            message,
-            Code.WITNESS if found else Code.NOT_REACHABLE,
-        ),
-        Finding(Severity.INFO, loc, f"init #{number}: {rendered}", Code.INITIAL_STATE),
+        *findings,
         *res.findings[added_findings_start:],
-        *[_note(outcome) for _, _, outcome in outcomes],
+        *notes,
     ]

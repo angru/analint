@@ -794,7 +794,7 @@ def test_reachability_replays_each_root_even_when_their_projections_merge(both_l
         assert "init #2" in actual.findings[0].message
 
 
-def test_reachability_evaluation_error_overrides_root_witness():
+def test_reachability_root_witness_passes_and_retains_evaluation_error_warning():
     class Data(Entity):
         divisor: int = 1
         audit: bool = False
@@ -807,8 +807,12 @@ def test_reachability_evaluation_error_overrides_root_witness():
         queries=[query],
     )
     [actual] = validate_spec(spec).query_results
-    assert actual.status == "FAIL"
-    assert actual.findings[0].code == "query.evaluation_error"
+    assert actual.status == "PASS"
+    assert actual.trace == []
+    assert any(f.code == "query.witness" for f in actual.findings)
+    assert any(
+        f.code == "query.evaluation_error" and f.severity == "WARNING" for f in actual.findings
+    )
     assert actual.model["relation"] == "exact"
     assert actual.model["attempts"][0]["evaluation_errors"]
 

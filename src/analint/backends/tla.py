@@ -95,10 +95,13 @@ class Target:
     """The property TLC checks as ``Target``.
 
     ``kind``: ``holds`` (an invariant: where applicable, it holds), ``never``
-    (the predicate never holds — Unreachable; a violation of ``never`` is a
-    Reachable witness), ``always`` (AlwaysHolds), ``applicable`` (the
-    invariant's referenced slots are never all present — its violation shows
-    the invariant is evaluable somewhere)."""
+    (the predicate never holds — Unreachable), ``always`` (AlwaysHolds),
+    ``applicable`` (the invariant's referenced slots are never all present —
+    its violation shows the invariant is evaluable somewhere),
+    ``reach_witness`` (no reachable state cleanly satisfies the Reachable
+    predicate — its violation is a witness), ``reach_error`` (the Reachable
+    predicate never hits an absent-slot error — its violation is an evaluation
+    error)."""
 
     kind: str
     predicate: Any
@@ -110,6 +113,7 @@ class TlaExport:
     module: str
     config: str
     actions: dict[str, str] = field(default_factory=dict)  # TLA name → action id
+    error_possible: bool = False
 
 
 # ── values and names ─────────────────────────────────────────────────────────
@@ -369,92 +373,17 @@ class _Renderer:
         self.rec = rec
         self.safe = safe  # slots known present here (reading them cannot fail)
 
-    def read(self, key: Any, name: str) -> str:
-        if key not in self.rec:
-            raise ExportError(f"reads {context_key_label(key)}, which is not in the state")
-        if (
-            isinstance(key, InstanceRef)
-            and key in self.model.may_be_absent
-            and key not in self.safe
-        ):
-            raise ExportError(
-                f"reads {context_key_label(key)}.{name} where the slot may be absent "
-                f"(analint raises an evaluation error there); guard it with Present first"
-            )
-        return f"{self.rec[key]}.{_field(name)}"
-
     def operand(self, op: Any) -> str:
-        if isinstance(op, BoolValue):
-            return self.pred(op.predicate)
-        if isinstance(op, _If):
-            condition = op.condition
-            if isinstance(condition, (bool, Predicate)):
-                test = self.pred(condition)
-            else:
-                _require_boolean_operand(self.model, condition, set())
-                test = self.operand(condition)
-            yes = _Renderer(self.model, self.rec, self.safe | _asserted(condition))
-            no = _Renderer(self.model, self.rec, self.safe | _asserted(condition, truth=False))
-            return f"(IF {test} THEN {yes.operand(op.then_value)} ELSE {no.operand(op.else_value)})"
-        if isinstance(op, _Lookup):
-            enum = type(op.entries[0][0])
-            if isinstance(op.selector, (FieldDescriptor, InstanceField)):
-                field = op.selector
-                key = field.instance if isinstance(field, InstanceField) else field.entity_cls
-                _require_enum_field(self.model, key, field.field_name, enum)
-            elif type(op.selector) is not enum:
-                raise ExportError("Lookup selector is not provably in its enum domain")
-            selector = self.operand(op.selector)
-            arms = " [] ".join(
-                f"{selector} = {_literal(key)} -> {_literal(value)}" for key, value in op.entries
+        return self._require_safe(*self.eval_operand(op))
+
+    @staticmethod
+    def _require_safe(safe: str, value: str) -> str:
+        if safe != "TRUE":
+            raise ExportError(
+                "reads a slot that may be absent (analint raises an evaluation error there); "
+                "guard it with Present first"
             )
-            return f"(CASE {arms})"
-        if isinstance(op, Key):
-            if not isinstance(op.target, InstanceRef):
-                raise ExportError(f"unbound Key target {op.target!r}")
-            return _literal(op.target.key)
-        if isinstance(op, FieldDescriptor):
-            return self.read(op.entity_cls, op.field_name)
-        if isinstance(op, InstanceField):
-            return self.read(op.instance, op.field_name)
-        if isinstance(op, _FloorDivExpr):
-            if type(op.right) is not int or op.right == 0:
-                raise ExportError(
-                    "floor division requires a nonzero constant integer divisor for TLC"
-                )
-            _require_integer_operand(self.model, op.left, set())
-            left = self.operand(op.left)
-            divisor = op.right
-            if divisor < 0:
-                left, divisor = f"(-({left}))", -divisor
-            return f"({left} \\div {divisor})"
-        if isinstance(op, (_AddExpr, _SubExpr, _MulExpr)):
-            if any(_has_boolean_value(self.model, child) for child in (op.left, op.right)):
-                raise ExportError("BoolValue arithmetic is not exported to TLC")
-            sign = {_AddExpr: "+", _SubExpr: "-", _MulExpr: "*"}[type(op)]
-            return f"({self.operand(op.left)} {sign} {self.operand(op.right)})"
-        if isinstance(op, _Count):
-            terms = [
-                f"(IF {self.present(ref)} /\\ {self.bound(ref).pred(bind_predicate(op.predicate, op.variable, ref))} THEN 1 ELSE 0)"
-                for ref in op.variable.scope
-            ]
-            return "(" + " + ".join(terms or ["0"]) + ")"
-        if isinstance(op, _Sum):
-            if any(
-                _has_boolean_value(self.model, bind_operand(op.operand, op.variable, ref))
-                for ref in op.variable.scope
-            ):
-                raise ExportError("BoolValue arithmetic is not exported to TLC")
-            terms = [
-                f"(IF {self.present(ref)} THEN {self.bound(ref).operand(bind_operand(op.operand, op.variable, ref))} ELSE 0)"
-                for ref in op.variable.scope
-            ]
-            return "(" + " + ".join(terms or ["0"]) + ")"
-        if isinstance(op, (_Min, _Max)):
-            raise ExportError("Min/Max (an evaluation error on an empty scope) is not exported")
-        if isinstance(op, (BoundField, Bound)):
-            raise ExportError(f"unbound quantifier variable {op!r}")
-        return _literal(op)
+        return value
 
     def present(self, ref: InstanceRef) -> str:
         if ref not in self.rec:
@@ -466,41 +395,157 @@ class _Renderer:
         return _Renderer(self.model, self.rec, self.safe | {ref})
 
     def pred(self, pred: Any) -> str:
-        if isinstance(pred, _And):
-            # analint short-circuits left to right: a Present conjunct makes
-            # later reads of its slot safe
-            parts, safe = [], set(self.safe)
-            for e in pred.exprs:
-                parts.append(_Renderer(self.model, self.rec, set(safe)).pred(e))
-                safe |= _asserted_present(e)
-            return "(" + " /\\ ".join(parts) + ")" if parts else "TRUE"
-        if isinstance(pred, _Or):
-            return (
-                "(" + " \\/ ".join(self.pred(e) for e in pred.exprs) + ")"
-                if pred.exprs
-                else "FALSE"
+        return self._require_safe(*self.eval_pred(pred))
+
+    def eval_operand(self, op: Any) -> tuple[str, str]:
+        """Return ``(safe_tla, value_tla)`` where ``safe_tla`` guards absent-slot reads."""
+        if isinstance(op, BoolValue):
+            return self.eval_pred(op.predicate)
+        if isinstance(op, _If):
+            condition = op.condition
+            if isinstance(condition, (bool, Predicate)):
+                cs, cv = self.eval_pred(condition)
+            else:
+                _require_boolean_operand(self.model, condition, set())
+                cs, cv = self.eval_operand(condition)
+            ts, tv = _Renderer(self.model, self.rec, self.safe | _asserted(condition)).eval_operand(
+                op.then_value
             )
+            es, ev = _Renderer(
+                self.model, self.rec, self.safe | _asserted(condition, truth=False)
+            ).eval_operand(op.else_value)
+            branch_safe = (
+                "TRUE" if ts == "TRUE" and es == "TRUE" else f"(IF {cv} THEN {ts} ELSE {es})"
+            )
+            return _tla_and([cs, branch_safe]), f"(IF {cv} THEN {tv} ELSE {ev})"
+        if isinstance(op, _Lookup):
+            enum = type(op.entries[0][0])
+            if isinstance(op.selector, (FieldDescriptor, InstanceField)):
+                field = op.selector
+                key = field.instance if isinstance(field, InstanceField) else field.entity_cls
+                _require_enum_field(self.model, key, field.field_name, enum)
+            elif type(op.selector) is not enum:
+                raise ExportError("Lookup selector is not provably in its enum domain")
+            ss, selector = self.eval_operand(op.selector)
+            arms = " [] ".join(
+                f"{selector} = {_literal(key)} -> {_literal(value)}" for key, value in op.entries
+            )
+            return ss, f"(CASE {arms})"
+        if isinstance(op, Key):
+            if not isinstance(op.target, InstanceRef):
+                raise ExportError(f"unbound Key target {op.target!r}")
+            return "TRUE", _literal(op.target.key)
+        if isinstance(op, FieldDescriptor):
+            key = op.entity_cls
+            if key not in self.rec:
+                raise ExportError(f"reads {context_key_label(key)}, which is not in the state")
+            return "TRUE", f"{self.rec[key]}.{_field(op.field_name)}"
+        if isinstance(op, InstanceField):
+            key = op.instance
+            if key not in self.rec:
+                raise ExportError(f"reads {context_key_label(key)}, which is not in the state")
+            safe = (
+                self.present(key)
+                if isinstance(key, InstanceRef)
+                and key in self.model.may_be_absent
+                and key not in self.safe
+                else "TRUE"
+            )
+            return safe, f"{self.rec[key]}.{_field(op.field_name)}"
+        if isinstance(op, _FloorDivExpr):
+            if type(op.right) is not int or op.right == 0:
+                raise ExportError(
+                    "floor division requires a nonzero constant integer divisor for TLC"
+                )
+            _require_integer_operand(self.model, op.left, set())
+            ls, left = self.eval_operand(op.left)
+            divisor = op.right
+            if divisor < 0:
+                left, divisor = f"(-({left}))", -divisor
+            return ls, f"({left} \\div {divisor})"
+        if isinstance(op, (_AddExpr, _SubExpr, _MulExpr)):
+            if any(_has_boolean_value(self.model, child) for child in (op.left, op.right)):
+                raise ExportError("BoolValue arithmetic is not exported to TLC")
+            sign = {_AddExpr: "+", _SubExpr: "-", _MulExpr: "*"}[type(op)]
+            ls, lv = self.eval_operand(op.left)
+            rs, rv = self.eval_operand(op.right)
+            return _tla_and([ls, rs]), f"({lv} {sign} {rv})"
+        if isinstance(op, _Count):
+            safe_terms, val_terms = [], []
+            for ref in op.variable.scope:
+                s, v = self.bound(ref).eval_pred(bind_predicate(op.predicate, op.variable, ref))
+                safe_terms.append(_tla_implies(self.present(ref), s))
+                val_terms.append(f"(IF {self.present(ref)} /\\ {v} THEN 1 ELSE 0)")
+            return _tla_and(safe_terms), "(" + " + ".join(val_terms or ["0"]) + ")"
+        if isinstance(op, _Sum):
+            if any(
+                _has_boolean_value(self.model, bind_operand(op.operand, op.variable, ref))
+                for ref in op.variable.scope
+            ):
+                raise ExportError("BoolValue arithmetic is not exported to TLC")
+            safe_terms, val_terms = [], []
+            for ref in op.variable.scope:
+                s, v = self.bound(ref).eval_operand(bind_operand(op.operand, op.variable, ref))
+                safe_terms.append(_tla_implies(self.present(ref), s))
+                val_terms.append(f"(IF {self.present(ref)} THEN {v} ELSE 0)")
+            return _tla_and(safe_terms), "(" + " + ".join(val_terms or ["0"]) + ")"
+        if isinstance(op, (_Min, _Max)):
+            raise ExportError("Min/Max (an evaluation error on an empty scope) is not exported")
+        if isinstance(op, (BoundField, Bound)):
+            raise ExportError(f"unbound quantifier variable {op!r}")
+        return "TRUE", _literal(op)
+
+    def eval_pred(self, pred: Any) -> tuple[str, str]:
+        """Return ``(safe_tla, truth_tla)`` tracking short-circuited slot safety."""
+        if isinstance(pred, _And):
+            items: list[tuple[str, str]] = []
+            safe = set(self.safe)
+            for e in pred.exprs:
+                items.append(_Renderer(self.model, self.rec, set(safe)).eval_pred(e))
+                safe |= _asserted_present(e)
+            s_all, v_all = "TRUE", "TRUE"
+            for s_i, v_i in reversed(items):
+                s_all = _tla_and([s_i, _tla_implies(v_i, s_all)])
+                v_all = v_i if v_all == "TRUE" else f"({v_i} /\\ {v_all})"
+            return s_all, v_all
+        if isinstance(pred, _Or):
+            items = []
+            safe = set(self.safe)
+            for e in pred.exprs:
+                items.append(_Renderer(self.model, self.rec, set(safe)).eval_pred(e))
+                safe |= _asserted(e, truth=False)
+            s_all, v_all = "TRUE", "FALSE"
+            for s_i, v_i in reversed(items):
+                s_all = _tla_and([s_i, _tla_implies(f"~({v_i})", s_all)])
+                v_all = v_i if v_all == "FALSE" else f"({v_i} \\/ {v_all})"
+            return s_all, v_all
         if isinstance(pred, _Not):
-            return f"~{self.pred(pred.expr)}"
+            s, v = self.eval_pred(pred.expr)
+            return s, f"~({v})"
         if isinstance(pred, _Implies):
-            right = _Renderer(self.model, self.rec, self.safe | _asserted_present(pred.left))
-            return f"({self.pred(pred.left)} => {right.pred(pred.right)})"
+            ls, lv = self.eval_pred(pred.left)
+            rs, rv = _Renderer(
+                self.model, self.rec, self.safe | _asserted_present(pred.left)
+            ).eval_pred(pred.right)
+            return _tla_and([ls, _tla_implies(lv, rs)]), f"({lv} => {rv})"
         if isinstance(pred, _ForAll):
-            terms = [
-                f"({self.present(ref)} => {self.bound(ref).pred(bind_predicate(pred.predicate, pred.variable, ref))})"
-                for ref in pred.variable.scope
-            ]
-            return "(" + " /\\ ".join(terms or ["TRUE"]) + ")"
+            safe_terms, val_terms = [], []
+            for ref in pred.variable.scope:
+                s, v = self.bound(ref).eval_pred(bind_predicate(pred.predicate, pred.variable, ref))
+                safe_terms.append(_tla_implies(self.present(ref), s))
+                val_terms.append(f"({self.present(ref)} => {v})")
+            return _tla_and(safe_terms), "(" + " /\\ ".join(val_terms or ["TRUE"]) + ")"
         if isinstance(pred, _Exists):
-            terms = [
-                f"({self.present(ref)} /\\ {self.bound(ref).pred(bind_predicate(pred.predicate, pred.variable, ref))})"
-                for ref in pred.variable.scope
-            ]
-            return "(" + " \\/ ".join(terms or ["FALSE"]) + ")"
+            safe_terms, val_terms = [], []
+            for ref in pred.variable.scope:
+                s, v = self.bound(ref).eval_pred(bind_predicate(pred.predicate, pred.variable, ref))
+                safe_terms.append(_tla_implies(self.present(ref), s))
+                val_terms.append(f"({self.present(ref)} /\\ {v})")
+            return _tla_and(safe_terms), "(" + " \\/ ".join(val_terms or ["FALSE"]) + ")"
         if isinstance(pred, _Present):
             if not isinstance(pred.target, InstanceRef):
                 raise ExportError(f"Present over {pred.target!r}")
-            return self.present(pred.target)
+            return "TRUE", self.present(pred.target)
         if isinstance(pred, _BinaryComparison):
             if any(_has_boolean_value(self.model, child) for child in (pred.left, pred.right)):
                 if not isinstance(pred, (_Eq, _Ne)):
@@ -510,23 +555,44 @@ class _Renderer:
             op = {_Eq: "=", _Ne: "#", _Gt: ">", _Gte: ">=", _Lt: "<", _Lte: "<="}.get(type(pred))
             if op is None:
                 raise ExportError(f"comparison {type(pred).__name__}")
-            return f"({self.operand(pred.left)} {op} {self.operand(pred.right)})"
+            ls, lv = self.eval_operand(pred.left)
+            rs, rv = self.eval_operand(pred.right)
+            return _tla_and([ls, rs]), f"({lv} {op} {rv})"
         if isinstance(pred, _In):
             operands = [pred.operand, *pred.values]
             if any(_has_boolean_value(self.model, child) for child in operands):
                 for child in operands:
                     _require_boolean_operand(self.model, child, set())
-            values = ", ".join(self.operand(v) for v in pred.values)
-            return f"({self.operand(pred.operand)} \\in {{{values}}})"
+            os, ov = self.eval_operand(pred.operand)
+            pairs = [self.eval_operand(v) for v in pred.values]
+            values = ", ".join(v for _, v in pairs)
+            return _tla_and([os, *(s for s, _ in pairs)]), f"({ov} \\in {{{values}}})"
         if isinstance(pred, (_IsNull, _IsNotNull)) and _has_boolean_value(self.model, pred.operand):
             raise ExportError("BoolValue null comparisons are not exported to TLC")
         if isinstance(pred, _IsNull):
-            return f"({self.operand(pred.operand)} = {NULL})"
+            os, ov = self.eval_operand(pred.operand)
+            return os, f"({ov} = {NULL})"
         if isinstance(pred, _IsNotNull):
-            return f"({self.operand(pred.operand)} # {NULL})"
+            os, ov = self.eval_operand(pred.operand)
+            return os, f"({ov} # {NULL})"
         if isinstance(pred, bool):
-            return "TRUE" if pred else "FALSE"
+            return "TRUE", "TRUE" if pred else "FALSE"
         raise ExportError(f"predicate node {type(pred).__name__} is not exported")
+
+
+def _tla_and(parts: list[str]) -> str:
+    kept = [p for p in parts if p != "TRUE"]
+    if not kept:
+        return "TRUE"
+    return kept[0] if len(kept) == 1 else "(" + " /\\ ".join(kept) + ")"
+
+
+def _tla_implies(cond: str, body: str) -> str:
+    if body == "TRUE":
+        return "TRUE"
+    if cond == "TRUE":
+        return body
+    return f"({cond} => {body})"
 
 
 def _asserted(pred: Any, truth: bool = True) -> set:
@@ -860,6 +926,7 @@ def export_tla(
     lines.append(f"Next == {' \\/ '.join(names) or 'FALSE'}")
 
     pred = target.predicate
+    error_possible = False
     if target.kind == "holds":
         body = _guarded(model, rec, pred)
     elif target.kind == "applicable":
@@ -868,6 +935,13 @@ def export_tla(
         body = f"~{_Renderer(model, rec, set()).pred(pred)}"
     elif target.kind == "always":
         body = _Renderer(model, rec, set()).pred(pred)
+    elif target.kind in ("reach_witness", "reach_error"):
+        safe_expr, val_expr = _Renderer(model, rec, set()).eval_pred(pred)
+        error_possible = safe_expr != "TRUE"
+        if target.kind == "reach_witness":
+            body = f"~({val_expr})" if not error_possible else f"~(({safe_expr}) /\\ ({val_expr}))"
+        else:
+            body = safe_expr
     else:
         raise ExportError(f"unknown target kind {target.kind}")
     lines.append(f"Target == {body}")
@@ -876,4 +950,10 @@ def export_tla(
     config.append("INVARIANT Target")
     config += [f"INVARIANT {d}" for d in defects]
     config.append("CHECK_DEADLOCK FALSE")
-    return TlaExport(module_name, "\n".join(lines) + "\n", "\n".join(config) + "\n", names)
+    return TlaExport(
+        module_name,
+        "\n".join(lines) + "\n",
+        "\n".join(config) + "\n",
+        names,
+        error_possible=error_possible,
+    )

@@ -172,7 +172,7 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
     if isinstance(query, AlwaysHolds) and rejects:
         found = witness(rejects, False)
         return fail(Code.PROPERTY_VIOLATED, f"'{label}' breaks: {origin(found)}", found)
-    if errors:
+    if not isinstance(query, Reachable) and errors:
         found = witness(errors, None)
         return fail(Code.QUERY_EVALUATION_ERROR, f"evaluation error [at: {origin(found)}]")
     if isinstance(query, Unreachable) and matches:
@@ -233,11 +233,28 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
     if missing:
         if graph.excluded:
             raise Unsupported("excluded actions prevent ruling out reachability")
+        error_finding = None
+        if errors:
+            found_err = witness(errors, None)
+            error_finding = Finding(
+                Severity.ERROR,
+                location,
+                f"evaluation error [at: {origin(found_err)}]",
+                Code.QUERY_EVALUATION_ERROR,
+            )
         if len(graph.roots) > 1:
             found = graph.witness(missing, allowed_roots=missing)
-            return fail(
+            res = fail(
                 Code.NOT_REACHABLE, f"'{label}' is not reachable from init #{found.number}", found
             )
+            if error_finding is not None:
+                res.findings.append(error_finding)
+            return res
+        if error_finding is not None:
+            result.status = QueryStatus.FAIL
+            result.findings.append(error_finding)
+            bdd.ensure()
+            return result
         return fail(Code.NOT_REACHABLE, f"'{label}' is not reachable")
     found = witness(matches, True)
     result.trace = found.trace
@@ -245,6 +262,16 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
     result.findings.append(
         Finding(Severity.INFO, location, f"'{label}' reachable: {origin(found)}", Code.WITNESS)
     )
+    if errors:
+        found_err = witness(errors, None)
+        result.findings.append(
+            Finding(
+                Severity.WARNING,
+                location,
+                f"evaluation error [at: {origin(found_err)}]",
+                Code.QUERY_EVALUATION_ERROR,
+            )
+        )
     return result
 
 

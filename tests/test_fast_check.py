@@ -49,6 +49,7 @@ from analint import (
     NoDeadEnd,
     Not,
     Or,
+    Param,
     Present,
     Reachable,
     Scenario,
@@ -134,6 +135,57 @@ def test_effects_are_simultaneous():
     swap = Action(id="swap", effect=[Set(Box.n, Box.m), Set(Box.m, Box.n)])
     result = run_fast(model(swap, queries=[AlwaysHolds(Box.n + Box.m == 1, id="sum")]))
     assert statuses(result) == {"sum": "PASS"}
+
+
+def test_bound_parameter_can_make_an_action_limit_bound_a_counter():
+    counters = Scope(Free, keys=["sampled"])
+    counter = Param("counter", counters)
+    sample = Param("sample", True)
+    advance = Action(
+        id="advance",
+        params=[counter, sample],
+        effect=[Add(counter.n, 1)],
+        explore_pre=[Implies(sample == True, counter.n + 1 <= 3)],  # noqa: E712
+    )
+    result = run_fast(
+        model(advance, scopes=[counters], queries=[AlwaysHolds(counters["sampled"].n <= 3, id="q")])
+    )
+    (query,) = result.query_results
+    assert statuses(result) == {"q": "PASS"}
+    assert query.states_explored == 3
+    if not ORACLE:
+        assert query.backend == "fast"
+
+
+def test_wide_post_candidates_keep_business_defects_before_the_state_limit():
+    class Pair(Entity):
+        x: int = 0
+        y: int = 0
+        code: int = 0
+
+    value = Param("value", *range(32))
+    set_x = Action(id="set_x", params=[value], effect=[Set(Pair.x, value)])
+    set_y = Action(id="set_y", params=[value], effect=[Set(Pair.y, value)])
+    encode = Action(
+        id="encode",
+        effect=[Set(Pair.code, Pair.x * 32 + Pair.y)],
+        post=[Pair.code < 1023],
+    )
+    result = run_fast(
+        model(
+            set_x,
+            set_y,
+            encode,
+            explore_states=[Pair.code == 0],
+            queries=[AlwaysHolds(Pair.code == 0, id="sampled")],
+        )
+    )
+    (query,) = result.query_results
+    assert statuses(result) == {"sampled": "PASS"}
+    assert query.states_explored == 1024
+    assert defects(result) == {(Code.POSTCONDITION_VIOLATED, "action:encode")}
+    if not ORACLE:
+        assert query.backend == "fast"
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import logging
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
@@ -27,6 +28,8 @@ from analint.validator.structural import _collect_field_refs, _describe
 from .circuits import field_var
 from .graph import Graph, Witness
 from .native import LimitReached, ReplayError, Unsupported
+
+logger = logging.getLogger(__name__)
 
 
 class Summary(Exploration):
@@ -301,7 +304,7 @@ class FastRun:
     def __init__(self, library: ctypes.CDLL, *, selected: bool) -> None:
         self.library = library
         self.selected = selected
-        self.cache: OrderedDict[tuple, Graph | None] = OrderedDict()
+        self.cache: OrderedDict[tuple, Graph | str] = OrderedDict()
         self.warnings: list[Finding] = []
 
     def _warn(self, location: str, exc: ReplayError) -> None:
@@ -314,20 +317,21 @@ class FastRun:
         if finding not in self.warnings:
             self.warnings.append(finding)
 
-    def _graph(self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]) -> Graph | None:
+    def _graph(self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]) -> Graph | str:
         key = (piece.key, analysis.roots_key(initials))
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
+        graph: Graph | str
         try:
             roots, numbers = analysis.project_roots(piece, initials)
             graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
-        except (Unsupported, _Unsliceable, RecursionError):
-            graph = None
+        except (Unsupported, _Unsliceable, RecursionError) as exc:
+            graph = str(exc) or type(exc).__name__
         self.cache[key] = graph
         # Keep recent arenas for checks on the same slice. Failed attempts are
         # cheap to remember and aren't counted against the arena allowance.
-        active = [k for k, item in self.cache.items() if item is not None]
+        active = [k for k, item in self.cache.items() if isinstance(item, Graph)]
         if len(active) > 4:
             self.cache.pop(active[0])
         return graph
@@ -342,7 +346,7 @@ class FastRun:
         ):
             return None
         graph = self._graph(analysis, analysis.whole, initials)
-        if graph is not None and not graph.excluded:
+        if isinstance(graph, Graph) and not graph.excluded:
             return graph
         return None
 
@@ -358,7 +362,8 @@ class FastRun:
     ) -> tuple[Any, Graph, Slice] | None:
         extra = self._whole_graph(analysis, initials) if whole and not self.selected else None
         graph = extra or self._graph(analysis, piece, initials)
-        if graph is None:
+        if isinstance(graph, str):
+            logger.debug("%s: fast graph unavailable, using stock: %s", location, graph)
             return None
         used = analysis.whole if extra is not None else piece
         reused, graph.used = graph.used, True
@@ -385,6 +390,7 @@ class FastRun:
             )
             if extra is not None and piece.key != used.key and not same_graph:
                 return self._run(analysis, piece, initials, location, decide, whole=False)
+            logger.debug("%s: fast check fell back to stock: %s", location, exc)
         return None
 
     def _record(

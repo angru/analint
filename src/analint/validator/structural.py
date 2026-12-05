@@ -204,6 +204,11 @@ def validate_structural(spec: Spec) -> list[Finding]:
             )
         )
 
+    loc = f"spec:{spec.id}.explore_states"
+    for pred in spec.explore_states:
+        findings.extend(_check_pred_refs(pred, spec.entities, (), loc, spec.scopes))
+        findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
+
     for action in spec.actions:
         loc = f"action:{action.id}"
 
@@ -220,6 +225,13 @@ def validate_structural(spec: Spec) -> list[Finding]:
         for pred in list(action.pre) + list(action.post):
             findings.extend(_check_pred_refs(pred, spec.entities, spec.events, loc, spec.scopes))
             findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
+
+        for pred in action.explore_pre:
+            limit_loc = f"{loc}.explore_pre"
+            findings.extend(_check_pred_refs(pred, spec.entities, (), limit_loc, spec.scopes))
+            findings.extend(
+                _check_scoped_refs(_collect_field_refs(pred), scoped_entities, limit_loc)
+            )
 
         for pred in action.ensures:
             findings.extend(

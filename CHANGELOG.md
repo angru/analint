@@ -32,6 +32,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- `Action.explore_pre` and `Spec.explore_states` declare source and state
+  limits for reachability checks. The explorer checks business transitions
+  before cutting edges and diagnoses roots outside the state limits. Scenarios
+  and flows ignore both lists. Affected negative reachability, recovery, and
+  action-coverage results identify the limited graph. (#121)
+
 - `Action.ensures` and `Old(expr)` express action-scoped rules about changes.
   The checker reports false rules and evaluation errors with an edge trace
   while preserving reachability and tracks incomplete rule coverage. (#118)

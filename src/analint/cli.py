@@ -153,6 +153,8 @@ def check(
     if compact and format != OutputFormat.json:
         raise typer.BadParameter("requires --format json", param_hint="--compact")
     try:
+        if fast and tlc_timeout is not None:
+            raise SelectionError("--fast is incompatible with --tlc-timeout")
         if fast and explain_recovery:
             raise SelectionError("--fast is incompatible with --explain-recovery")
         result = validate(

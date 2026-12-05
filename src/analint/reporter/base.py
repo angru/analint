@@ -71,6 +71,7 @@ class Code(StrEnum):
     ORPHAN = "model.orphan"
     CANONICAL_INITIAL_ERROR = "model.canonical_initial_error"
     # one transition (scenarios, flows, exploration)
+    EXPLORATION_LIMIT_ERROR = "exploration.limit_evaluation_error"
     PRE_FAILED = "transition.pre_failed"
     PRE_NOT_APPLICABLE = "transition.pre_not_applicable"
     PRESENCE_REJECTED = "transition.presence_rejected"
@@ -181,6 +182,7 @@ class QueryResult:
     elapsed_ms: float | None = None
     model: dict | None = None
     slice_dependencies: dict | None = None
+    exploration_limited: bool = False
 
 
 @dataclass

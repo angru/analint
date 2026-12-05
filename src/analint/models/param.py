@@ -466,6 +466,7 @@ def bind_action(action: Action, binding: Binding) -> Action:
         description=action.description,
         family=action.id,
         pre=[_subst_pred(p, binding) for p in action.pre],
+        explore_pre=[_subst_pred(p, binding) for p in action.explore_pre],
         post=[_subst_pred(p, binding) for p in action.post],
         ensures=[_subst_pred(p, binding) for p in action.ensures],
         effect=[_subst_effect(e, binding) for e in action.effect],
@@ -478,7 +479,17 @@ def bind_action(action: Action, binding: Binding) -> Action:
     if cached is not None:
         # Keep loader-assigned ids and established family labels stable, as on
         # the old memo-hit path. Only derived semantic/metadata fields refresh.
-        for name in ("pre", "post", "ensures", "effect", "emits", "name", "description", "tags"):
+        for name in (
+            "pre",
+            "explore_pre",
+            "post",
+            "ensures",
+            "effect",
+            "emits",
+            "name",
+            "description",
+            "tags",
+        ):
             setattr(cached, name, getattr(concrete, name))
         cached._bindings = concrete._bindings
         _refresh_bound_id(action, key, cached)

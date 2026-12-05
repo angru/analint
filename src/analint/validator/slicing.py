@@ -196,7 +196,7 @@ def _action_vars(action: Action, lock_fields: dict[type, list[str]]) -> tuple[se
     the lifecycle fields its terminal lock reads (see ``SliceAnalysis._close``)."""
     out = _action_writes(action)
     locks: set[Var] = set()
-    for pred in [*action.pre, *action.post]:
+    for pred in [*action.pre, *action.explore_pre, *action.post]:
         _pred_vars(pred, out)
     touched = set()
     for effect in action.effect:
@@ -291,8 +291,10 @@ def _disable_only_flags(spec: Spec) -> dict[Var, Any]:
     writes: dict[Var, list[Any]] = {}
     nonconstant: set[Var] = set()
     strict_reads: set[Var] = set()  # reads outside pre
+    for pred in spec.explore_states:
+        _pred_vars(pred, strict_reads)
     for action in spec.actions:
-        for pred in action.post:
+        for pred in [*action.post, *action.explore_pre]:
             _pred_vars(pred, strict_reads)
         for effect in action.effect:
             if isinstance(effect, Set):
@@ -447,6 +449,7 @@ class SliceAnalysis:
     def __init__(self, spec: Spec, *, explain_slice: bool = False) -> None:
         self.reasons: dict[int, SliceReasons] | None = {} if explain_slice else None
         self.spec = spec
+        self.state_limit_vars: set[Var] = set()
         lock_fields: dict[type, list[str]] = {}
         for lc in spec.lifecycles:
             if lc.terminal:
@@ -476,6 +479,8 @@ class SliceAnalysis:
         self.flags: dict[Var, bool] = {}
         self.disablers: dict[Var, set[int]] = {}
         try:
+            for pred in spec.explore_states:
+                _pred_vars(pred, self.state_limit_vars)
             for action in spec.actions:
                 self.action_vars[id(action)], self.lock_vars[id(action)] = _action_vars(
                     action, lock_fields
@@ -601,6 +606,7 @@ class SliceAnalysis:
             or len(action.effect) != 1
             or not isinstance(action.effect[0], Set)
             or action.post
+            or action.explore_pre
             or action.emits
         ):
             return None
@@ -715,11 +721,12 @@ class SliceAnalysis:
         reading the flag would see the difference, hence ``keep``."""
         in_actions = {id(a) for a in actions}
         variables: set[Var] = set()
-        work = list(seed)
+        work = list(seed | self.state_limit_vars)
         if reasons is not None:
             reasons.mode = "slice"
             reasons.links.clear()
             reasons.fields(seed, "property", "property_reads")
+            reasons.fields(self.state_limit_vars, "spec:explore_states", "exploration_limit")
         while work:
             var = work.pop()
             if var in variables:

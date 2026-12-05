@@ -159,6 +159,12 @@ finite model, but cannot close an unbounded domain.
 `trace` follows the property exploration used by `check`; `trace --no-slice`
 selects the whole-model path. `explore` always explores the whole model for its
 chosen roots. Sliced traces keep out-of-slice fields at their root values.
+Exploration limits define the graph used by reachability checks.
+`Action.explore_pre` restricts edges by their source state and
+`Spec.explore_states` restricts roots and materialized destinations.
+The checker diagnoses business defects before applying either edge limit
+and checks invariants over admitted states. See the [DSL reference](dsl.md#exploration-limits).
+
 `NoDeadEnd` evaluates only the transition graph, its goal, and any `where`
 selector, independent of world invariants, so sliced and whole-model
 `NoDeadEnd` checks share the same recovery relation over their reachable

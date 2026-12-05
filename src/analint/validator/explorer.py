@@ -53,6 +53,7 @@ from analint.models.scope import (
     is_present,
 )
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
+from analint.validator.exploration_limits import check_roots, step_explored
 from analint.validator.exploration_work import current_work
 from analint.validator.kernel import EnsurePlan, Outcome, build_plan, ensure_witness, step
 from analint.validator.rule_checker import compile_predicate, evaluate
@@ -804,6 +805,10 @@ def _explore(
 ) -> Exploration:
     exp = Exploration(store_edges=store_edges)
     ensure_findings: dict[Code, Finding] = {}
+    _, root_error = check_roots(spec, initial_ctxs)
+    if root_error is not None:
+        exp.report_once(Severity.ERROR, f"spec:{spec.id}", root_error, Code.CANONICAL_INITIAL_ERROR)
+        return exp
 
     # Actions whose preconditions reference event payloads are not explorable:
     # events are not part of the state. Report explicitly instead of silently
@@ -866,7 +871,8 @@ def _explore(
     invalidated = _guard_invalidation(spec)
     rechecks = _invariant_rechecks(spec)
     plans = [build_plan(action, spec.lifecycles) for action in spec.actions]
-    numbered = list(enumerate(zip(spec.actions, codes, plans, strict=True)))
+    limits = [bool(spec.explore_states or action.explore_pre) for action in spec.actions]
+    numbered = list(enumerate(zip(spec.actions, codes, plans, limits, strict=True)))
     slots_by_layout: dict[int, list[tuple]] = {}
     index_get = exp.index.get
     add_src, add_act, add_dst = exp.edge_src.append, exp.edge_action.append, exp.edge_dst.append
@@ -890,19 +896,31 @@ def _explore(
                 for plan in plans
             ]
 
-        for i, (action, code, plan) in numbered:
+        for i, (action, code, plan, limited) in numbered:
             if rejected >> i & 1 or action.id in exp.excluded:
                 continue
-            result = step(spec, action, ctx, explain=False, plan=plan, check_ensures=False)
+            result = (
+                step_explored(spec, action, ctx, plan=plan)
+                if limited
+                else step(spec, action, ctx, explain=False, plan=plan, check_ensures=False)
+            )
             if result.entered:
                 exp.fired.add(action.id)
+            if result.outcome is Outcome.CUT:
+                continue
             if result.outcome is Outcome.REJECTED:
                 rejected |= 1 << i
                 continue  # a guard disabled the action; its reason is a scenario concern
             if result.outcome is Outcome.DEFECT:
                 # step is pure: re-run it with the trace only now that a defect
                 # needs one (building the trace for every step was a hot spot)
-                for finding in step(spec, action, ctx, trace=exp._trace(idx), plan=plan).findings:
+                trace = exp._trace(idx)
+                findings = (
+                    step_explored(spec, action, ctx, trace=trace, plan=plan)
+                    if limited
+                    else step(spec, action, ctx, trace=trace, plan=plan)
+                ).findings
+                for finding in findings:
                     exp.report_once(
                         finding.severity,
                         finding.location,
@@ -1167,7 +1185,7 @@ def resolve_query_initials(
         built, error = build_initial_relation(spec, effective_initial, intern=intern)
         if built is None:
             return None, error or "could not build the initial state"
-        return built, None
+        return check_roots(spec, built)
 
     initials: list[dict] = []
     for given in query.given_any or [query.given]:
@@ -1175,7 +1193,7 @@ def resolve_query_initials(
         if initial is None:
             return None, error or "could not build the initial state"
         initials.append(initial)
-    return initials, None
+    return check_roots(spec, initials)
 
 
 def run_query(
@@ -1206,8 +1224,26 @@ def run_query(
         coverage_actions=coverage_actions,
         initial_state=initial_state,
     )
+    result.exploration_limited = query_has_limits(query, spec, analysis)
     result.elapsed_ms = (perf_counter() - started) * 1000
     return result
+
+
+def query_has_limits(query: Query, spec: Spec, analysis: SliceAnalysis | None) -> bool:
+    if not isinstance(query, (Unreachable, NoDeadEnd, DeadActions)):
+        return False
+    if spec.explore_states:
+        return True
+    if not any(action.explore_pre for action in spec.actions):
+        return False
+    if analysis is None or isinstance(query, DeadActions):
+        return True
+    if isinstance(query, NoDeadEnd):
+        predicates = (query.goal,) if query.where is None else (query.goal, query.where)
+        piece = analysis.predicate_slice(*predicates, locks=True)
+    else:
+        piece = analysis.predicate_slice(query.predicate)
+    return any(action.explore_pre for action in piece.actions)
 
 
 def _run_query(
@@ -1749,9 +1785,9 @@ def build_canonical_initials(spec: Spec) -> tuple[list[dict] | None, str | None]
     equivalent roots in ``run_query``; the exploration itself is shared through
     ``explore_cached``.)"""
     if spec.initial is not None:
-        return build_initial_relation(spec, spec.initial)
+        return check_roots(spec, *build_initial_relation(spec, spec.initial))
     root, error = build_initial(spec, [])
-    return ([root] if root is not None else None), error
+    return check_roots(spec, [root] if root is not None else None, error)
 
 
 def verify_invariants(

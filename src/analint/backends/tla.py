@@ -42,6 +42,7 @@ from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
 from analint.models.predicate import (
+    And,
     Predicate,
     _And,
     _BinaryComparison,
@@ -73,6 +74,7 @@ from analint.models.quantifier import (
 )
 from analint.models.root import Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label
+from analint.validator.exploration_limits import check_roots
 from analint.validator.structural import (
     _asserted_present,
     _collect_field_refs,
@@ -792,7 +794,12 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
     changed = [model.var[k] for k in model.keys if k in post_rec and post_rec[k] != model.var[k]]
     primes = [f"{model.var[k]}' = {post_rec[k]}" for k in model.keys if model.var[k] in changed]
     unchanged = [model.var[k] for k in model.keys if model.var[k] not in changed]
-    body = [f"{name}_enabled", f"{name}_ok", *primes]
+    limits = []
+    if action.explore_pre:
+        limits.append(_Renderer(model, pre_rec, rhs_safe).pred(And(*action.explore_pre)))
+    if spec.explore_states:
+        limits.append(_Renderer(model, post_rec, post_safe).pred(And(*spec.explore_states)))
+    body = [f"{name}_enabled", f"{name}_ok", *limits, *primes]
     if unchanged:
         body.append(f"UNCHANGED <<{', '.join(unchanged)}>>")
     defs.append(f"{name} == " + " /\\ ".join(body))
@@ -824,6 +831,9 @@ def export_tla(
     None checks every action (the full-check default)."""
     if not roots:
         raise ExportError("no initial state")
+    _, root_error = check_roots(spec, roots)
+    if root_error is not None:
+        raise ExportError(root_error)
     model = _Model(spec, roots)
     rec = dict(model.var)
     lines = [f"---- MODULE {module_name} ----", "EXTENDS Integers, TLC"]
@@ -861,9 +871,9 @@ def export_tla(
     else:
         raise ExportError(f"unknown target kind {target.kind}")
     lines.append(f"Target == {body}")
+    config = ["INIT Init", "NEXT Next"]
     lines.append("====")
-
-    config = ["INIT Init", "NEXT Next", "INVARIANT Target"]
+    config.append("INVARIANT Target")
     config += [f"INVARIANT {d}" for d in defects]
     config.append("CHECK_DEADLOCK FALSE")
     return TlaExport(module_name, "\n".join(lines) + "\n", "\n".join(config) + "\n", names)

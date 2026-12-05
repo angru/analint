@@ -263,11 +263,9 @@ def _validate_prepared(
         raise SelectionError("max_states must be a positive integer")
     if tlc_timeout is not None and tlc_timeout <= 0:
         raise SelectionError("tlc_timeout must be positive")
-    if fast and (
-        not sliced or tlc or tlc_timeout is not None or cache or explain_slice or explain_work
-    ):
+    if fast and (not sliced or tlc or cache or explain_slice or explain_work):
         raise SelectionError(
-            "--fast is incompatible with --no-slice, --tlc, --tlc-timeout, --cache and --explain-*"
+            "--fast is incompatible with --no-slice, --tlc, --cache and --explain-*"
         )
     with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
         result = _run_checks(
@@ -397,6 +395,7 @@ def _run_checks(
         ExplorationStorage,
         build_canonical_initials,
         cover_actions,
+        query_has_limits,
         resolve_query_initials,
         run_query,
         verify_invariants,
@@ -404,9 +403,9 @@ def _run_checks(
 
     canonical_initials: list | None = None
     canonical_error: str | None = None
-    if spec.initial is not None or selection.invariants or rule_actions:
+    if spec.initial is not None or spec.explore_states or selection.invariants or rule_actions:
         canonical_initials, canonical_error = build_canonical_initials(spec)
-    if spec.initial is not None and canonical_initials is None:
+    if (spec.initial is not None or spec.explore_states) and canonical_initials is None:
         result.exploration_findings.append(
             Finding(
                 Severity.ERROR,
@@ -619,6 +618,8 @@ def _run_checks(
                     explorations,
                     actions,
                 )
+                if query_result is not None:
+                    query_result.exploration_limited = query_has_limits(query, spec, analysis)
                 setup_ms += (perf_counter() - started) * 1000
             if query_result is None:
                 query_result = run_query(

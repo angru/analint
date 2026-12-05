@@ -117,7 +117,7 @@ def derive(
             if target_ids
             else _guard_vars(predicate)
         )
-        variables.update(retain)
+        variables.update(retain | analysis.state_limit_vars)
         if not variables:
             return None
         while True:
@@ -144,6 +144,8 @@ def derive(
                             for lc in spec.lifecycles
                             if lc.entity_cls is _entity_cls(key)
                         )
+                for limit in action.explore_pre:
+                    _pred_vars(limit, variables)
                 for post in action.post:
                     _pred_vars(post, variables)
                 for emitted in action.emits:

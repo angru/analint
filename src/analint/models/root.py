@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from analint.models.action import Action
 from analint.models.contract import Contract
@@ -12,6 +12,7 @@ from analint.models.flow import Flow
 from analint.models.initial import Initial
 from analint.models.invariant import Invariant
 from analint.models.lifecycle import Lifecycle
+from analint.models.predicate import Predicate, normalize_predicate
 from analint.models.query import (
     AlwaysHolds,
     DeadActions,
@@ -51,12 +52,21 @@ class Spec(BaseModel):
     # the states reachable from here, and a query with no initial source of its
     # own starts from it. None means "build a single root from entity defaults".
     initial: Initial | None = None
+    explore_states: list[Predicate] = Field(default_factory=list)
     # Exploration budget for automatic invariant verification over the canonical
     # model. A finite model larger than this reports INCONCLUSIVE; raise it here.
     max_states: int = Field(default=10_000, gt=0)
     # Actions as declared, before Param expansion — membership of a
     # parameterized action is about the declaration, not its bound instances.
     _declared_actions: list[Action] = PrivateAttr(default_factory=list)
+
+    @field_validator("explore_states", mode="before")
+    @classmethod
+    def _normalize_explore_states(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        values = value if isinstance(value, list) else [value]
+        return [normalize_predicate(item) for item in values]
 
     def model_post_init(self, __context: Any) -> None:
         content_fields = (
@@ -92,6 +102,7 @@ class Spec(BaseModel):
         derived."""
         roots = [
             self.initial,
+            self.explore_states,
             self.scopes,
             self.invariants,
             self._declared_actions,

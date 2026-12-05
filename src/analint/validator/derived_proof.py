@@ -15,6 +15,7 @@ from analint.models.root import Query
 from analint.models.scope import InstanceRef, is_present
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
 from analint.validator.derived_model import Projection, derive
+from analint.validator.exploration_limits import step_explored
 from analint.validator.explorer import (
     Exploration,
     StateKey,
@@ -27,7 +28,7 @@ from analint.validator.explorer import (
     explore,
     state_key,
 )
-from analint.validator.kernel import Outcome, step
+from analint.validator.kernel import Outcome
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import PRESENT, Slice, SliceAnalysis, Var
 from analint.validator.state_checks import InvariantPlan
@@ -285,7 +286,7 @@ def _replay_path(
     concrete.roots[key] = number
     concrete.multiple_roots = multiple_roots
     for action, expected in reversed(path):
-        transition = step(analysis.spec, action, ctx, explain=False, check_ensures=False)
+        transition = step_explored(analysis.spec, action, ctx)
         post = transition.post_context
         if transition.outcome != Outcome.ACCEPTED or post is None:
             if replay_reads is not None:
@@ -1028,9 +1029,7 @@ def firing_witness(
         (
             key
             for key in graph.order
-            if step(
-                projection.spec, projected, decode_state(key), explain=False, check_ensures=False
-            ).entered
+            if step_explored(projection.spec, projected, decode_state(key)).entered
         ),
         None,
     )
@@ -1044,9 +1043,7 @@ def firing_witness(
         if replay is None:
             continue
         concrete, key = replay
-        if step(
-            analysis.spec, action, decode_state(key), explain=False, check_ensures=False
-        ).entered:
+        if step_explored(analysis.spec, action, decode_state(key)).entered:
             return {
                 "relation": "under-approx: replayed",
                 "backend": "native",

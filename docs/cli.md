@@ -121,6 +121,11 @@ for queries; invariant violations and evaluation errors fail their invariant che
 with one shortest witness per root set without blocking unrelated checks. Use
 `--compact` to group repeated findings without treating the group count as a
 count of unique defects.
+When exploration limits apply to an `Unreachable`, `NoDeadEnd`, or
+`DeadActions` check, the terminal shows “exploration limits” and its JSON
+result includes `exploration_limited: true`. `show` lists `explore_states`
+in the model overview and `explore_pre` on actions and action families.
+
 Both `NoDeadEnd` and `DeadActions` evaluate only the transition graph: `NoDeadEnd`
 slices to its goal (including terminal locks), and `DeadActions` explores the
 whole model. Unknown dependency analysis falls back to the whole model. No action
@@ -342,6 +347,7 @@ and it never appears in a failed scenario. Verdicts and statuses are unchanged.
 | `finding.` | `finding.unclassified` (the default for findings constructed without a code via `analint.reporter.Finding`) |
 | `structural.` | `structural.empty_model`, `structural.missing_id`, `structural.duplicate_id`, `structural.duplicate_class`, `structural.unregistered`, `structural.stale_reference`, `structural.invalid_entry`, `structural.scope_misuse`, `structural.unbound_variable`, `structural.effect_conflict`, `structural.type_conflict`, `structural.unknown_field`, `structural.lifecycle_unattached`, `structural.terminal_transition`, `structural.unreachable_lifecycle_state`, `structural.no_scenarios`, `structural.missing_given`, `structural.duplicate_given`, `structural.empty_flow`, `structural.payload_binding`, `structural.payload_type_mismatch`, `structural.conflicting_roots`, `structural.invalid_initial` |
 | `model.` | `model.unloaded_file`, `model.orphan`, `model.canonical_initial_error` |
+| `exploration.` | `exploration.limit_evaluation_error` |
 | `transition.` (rejections) | `transition.pre_failed`, `transition.pre_not_applicable`, `transition.presence_rejected`, `transition.terminal_locked` |
 | `transition.` (model defects) | `transition.evaluation_error`, `transition.field_constraint`, `transition.undeclared_lifecycle_edge`, `transition.postcondition_violated` |
 | `transition.` (change rules) | `transition.ensure_violated`, `transition.ensure_evaluation_error`, `transition.ensure_not_checked` |

@@ -190,6 +190,7 @@ def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
     color = colors.get(qr.status, "white")
     meta = (
         f"({qr.kind}, {qr.states_explored} states"
+        f"{', exploration limits' if qr.exploration_limited else ''}"
         f"{_slice_note(qr.slice)}{_time_note(qr.elapsed_ms)}{_backend_note(qr.backend)}{_model_note(qr.model)})"
     )
     console.print(f"  [{color}]{qr.status:<4}[/{color}]  {escape(qr.query_id):<40} {meta}")

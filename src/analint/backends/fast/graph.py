@@ -495,7 +495,7 @@ class Graph:
 
         for predicate, keys, prereqs, _ in plan.guards:
             if not keys <= self.present_keys:
-                gate = 0
+                require(0, Code.EVALUATION_ERROR)
                 break
             for slot, _ in prereqs:
                 gate = bdd.both(gate, c.present(slot))

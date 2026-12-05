@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Missing entity inputs to an action precondition now fail scenarios and flows
+  with an evaluation error naming the entity and predicate. An `Expect.FAIL`
+  scenario can no longer pass as an expected refusal because its input is
+  missing. (#144)
 - Specs that declare `Spec.explore_states` no longer pull every limit's reads
   into each slice. A state limit joins a slice only when a retained action
   writes its inputs, and the stock explorer rechecks only the limits a

@@ -76,9 +76,10 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
                 )
             )
         else:
-            message = "expected the action to be blocked, but every precondition passed"
             if result.outcome is Outcome.DEFECT or pre_invariant_violated or post_defect:
-                message += " — the failures above are a model defect, not a rejection"
+                message = "expected the action to be blocked, but a model defect was found"
+            else:
+                message = "expected the action to be blocked, but every precondition passed"
             findings.append(
                 Finding(Severity.ERROR, f"scenario:{scenario.id}", message, Code.NOT_REJECTED)
             )

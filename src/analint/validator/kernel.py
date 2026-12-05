@@ -129,7 +129,7 @@ def _after(action: Action, trace: list[str] | None, *, origin: str = "") -> str:
 class _Plan:
     """The static part of an action's guards and effects, computed once."""
 
-    guards: tuple  # (predicate, context keys it reads, compiled predicate)
+    guards: tuple  # (predicate, required context keys, presence prerequisites, compiled predicate)
     touched: frozenset  # Set/Add/Subtract target keys
     creates: tuple
     deletes: tuple
@@ -324,15 +324,16 @@ def step(
     if plan is None:
         plan = build_plan(action, lifecycles)
 
-    # ── pre guards: a false/absent precondition rejects; an error is a defect ──
+    # ── pre guards: false predicates reject; missing inputs are defects ──────
     context_keys = context.keys()
     for pred, keys, prereqs, holds in plan.guards:
         if not context_keys >= keys:
-            # the predicate reads an entity intentionally absent from this state
-            return (
-                _rejected(action, Code.PRE_NOT_APPLICABLE, f"PRE not applicable: {_describe(pred)}")
-                if explain
-                else _silently_rejected()
+            missing = ", ".join(sorted(map(context_key_label, keys - context_keys)))
+            return _defect(
+                action,
+                Code.EVALUATION_ERROR,
+                f"pre evaluation error: missing entity input(s) {missing} "
+                f"(predicate: {_describe(pred)}){_at(trace)}",
             )
         for slot, from_pre in prereqs:
             if not is_present(context, slot):

@@ -34,8 +34,8 @@ from analint.validator.structural import _collect_field_refs, _describe
 def build_snapshot_context(spec: Spec, given: list) -> dict:
     """The shared initial context for a scenario or flow: the ``given`` snapshots
     keyed by instance, with every unspecified Scope slot absent. A partial
-    snapshot — entities not listed (and not a Scope slot) are simply not present,
-    so an action that needs one is rejected. This is NOT the canonical
+    snapshot — an action precondition that needs a missing singleton reports
+    an evaluation error. This is NOT the canonical
     defaults-built world (which makes default-constructible Scope slots present);
     scenario and flow share exactly this builder so their worlds match."""
     context = {instance_context_key(inst): inst for inst in given}

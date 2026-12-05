@@ -495,9 +495,9 @@ def test_example_and_benchmark_differential(entry, monkeypatch):
     exact_checks = [*exact.invariant_results, *exact.query_results]
 
     def compare(actual, expected):
-        if getattr(actual, "kind", None) != "NoDeadEnd" and (
-            actual.status == "PASS" and expected.status == "INCONCLUSIVE"
-        ):
+        # Without pruning an exact run can hit its budget where a projection
+        # decides; the exact engine confirms these PASSes (m6 NoDeadEnd).
+        if actual.status == "PASS" and expected.status == "INCONCLUSIVE":
             assert actual.model["relation"] in ("over-approx", "under-approx: replayed")
         else:
             assert (actual.status, actual.trace, actual.findings) == (

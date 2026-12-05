@@ -81,7 +81,7 @@ def _library(override: str | None, compiler: str) -> C.CDLL:
         else:
             try:
                 directory = _private_directory(Path.home() / ".cache" / "analint-fast")
-            except PermissionError:
+            except OSError:
                 directory = _private_directory(
                     Path(tempfile.gettempdir()) / f"analint-fast-{os.getuid()}"
                 )

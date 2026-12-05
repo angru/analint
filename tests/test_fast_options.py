@@ -1,5 +1,6 @@
 """Entry-point and fallback guarantees for the optional symbolic backend."""
 
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,7 @@ from analint import (
     Spec,
     Unreachable,
 )
+from analint.backends.fast import native
 from analint.backends.fast.circuits import Circuits
 from analint.backends.fast.native import BDD, Unsupported, load
 from analint.cli import app
@@ -38,16 +40,48 @@ from analint.validator.selection import SelectionError
 CLOAK = Path(__file__).parent.parent / "examples" / "cloak"
 
 
-def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(tmp_path, monkeypatch):
+def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
+    tmp_path, monkeypatch, capsys
+):
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("CC", str(tmp_path / "missing-compiler"))
     requested = ["win_is_reachable"]
-    result = validate(CLOAK, fast=True, checks=requested)
     stock = validate(CLOAK, checks=requested)
+    run_query = explorer.run_query
+
+    def check_stderr_then_run(*args, **kwargs):
+        [notice] = capsys.readouterr().err.splitlines()
+        assert "fast unavailable, using stock" in notice
+        assert "missing-compiler" in notice
+        assert "ANALINT_FAST_CACHE_DIR" in notice
+        return run_query(*args, **kwargs)
+
+    monkeypatch.setattr(explorer, "run_query", check_stderr_then_run)
+    result = validate(CLOAK, fast=True, checks=requested)
     assert [(q.query_id, q.status, q.backend) for q in result.query_results] == [
         (q.query_id, q.status, q.backend) for q in stock.query_results
     ]
     assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
+
+
+def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("CC", str(tmp_path / "missing-compiler"))
+    args = ["check", str(CLOAK), "--fast", "--check", "win_is_reachable"]
+    cli = CliRunner().invoke(app, [*args, "-f", "json"])
+    assert cli.exit_code == 0, cli.exception
+    [notice] = cli.stderr.splitlines()
+    assert "fast unavailable, using stock" in notice
+    report = json.loads(cli.stdout)
+    [query] = report["queries"]
+    assert query["status"] == "PASS"
+    assert "backend" not in query
+    assert any(f["code"] == "fast.unavailable" for f in report["exploration"])
+    assert report["summary"]["warnings"] == 1
+
+    cli = CliRunner().invoke(app, args)
+    assert cli.exit_code == 0, cli.exception
+    assert "fast unavailable, used stock" in cli.stdout
 
 
 def test_fast_selection_and_incompatible_options():
@@ -262,6 +296,22 @@ def test_native_cache_starts_with_a_group_writable_umask(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / ".cache").stat().st_mode & 0o022 == 0
     assert ((tmp_path / ".cache" / "analint-fast").stat().st_mode & 0o777) == 0o700
+
+
+def test_native_cache_uses_private_temp_directory_when_default_is_a_file(tmp_path, monkeypatch):
+    home_cache = tmp_path / "home" / ".cache"
+    home_cache.mkdir(parents=True)
+    (home_cache / "analint-fast").touch()
+    temp = tmp_path / "temp"
+    temp.mkdir()
+
+    monkeypatch.setattr(Path, "home", lambda: home_cache.parent)
+    monkeypatch.setattr(native.tempfile, "gettempdir", lambda: str(temp))
+    monkeypatch.setattr(native, "_open_library", lambda library: library)
+    library = native._library.__wrapped__(None, "cc")
+    cache = temp / f"analint-fast-{os.getuid()}"
+    assert library.parent == cache
+    assert cache.stat().st_mode & 0o777 == 0o700
 
 
 def test_native_cache_rebuilds_an_unloadable_library(tmp_path):

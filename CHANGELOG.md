@@ -10,6 +10,14 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 
 - Parameterized action `where=` clauses reject state-dependent field reads. Use `pre=` for those conditions. (#120)
+- Top-level `Action.pre` is now order-independent for slot presence: a positive
+  `Present(slot)` conjunct anywhere in `pre` (including top-level `And(...)`)
+  or targeting `slot` with `Set`, `Add`, `Subtract`, or `Delete` guards reads
+  of that slot across `pre` in stock, `--fast`, and TLA+/TLC export. `Create`
+  keeps its occupied-target check after `pre`, `Present` under `Not`/`Or` guards
+  nothing on its own, and other unguarded scoped reads emit a structural
+  `WARNING` at `action:<id>` while retaining evaluation defects on absent slots.
+  (#119)
 - World invariants are now pure checks: invariant-violating states (including
   roots) expand normally without pruning states or altering query verdicts, and
   invariants report one shortest violation and one shortest evaluation error per

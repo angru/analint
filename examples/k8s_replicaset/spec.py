@@ -105,14 +105,14 @@ reconcile_create = Action(
     name="A controller creates a Pod toward its desired count (if the quota admits)",
     params=[rs, slot],
     # below this ReplicaSet's desired AND the shared namespace quota admits one more
-    pre=[owned(Key(rs)) < rs.desired, live_pods < Namespace.quota],
+    pre=[Present(rs), owned(Key(rs)) < rs.desired, live_pods < Namespace.quota],
     effect=[Create(slot, owner=Key(rs))],
 )
 
 reconcile_delete = Action(
     name="A controller deletes a surplus Pod IT owns (never another ReplicaSet's)",
     params=[rs, slot],
-    pre=[Present(slot), slot.owner == Key(rs), owned(Key(rs)) > rs.desired],
+    pre=[Present(rs), Present(slot), slot.owner == Key(rs), owned(Key(rs)) > rs.desired],
     effect=[Delete(slot)],
 )
 
@@ -120,7 +120,7 @@ acquire_orphan = Action(
     name="A controller adopts a matching orphan/bare Pod toward its desired count",
     params=[rs, slot],
     # an existing unowned pod is adopted (no new quota consumed) when below desired
-    pre=[Present(slot), slot.owner == Owner.NONE, owned(Key(rs)) < rs.desired],
+    pre=[Present(rs), Present(slot), slot.owner == Owner.NONE, owned(Key(rs)) < rs.desired],
     effect=[Set(slot.owner, Key(rs))],
 )
 

@@ -1172,17 +1172,17 @@
       },
       "sc_reconcile_delete": {
         "status": "PASS",
-        "rules": 3,
+        "rules": 4,
         "findings_hash": "e3b0c44298fc1c14"
       },
       "sc_create_beyond_quota_blocked": {
         "status": "PASS",
-        "rules": 2,
+        "rules": 3,
         "findings_hash": "a9e58b0a824688dc"
       },
       "sc_acquire_orphan": {
         "status": "PASS",
-        "rules": 3,
+        "rules": 4,
         "findings_hash": "e3b0c44298fc1c14"
       },
       "sc_create_bare_pod": {

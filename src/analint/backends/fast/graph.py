@@ -388,10 +388,12 @@ class Graph:
                 defects[code] = bdd.either(defects.get(code, 0), bad)
             gate = bdd.both(gate, test)
 
-        for predicate, keys, _ in plan.guards:
+        for predicate, keys, prereqs, _ in plan.guards:
             if not keys <= self.present_keys:
                 gate = 0
                 break
+            for slot, _ in prereqs:
+                gate = bdd.both(gate, c.present(slot))
             yes, no = c.predicate(predicate)
             require(bdd.either(yes, no), Code.EVALUATION_ERROR)
             gate = bdd.both(gate, yes)

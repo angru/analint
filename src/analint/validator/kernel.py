@@ -59,7 +59,13 @@ from analint.models.scope import (
 )
 from analint.reporter.base import Code, Finding, Severity
 from analint.validator.rule_checker import compile_operand, compile_predicate, evaluate, resolve
-from analint.validator.structural import _collect_field_refs, _describe
+from analint.validator.structural import (
+    _asserted_present,
+    _collect_field_refs,
+    _describe,
+    _implied_effect_present,
+    _unguarded_scoped_reads,
+)
 
 
 class Outcome(Enum):
@@ -247,15 +253,29 @@ def build_plan(action: Action, lifecycles: list[Lifecycle]) -> _Plan:
     lifecycle_checks = tuple(
         lc for lc in lifecycles if lc._entity_cls is None or lc._entity_cls in touched_types
     )
-    return _Plan(
-        guards=tuple(
+    asserted_pre = set().union(*(_asserted_present(pred) for pred in action.pre))
+    declared_present = asserted_pre | _implied_effect_present(action)
+    guards = []
+    for pred in action.pre:
+        needed = {
+            ref.instance
+            for ref in _unguarded_scoped_reads(pred)
+            if ref.instance in declared_present
+        }
+        prereqs = tuple(
+            (slot, slot in asserted_pre) for slot in sorted(needed, key=context_key_label)
+        )
+        guards.append(
             (
                 pred,
                 frozenset(field_context_key(r) for r in _collect_field_refs(pred, {})),
+                prereqs,
                 compile_predicate(pred),
             )
-            for pred in action.pre
-        ),
+        )
+
+    return _Plan(
+        guards=tuple(guards),
         touched=touched,
         creates=tuple(creates),
         deletes=tuple(deletes),
@@ -295,7 +315,7 @@ def step(
 
     # ── pre guards: a false/absent precondition rejects; an error is a defect ──
     context_keys = context.keys()
-    for pred, keys, holds in plan.guards:
+    for pred, keys, prereqs, holds in plan.guards:
         if not context_keys >= keys:
             # the predicate reads an entity intentionally absent from this state
             return (
@@ -303,6 +323,17 @@ def step(
                 if explain
                 else _silently_rejected()
             )
+        for slot, from_pre in prereqs:
+            if not is_present(context, slot):
+                if not explain:
+                    return _silently_rejected()
+                if from_pre:
+                    return _rejected(action, Code.PRE_FAILED, f"PRE failed: PRESENT({slot!r})")
+                return _rejected(
+                    action,
+                    Code.PRESENCE_REJECTED,
+                    f"cannot modify or delete absent entity {slot!r}",
+                )
         try:
             if not holds(context):
                 return (

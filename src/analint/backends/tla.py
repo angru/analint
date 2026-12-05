@@ -72,6 +72,12 @@ from analint.models.quantifier import (
 )
 from analint.models.root import Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label
+from analint.validator.structural import (
+    _asserted_present,
+    _collect_field_refs,
+    _implied_pre_present,
+    _unguarded_scoped_reads,
+)
 
 PRESENT = "present__"
 NULL = '"__null__"'
@@ -463,7 +469,7 @@ class _Renderer:
             parts, safe = [], set(self.safe)
             for e in pred.exprs:
                 parts.append(_Renderer(self.model, self.rec, set(safe)).pred(e))
-                safe |= _asserted(e)
+                safe |= _asserted_present(e)
             return "(" + " /\\ ".join(parts) + ")" if parts else "TRUE"
         if isinstance(pred, _Or):
             return (
@@ -474,7 +480,7 @@ class _Renderer:
         if isinstance(pred, _Not):
             return f"~{self.pred(pred.expr)}"
         if isinstance(pred, _Implies):
-            right = _Renderer(self.model, self.rec, self.safe | _asserted(pred.left))
+            right = _Renderer(self.model, self.rec, self.safe | _asserted_present(pred.left))
             return f"({self.pred(pred.left)} => {right.pred(pred.right)})"
         if isinstance(pred, _ForAll):
             terms = [
@@ -632,13 +638,21 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
     if any(_foreign(pred, model) for pred in action.pre):
         raise ExportError(f"'{action.id}' reads an event payload (not part of the state)")
 
-    # pre guards in order: a Present guard makes later reads of that slot safe
-    safe: set = set()
+    # pre guards: positive Present(...) in pre and Set/Add/Subtract/Delete targets
+    # guard reads of those slots across the entire pre list
+    safe = _implied_pre_present(action)
+    pre_render = _Renderer(model, pre_rec, safe)
     guards: list[str] = []
+    guarded_slots: set[InstanceRef] = set()
     for pred in action.pre:
-        guards.append(_Renderer(model, pre_rec, set(safe)).pred(pred))
+        needed = {ref.instance for ref in _unguarded_scoped_reads(pred) if ref.instance in safe}
+        for slot in sorted(needed, key=context_key_label):
+            if slot not in guarded_slots:
+                guards.append(pre_render.present(slot))
+                guarded_slots.add(slot)
+        guards.append(pre_render.pred(pred))
         if isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
-            safe.add(pred.target)
+            guarded_slots.add(pred.target)
 
     touched: dict[Any, dict[str, str]] = {}
     created: dict[Any, Any] = {}
@@ -654,14 +668,15 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
             raise ExportError(f"effect node {type(effect).__name__} is not exported")
     # presence guards (the kernel rejects before any effect)
     for key in touched:
-        if isinstance(key, InstanceRef):
+        if isinstance(key, InstanceRef) and key not in guarded_slots:
             guards.append(f"{model.var[key]}.{PRESENT}")
     for key in created:
         guards.append(f"~{model.var[key]}.{PRESENT}")
     for key in deleted:
-        guards.append(f"{model.var[key]}.{PRESENT}")
+        if key not in guarded_slots:
+            guards.append(f"{model.var[key]}.{PRESENT}")
     # terminal lock: a touched or deleted entity in a terminal state is frozen
-    rhs_safe = safe | {k for k in touched if isinstance(k, InstanceRef)} | deleted
+    rhs_safe = safe
     for key in [*touched, *deleted]:
         cls = key.entity_cls if isinstance(key, InstanceRef) else key
         for lc in spec.lifecycles:
@@ -786,8 +801,6 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
 
 
 def _foreign(pred: Any, model: _Model) -> bool:
-    from analint.validator.structural import _collect_field_refs
-
     state = {k if isinstance(k, type) else k.entity_cls for k in model.keys}
     return any(ref.entity_cls not in state for ref in _collect_field_refs(pred))
 

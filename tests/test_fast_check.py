@@ -286,7 +286,12 @@ def test_reading_an_absent_slot():
     x = Bound("x", items)
     spec = model(
         Action(id="make", effect=[Create(b, v=1)]),
-        Action(id="careless", pre=[a.v == 0], effect=[Set(a.v, 1)]),  # pre runs first: defect
+        Action(
+            id="careless", pre=[a.v == 0], effect=[Set(b.v, 1)]
+        ),  # unguarded non-target read: defect
+        Action(
+            id="inferred", pre=[a.v == 0], effect=[Set(a.v, 1)]
+        ),  # Set target implies Present(a)
         Action(id="guarded", pre=[And(Present(a), a.v == 0)], effect=[Set(a.v, 1)]),
         Action(id="blind", effect=[Set(a.v, 1)]),  # presence guard: merely disabled
         scopes=[items],

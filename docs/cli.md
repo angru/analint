@@ -55,12 +55,20 @@ and replays reported traces through the transition kernel. It supports
 its results with `backend: "fast"`.
 
 On first use, analint builds its bundled C source with the system compiler on
-macOS and Linux. It keeps the library in a private per-user cache. Set
-`ANALINT_FAST_CACHE_DIR` to choose an owned, mode-0700 directory. Compiler
-or library failures produce a warning and use the standard checker.
+macOS and Linux. It keeps the library in a private per-user cache. If using the
+default cache raises an OS error, analint tries `$TMPDIR/analint-fast-<uid>`
+(using the system temp directory when `TMPDIR` is unset). Set
+`ANALINT_FAST_CACHE_DIR` to choose an owned, mode-0700 directory. An error in
+that directory goes straight to the standard checker.
 
-An unsupported slice or an exhausted symbolic resource limit uses the standard
-checker for that slice. `--max-states` applies to that fallback.
+If the native core cannot be built or loaded, analint prints one warning to
+stderr before running checks and uses the standard checker. The warning
+includes the first line of any compiler diagnostic. The terminal summary
+counts the warning and labels it `fast backend unavailable`. JSON includes
+the same warning as `fast.unavailable` in `exploration`.
+
+An unsupported slice or an exhausted symbolic resource limit silently uses
+the standard checker for that slice. `--max-states` applies to that fallback.
 `--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
 `--cache` and the `--explain-*` options. Use `analint trace` for standard
 checker traces.

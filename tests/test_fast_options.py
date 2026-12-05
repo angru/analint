@@ -51,7 +51,7 @@ def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
 
     def check_stderr_then_run(*args, **kwargs):
         [notice] = capsys.readouterr().err.splitlines()
-        assert "fast unavailable, using stock" in notice
+        assert "fast backend unavailable" in notice and "running the stock checker" in notice
         assert "missing-compiler" in notice
         assert "ANALINT_FAST_CACHE_DIR" in notice
         return run_query(*args, **kwargs)
@@ -71,7 +71,7 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
     cli = CliRunner().invoke(app, [*args, "-f", "json"])
     assert cli.exit_code == 0, cli.exception
     [notice] = cli.stderr.splitlines()
-    assert "fast unavailable, using stock" in notice
+    assert "fast backend unavailable" in notice and "running the stock checker" in notice
     report = json.loads(cli.stdout)
     [query] = report["queries"]
     assert query["status"] == "PASS"
@@ -81,7 +81,7 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
 
     cli = CliRunner().invoke(app, args)
     assert cli.exit_code == 0, cli.exception
-    assert "fast unavailable, used stock" in cli.stdout
+    assert "fast backend unavailable" in cli.stdout
 
 
 def test_fast_selection_and_incompatible_options():

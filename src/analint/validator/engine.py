@@ -326,7 +326,7 @@ def _run_checks(
     selection = select_checks(spec, checks, scenario_ids, tags)
     rule_actions = tuple(action for action in spec.actions if action.ensures)
     fast_run = None
-    if fast and (selection.invariants or selection.queries or rule_actions):
+    if fast:
         from analint.backends.fast.check import FastRun
         from analint.backends.fast.native import NativeUnavailable, load
 
@@ -335,10 +335,10 @@ def _run_checks(
         except NativeUnavailable as exc:
             reason = " ".join(str(exc).splitlines())
             message = (
-                f"fast unavailable, using stock: {reason}. "
-                "Set ANALINT_FAST_CACHE_DIR to use a private, writable cache directory."
+                f"analint: fast backend unavailable ({reason}); running the stock checker. "
+                "Set ANALINT_FAST_CACHE_DIR to a writable directory or install a C compiler."
             )
-            print(f"analint: {message}", file=sys.stderr, flush=True)
+            print(message, file=sys.stderr, flush=True)
             result.exploration_findings.append(
                 Finding(
                     Severity.WARNING,

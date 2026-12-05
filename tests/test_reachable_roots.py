@@ -6,12 +6,14 @@ import pytest
 from typer.testing import CliRunner
 
 from analint import Action, Add, Entity, Event, Field, Initial, Reachable, Set, Spec
+from analint.backends.tla import Target, export_tla
 from analint.backends.tlc import TlcResult, TlcUnavailable, find_tlc
 from analint.cli import app
 from analint.reporter.base import Code
 from analint.validator.engine import validate, validate_spec
 from analint.validator.exploration_service import trace_query
-from analint.validator.explorer import run_query
+from analint.validator.explorer import resolve_query_initials, run_query
+from analint.validator.slicing import SliceAnalysis
 
 
 def _model(source, reverse=False):
@@ -87,6 +89,56 @@ def test_duplicate_and_projected_roots(sliced):
     )
     spec = Spec(id="duplicate", name="Duplicate", actions=[finish], queries=[query])
     assert validate_spec(spec, sliced=sliced).verdict == "PASS"
+
+
+@pytest.fixture
+def actionless_slice():
+    class Box(Entity):
+        done: bool = False
+        irrelevant: bool = False
+
+    toggle = Action(id="toggle", effect=[Set(Box.irrelevant, True)])
+    query = Reachable(Box.done, id="done", given_any=[[Box()], [Box(irrelevant=True)]])
+    return Spec(id="frozen", name="Frozen", actions=[toggle], queries=[query]), query
+
+
+@pytest.mark.parametrize("fast", [False, True])
+def test_projected_failure_identifies_the_original_root(actionless_slice, fast):
+    spec, _ = actionless_slice
+    result = validate_spec(spec, fast=fast)
+    [query] = result.query_results
+    assert query.status == "FAIL" and query.trace == []
+    assert query.states_explored == 1
+    assert query.backend == ("fast" if fast else None)
+    messages = {f.code: f.message for f in query.findings}
+    assert "init #1" in messages[Code.NOT_REACHABLE]
+    assert messages[Code.INITIAL_STATE] == "init #1: Box.done=False, Box.irrelevant=False"
+
+
+def test_actionless_slice_exports_unchanged_variables(actionless_slice):
+    spec, query = actionless_slice
+    initials, error = resolve_query_initials(query, spec)
+    assert initials is not None, error
+    analysis = SliceAnalysis(spec)
+    piece = analysis.query_slice(query, initials)
+    roots, _ = analysis.project_roots(piece, initials)
+    export = export_tla(
+        analysis.sliced_spec(piece), roots, target=Target("reach_witness", query.predicate)
+    )
+    assert "Next == UNCHANGED vars" in export.module.splitlines()
+
+
+def test_real_tlc_actionless_slice_matches_whole_model(actionless_slice):
+    try:
+        find_tlc()
+    except TlcUnavailable as exc:
+        pytest.skip(str(exc))
+    spec, _ = actionless_slice
+    for sliced in (True, False):
+        result = validate_spec(spec, sliced=sliced, max_states=1, tlc=True, tlc_timeout=30)
+        [query] = result.query_results
+        assert query.backend == "tlc", [f.message for f in query.findings]
+        assert result.verdict == query.status == "FAIL"
 
 
 @pytest.mark.parametrize("all_done", [False, True])

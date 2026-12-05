@@ -923,7 +923,7 @@ def export_tla(
         names[name] = action.id
         if defect_actions is None or action.id in defect_actions:
             defects.append(defect)
-    lines.append(f"Next == {' \\/ '.join(names) or 'FALSE'}")
+    lines.append(f"Next == {' \\/ '.join(names) or 'UNCHANGED vars'}")
 
     pred = target.predicate
     error_possible = False

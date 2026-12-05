@@ -19,14 +19,7 @@ Exploring only the slice's actions and invariants is exact for the property:
   slice a full path is a slice path with stutters.
 
 Roots are the full canonical/query roots, deduplicated by their projection
-(otherwise the frozen variables would multiply the space); a root that breaks
-an invariant outside the slice stays a state but is not expanded, exactly as
-the full exploration keeps but does not expand it.
-
-Known, deliberate divergence: a full state that breaks an invariant *outside*
-the slice is not expanded in the full model, so a full ``NoDeadEnd`` counts it
-as a dead end; the slice does not see it. That violation fails the run on its
-own (in its invariant's slice), so the run verdict is unchanged.
+(otherwise the frozen variables would multiply the space).
 
 Unknown AST nodes never shrink a slice: the property falls back to the whole
 model (research/14 §7 — an unsupported node is never silently ignored).
@@ -77,7 +70,6 @@ from analint.models.scope import InstanceField, InstanceRef, context_key_label, 
 from analint.models.value import is_literal_operand
 from analint.validator.kernel import Outcome, step
 from analint.validator.rule_checker import evaluate
-from analint.validator.state_checks import check_invariants
 
 if TYPE_CHECKING:
     from analint.validator.derived_proof import Attempt
@@ -415,17 +407,11 @@ class SliceReasons:
 
 @dataclass(frozen=True)
 class Slice:
-    """``vars is None`` means the whole model (an unsliceable property).
-
-    ``constrained`` — built with every invariant that mentions a slice variable
-    (the whole model treats invariants as pruning constraints). A slice built
-    without that rule is exact only while those invariants are proven
-    (``SliceAnalysis.is_exact``)."""
+    """``vars is None`` means the whole model (an unsliceable property)."""
 
     vars: frozenset | None
     actions: tuple
     invariants: tuple
-    constrained: bool = True
 
     @property
     def key(self) -> tuple:
@@ -446,18 +432,7 @@ class Slice:
 
 class SliceAnalysis:
     """Per-spec dependency index (who writes each variable, which invariants
-    read it) plus the per-run slicing state.
-
-    Invariants as constraints. The whole model does not expand a state that
-    breaks an invariant, so an invariant mentioning a slice variable can prune
-    the slice's behaviour — the constrained closure pulls it in, and with it
-    everything it reads. That often glues independent processes together. But
-    a model in which no invariant is ever violated prunes nothing: an invariant
-    proven (PASS) without pruning holds in the whole model too and never prunes
-    there. So invariants are first verified on unconstrained slices; any slice
-    whose mentioned invariants are all proven stays unconstrained and exact.
-    This trust is about the canonical roots the invariants were proven from;
-    other roots always use constrained slices."""
+    read it) plus the per-run slicing state."""
 
     def __init__(self, spec: Spec, *, explain_slice: bool = False) -> None:
         self.reasons: dict[int, SliceReasons] | None = {} if explain_slice else None
@@ -467,11 +442,9 @@ class SliceAnalysis:
             if lc.terminal:
                 lock_fields.setdefault(lc.entity_cls, []).append(lc.field_name)
         self.whole = Slice(None, tuple(spec.actions), tuple(spec.invariants))
-        self.trusted: set[int] = set()  # ids of invariants proven over the canonical roots
         # Keyed by id(); each value pins its object so the id cannot be reused by
         # another root set while this analysis lives (a reused id would hand one
         # query's roots another query's exploration).
-        self._legal: dict[int, tuple[dict, bool]] = {}  # root ctx -> expanded by full model
         self._roots_keys: dict[int, tuple[list, tuple]] = {}
         self.symbolic: dict[tuple, list[tuple[Slice, Any]]] = {}
         # (roots, budget) -> [(slice, exploration)] explored in this run
@@ -483,14 +456,13 @@ class SliceAnalysis:
         self.coverage_caps: dict[tuple, dict[int, tuple[str, int, int]]] = {}
         self.covered: dict[
             tuple, tuple[dict, list[dict]]
-        ] = {}  # (roots, budget, canonical, action identities)
-        self._action_slices: dict[tuple, Slice] = {}
+        ] = {}  # (roots, budget, action identities)
+        self._action_slices: dict[int, Slice] = {}
         self.sliceable = True
         self.action_vars: dict[int, set[Var]] = {}
         self.lock_vars: dict[int, set[Var]] = {}
         self.writers: dict[Var, list[Action]] = {}
         self.inv_vars: dict[int, set[Var]] = {}
-        self.readers: dict[Var, list[Invariant]] = {}
         self.flags: dict[Var, bool] = {}
         self.disablers: dict[Var, set[int]] = {}
         try:
@@ -504,8 +476,6 @@ class SliceAnalysis:
                 found: set[Var] = set()
                 _pred_vars(inv.expression, found)
                 self.inv_vars[id(inv)] = found
-                for var in found:
-                    self.readers.setdefault(var, []).append(inv)
             self.flags = _disable_only_flags(spec)
             # flag → ids of the actions that only switch it off there
             self.disablers: dict[Var, set[int]] = {
@@ -534,10 +504,10 @@ class SliceAnalysis:
         self,
         *predicates: Any,
         locks: bool = False,
-        canonical: bool,
-        unconstrained: bool = False,
         reasons: SliceReasons | None = None,
     ) -> Slice:
+        if not self.sliceable:
+            return self.whole
         seed: set[Var] = set()
         try:
             for pred in predicates:
@@ -547,38 +517,25 @@ class SliceAnalysis:
         # a flag the property itself reads keeps every writer: switching it
         # off is then an observable change, not just a disabled guard
         keep = frozenset(seed & self.flags.keys())
-        if unconstrained:
-            if not self.sliceable:
-                return self.whole
-            return self._close(
-                seed, (), (), locks=locks, constrained=False, keep=keep, reasons=reasons
-            )
-        return self._resolve(
-            seed, (), (), locks=locks, canonical=canonical, keep=keep, reasons=reasons
-        )
+        return self._close(seed, (), locks=locks, keep=keep, reasons=reasons)
 
-    def invariant_slice(
-        self, inv: Invariant, *, unconstrained: bool = False, reasons: SliceReasons | None = None
-    ) -> Slice:
+    def invariant_slice(self, inv: Invariant, *, reasons: SliceReasons | None = None) -> Slice:
         if not self.sliceable:
             return self.whole
         seed = set(self.inv_vars[id(inv)])
         keep = frozenset(seed & self.flags.keys())  # the invariant reads them
-        if unconstrained:
-            # no invariant inside, not even this one: the unconstrained model
-            # prunes nothing, and invariants over the same variables then share
-            # one exploration (the invariant is checked over its states)
-            return self._close(seed, (), (), constrained=False, keep=keep, reasons=reasons)
-        return self._resolve(seed, (), (inv,), canonical=True, keep=keep, reasons=reasons)
+        # no invariant inside: invariants over the same variables share one
+        # exploration, and each invariant is checked over its states
+        return self._close(seed, (), keep=keep, reasons=reasons)
 
-    def action_slice(self, action: Action, *, canonical: bool) -> Slice:
+    def action_slice(self, action: Action) -> Slice:
         """The cone of an action itself — for its fireability and defects."""
         if not self.sliceable:
             return self.whole
-        key = (id(action), canonical)
+        key = id(action)
         piece = self._action_slices.get(key)
         if piece is None:
-            seed = set(self.action_vars[id(action)])
+            seed = set(self.action_vars[key])
             # A flag's enabler can need the off state before it can fire.
             # Omitting its disablers is safe for an antitone property, not for
             # this action's fireability. Keep only non-antitone guard reads so
@@ -588,24 +545,22 @@ class SliceAnalysis:
                 for var, off in self.flags.items()
                 if var in seed and any(not _antitone(pred, var, off) for pred in action.pre)
             )
-            piece = self._resolve(seed, (action,), (), canonical=canonical, keep=keep)
+            piece = self._close(seed, (action,), keep=keep)
             self._action_slices[key] = piece
         return piece
 
-    def local_enabler_slice(
-        self, action: Action, initials: list[dict], *, canonical: bool
-    ) -> Slice | None:
+    def local_enabler_slice(self, action: Action, initials: list[dict]) -> Slice | None:
         """A narrow candidate with a bounded defect-coverage argument.
 
         A local singleton enabler reads/writes only its boolean flag, has no
-        postcondition, payload or flag-reading invariant, and
-        starts off in every supplied root. A complete exploration that fires it
-        has checked the off state and its constant on successor. An omitted
-        disabler only restores that already checked off state; terminal locks
-        can only reject an execution, never introduce a defect. Repeating the
-        action cannot expose a new guard/effect defect. Other actions still
-        receive their own ordinary coverage. Never use this argument for an
-        enabler with state-dependent postconditions or other inputs/outputs.
+        postcondition or payload, and starts off in every supplied root. A
+        complete exploration that fires it has checked the off state and its
+        constant on successor. An omitted disabler only restores that already
+        checked off state; terminal locks can only reject an execution, never
+        introduce a defect. Repeating the action cannot expose a new
+        guard/effect defect. Other actions still receive their own ordinary
+        coverage. Never use this argument for an enabler with state-dependent
+        postconditions or other inputs/outputs.
         """
         write = self._local_flag_write(action)
         if write is None:
@@ -614,8 +569,8 @@ class SliceAnalysis:
         off = self.flags[var]
         if value is off or not all(_value(ctx, var) is off for ctx in initials):
             return None
-        narrow = self._resolve({var}, (action,), (), canonical=canonical)
-        wide = self.action_slice(action, canonical=canonical)
+        narrow = self._close({var}, (action,))
+        wide = self.action_slice(action)
         return narrow if narrow.key != wide.key else None
 
     def _local_flag_write(self, action: Action) -> tuple[Var, bool] | None:
@@ -633,7 +588,6 @@ class SliceAnalysis:
             isinstance(self.flags.get(var), bool)
             and isinstance(effect.value, bool)
             and self.action_vars[id(action)] == {var}
-            and not self.readers.get(var)
         ):
             return var, effect.value
         return None
@@ -644,19 +598,18 @@ class SliceAnalysis:
         full: Slice,
         initials: list[dict],
         *,
-        canonical: bool,
         free: Slice | None = None,
     ) -> tuple[Slice, int] | None:
         """Omit local disablers when every omitted flag can always be restored.
 
-        The two slices must keep the same variables and pruning constraints.
-        In particular, a terminal-lock dependency cannot disappear with a
-        disabler. With the flags restored, ordinary guards are at least as
-        permissive, and effects and the goal cannot observe the restoration.
+        The two slices must keep the same variables. In particular, a
+        terminal-lock dependency cannot disappear with a disabler. With the
+        flags restored, ordinary guards are at least as permissive, and effects
+        and the goal cannot observe the restoration.
         """
         if free is None:
-            free = self.predicate_slice(goal, canonical=canonical)
-        if free.vars is None or free.vars != full.vars or free.constrained != full.constrained:
+            free = self.predicate_slice(goal)
+        if free.vars is None or free.vars != full.vars:
             return None
         kept = {id(action) for action in free.actions}
         omitted = [action for action in full.actions if id(action) not in kept]
@@ -710,64 +663,12 @@ class SliceAnalysis:
             for pred in action.pre
         )
 
-    def supporting_invariants(self, piece: Slice) -> list[Invariant]:
-        """Proofs/constraints this slice uses; identity-based and in model order."""
-        if piece.vars is None:
-            return self.spec.invariants
-        needed = {id(inv) for inv in piece.invariants}
-        if not piece.constrained:
-            needed.update(id(inv) for var in piece.vars for inv in self.readers.get(var, ()))
-        return [inv for inv in self.spec.invariants if id(inv) in needed]
-
-    def is_exact(self, piece: Slice) -> bool:
-        """Constrained slices always are; an unconstrained one is while every
-        invariant that mentions its variables (and is not inside it) is proven."""
-        if piece.vars is None or piece.constrained:
-            return True
-        inside = {id(inv) for inv in piece.invariants}
-        return all(
-            id(inv) in self.trusted or id(inv) in inside
-            for var in piece.vars
-            for inv in self.readers.get(var, ())
-        )
-
-    def _resolve(
-        self,
-        seed: set[Var],
-        actions: tuple,
-        invariants: tuple,
-        *,
-        locks: bool = False,
-        canonical: bool,
-        keep: frozenset = frozenset(),
-        reasons: SliceReasons | None = None,
-    ) -> Slice:
-        if not self.sliceable:
-            return self.whole
-        if canonical:
-            free = self._close(
-                seed,
-                actions,
-                invariants,
-                locks=locks,
-                constrained=False,
-                keep=keep,
-                reasons=reasons,
-            )
-            if self.is_exact(free):
-                return free
-        return self._close(
-            seed, actions, invariants, locks=locks, constrained=True, keep=keep, reasons=reasons
-        )
-
     def _close(
         self,
         seed: set[Var],
         actions: tuple,
-        invariants: tuple = (),
         *,
         locks: bool = False,
-        constrained: bool,
         keep: frozenset = frozenset(),
         reasons: SliceReasons | None = None,
     ) -> Slice:
@@ -781,9 +682,6 @@ class SliceAnalysis:
         after the lock closes are dead ends the slice would not see, so NoDeadEnd
         slices pass ``locks=True``.
 
-        Invariants mentioning a slice variable join only when ``constrained``
-        (see the class docstring).
-
         Disable-only writes join only with ``locks`` or for a flag in ``keep``.
         A writer that merely switches a flag (``self.flags``) off — a spent
         one-time code — joins through that flag no more: the flag is read only
@@ -792,35 +690,22 @@ class SliceAnalysis:
         stutter there), and every slice trace is a real one. A writer still
         joins through any other variable it writes. Like a closed lock, a
         switched-off flag can create dead ends, hence ``locks``; and a property
-        reading the flag would see the difference, hence ``keep``. An invariant
-        reading it is either proven (an exact unconstrained slice requires
-        that, and a proven invariant prunes nothing) or, in a constrained
-        slice, keeps its writers."""
+        reading the flag would see the difference, hence ``keep``."""
         in_actions = {id(a) for a in actions}
-        in_invariants = {id(i) for i in invariants}
         variables: set[Var] = set()
         work = list(seed)
         if reasons is not None:
-            # _resolve may discard its unconstrained trial and build a constrained closure.
-            reasons.mode = "constrained" if constrained else "unconstrained"
+            reasons.mode = "slice"
             reasons.links.clear()
             reasons.fields(seed, "property", "property_reads")
-            for inv in invariants:
-                reasons.link("property", f"invariant:{inv.id}", "checked_invariant")
         while work:
             var = work.pop()
             if var in variables:
                 continue
             variables.add(var)
-            # in a constrained slice an invariant reading the flag may prune on
-            # it, so its writers stay; an unconstrained slice is exact only
-            # while those invariants are proven, and a proven one never prunes
             skip = (
                 self.disablers.get(var, ())
-                if var in self.flags
-                and not locks
-                and var not in keep
-                and not (constrained and var in self.readers)
+                if var in self.flags and not locks and var not in keep
                 else ()
             )
             for action in self.writers.get(var, ()):
@@ -843,23 +728,10 @@ class SliceAnalysis:
                         reasons.fields(deps - writes, member, "action_reads")
                         if locks:
                             reasons.fields(self.lock_vars[id(action)], member, "terminal_lock")
-            for inv in self.readers.get(var, ()) if constrained else ():
-                if reasons is not None:
-                    reasons.link(
-                        f"field:{_field_label(var)}", f"invariant:{inv.id}", "pruning_invariant"
-                    )
-                if id(inv) not in in_invariants:
-                    in_invariants.add(id(inv))
-                    work.extend(self.inv_vars[id(inv)])
-                    if reasons is not None:
-                        reasons.fields(
-                            self.inv_vars[id(inv)], f"invariant:{inv.id}", "invariant_reads"
-                        )
         return Slice(
             frozenset(variables),
             tuple(a for a in self.spec.actions if id(a) in in_actions),
-            tuple(i for i in self.spec.invariants if id(i) in in_invariants),
-            constrained,
+            (),
         )
 
     # ── exploration bookkeeping ──────────────────────────────────────────────
@@ -874,14 +746,9 @@ class SliceAnalysis:
         return cached[1]
 
     def explorations(self) -> list:
-        """The explorations whose findings are true of the whole model: an
-        unconstrained one whose invariants were not all proven may have run
-        past a state the whole model would not expand."""
+        """All slice explorations built or recorded during this run."""
         return [
-            exp
-            for runs in (*self.explored.values(), *self.symbolic.values())
-            for piece, exp in runs
-            if self.is_exact(piece)
+            exp for runs in (*self.explored.values(), *self.symbolic.values()) for _, exp in runs
         ]
 
     def sliced_spec(self, piece: Slice) -> Spec:
@@ -891,37 +758,21 @@ class SliceAnalysis:
             update={"actions": list(piece.actions), "invariants": list(piece.invariants)}
         )
 
-    def project_roots(
-        self, piece: Slice, initials: list[dict]
-    ) -> tuple[list[dict], list[int], frozenset[int]]:
-        """One representative root per projection: a legal one when there is
-        any (it is expanded); otherwise an illegal one, kept but not expanded.
-        Returns (roots, their 1-based numbers in ``initials``, inert positions)."""
+    def project_roots(self, piece: Slice, initials: list[dict]) -> tuple[list[dict], list[int]]:
+        """One representative root per projection, keeping its 1-based number in ``initials``."""
         if piece.vars is None:
-            inert = frozenset(i for i, ctx in enumerate(initials) if not self.root_is_legal(ctx))
-            return initials, list(range(1, len(initials) + 1)), inert
+            return initials, list(range(1, len(initials) + 1))
         order = sorted(piece.vars, key=lambda v: (context_key_label(v[0]), v[1]))
-        chosen: dict[tuple, tuple[int, bool]] = {}
+        seen: set[tuple] = set()
+        roots: list[dict] = []
+        numbers: list[int] = []
         for pos, ctx in enumerate(initials):
             projection = tuple(_value(ctx, var) for var in order)
-            legal = self.root_is_legal(ctx)
-            if projection not in chosen or (legal and not chosen[projection][1]):
-                chosen[projection] = (pos, legal)
-        picks = sorted(chosen.values())
-        roots = [initials[pos] for pos, _ in picks]
-        numbers = [pos + 1 for pos, _ in picks]
-        inert = frozenset(i for i, (_, legal) in enumerate(picks) if not legal)
-        return roots, numbers, inert
-
-    def root_is_legal(self, ctx: dict) -> bool:
-        """Cache the full-model decision, including for whole-model fallback."""
-        cached = self._legal.get(id(ctx))
-        if cached is None:
-            cached = self._legal[id(ctx)] = (
-                ctx,
-                not check_invariants(self.spec, ctx, "initial"),
-            )
-        return cached[1]
+            if projection not in seen:
+                seen.add(projection)
+                roots.append(ctx)
+                numbers.append(pos + 1)
+        return roots, numbers
 
 
 def _value(ctx: dict, var: Var) -> Any:

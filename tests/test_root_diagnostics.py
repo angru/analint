@@ -1,4 +1,4 @@
-"""Root legality owns its duplicate diagnostic, but not later violations."""
+"""Root invariant failures are reported under the invariant without blocking queries."""
 
 import json
 
@@ -46,7 +46,7 @@ def stable(value):
 @pytest.mark.parametrize("roots", ["given", "given_any", "initial", "canonical"])
 @pytest.mark.parametrize("error", [False, True])
 @pytest.mark.parametrize("sliced", [False, True])
-def test_root_failure_has_no_nonblocking_duplicate(entry, roots, error, sliced):
+def test_root_invariant_failure_does_not_block_unrelated_query(entry, roots, error, sliced):
     spec = prepare_model(entry).spec.model_copy(deep=True)
     b = spec.entities[1]
     query = spec.queries[0]
@@ -60,17 +60,26 @@ def test_root_failure_has_no_nonblocking_duplicate(entry, roots, error, sliced):
             query.initial = Initial(given=[b(n=3)])
         else:
             spec.initial = Initial(given=[b(n=3)])
-    result = validate_spec(spec, checks=["safe"], sliced=sliced)
+
+    query_only = validate_spec(spec, checks=["safe"], sliced=sliced)
+    assert query_only.query_results[0].status == "PASS"
     code = Code.INVARIANT_EVALUATION_ERROR if error else Code.INVARIANT_VIOLATED
-    assert result.verdict == result.effective_verdict(strict=True) == "FAIL"
+    assert query_only.verdict == "PASS"
+    assert not query_only.exploration_findings
     assert any(
-        f.code == code and f.location == "invariant:limit" for f in result.exploration_findings
+        f.code == code and f.location == "invariant:limit" for f in query_only.model_findings
+    ) is (roots != "canonical" or not sliced)
+
+    full = validate_spec(spec, sliced=sliced)
+    assert full.verdict == "FAIL"
+    assert any(
+        f.code == code and f.location == "invariant:limit" for f in full.exploration_findings
     )
-    assert not any(f.location == "invariant:limit" for f in result.model_findings)
+    assert not full.model_findings
 
 
 @pytest.mark.parametrize("roots", ["given_any", "separate_queries"])
-def test_later_violation_from_a_legal_root_survives(entry, roots):
+def test_shortest_witness_per_exploration_under_root_and_later_violations(entry, roots):
     spec = prepare_model(entry).spec.model_copy(deep=True)
     a, b = spec.entities
     if roots == "given_any":
@@ -79,32 +88,44 @@ def test_later_violation_from_a_legal_root_survives(entry, roots):
     else:
         spec.queries.append(AlwaysHolds(a.n <= 1, given=[b()], id="legal"))
     result = validate_spec(spec, checks=[q.id for q in spec.queries], sliced=False)
-    assert result.verdict == "FAIL"
-    violations = [f for f in result.model_findings if f.location == "invariant:limit"]
-    # Whole-model exploration reaches the B violation with A at both 0 and 1.
-    assert sorted(f.message for f in violations) == [
-        "invariant 'B.n <= 1' breaks [after: advance_a → advance_b → advance_b]",
-        "invariant 'B.n <= 1' breaks [after: advance_b → advance_b]",
-    ]
+    assert result.verdict == "PASS"
+    assert all(qr.status == "PASS" for qr in result.query_results)
+    violations = sorted(f.message for f in result.model_findings if f.location == "invariant:limit")
+    if roots == "given_any":
+        assert violations == [
+            "query:safe (given_any): invariant 'B.n <= 1' is violated: init #1 ⊢ (initial state)"
+        ]
+    else:
+        assert violations == [
+            "query:legal (given): invariant 'B.n <= 1' is violated: advance_b → advance_b",
+            "query:safe (given): invariant 'B.n <= 1' is violated: (initial state)",
+        ]
 
 
 def test_root_diagnostics_across_reports_cache_and_trace(entry, monkeypatch):
     from analint.validator import explorer
 
+    entry.write_text(
+        entry.read_text().replace(
+            "spec = Spec(",
+            "spec = Spec(initial=Initial(given=[B(n=3)]), ",
+        )
+    )
     monkeypatch.setenv("ANALINT_CACHE_DIR", str(entry.parent / "cache"))
-    fresh = stable(result_to_dict(validate(entry, checks=["safe"])))
+    fresh = stable(result_to_dict(validate(entry, checks=["limit"])))
     assert fresh["verdict"] == "FAIL" and fresh["model_findings"] == []
     fresh["selection"]["options"]["cache"] = True
-    cold = stable(result_to_dict(validate(entry, checks=["safe"], cache=True)))
+    cold = stable(result_to_dict(validate(entry, checks=["limit"], cache=True)))
     assert cold == fresh
+    warm_trace = trace_query(entry, "safe", cache=True)
 
     def miss(*args, **kwargs):
         pytest.fail("expected warm exploration cache")
 
     monkeypatch.setattr(explorer, "_explore", miss)
-    assert stable(result_to_dict(validate(entry, checks=["safe"], cache=True))) == cold
+    assert stable(result_to_dict(validate(entry, checks=["limit"], cache=True))) == cold
     for compact in (False, True):
-        args = ["check", str(entry), "--check", "safe", "--cache", "--strict", "-f", "json"]
+        args = ["check", str(entry), "--check", "limit", "--cache", "--strict", "-f", "json"]
         if compact:
             args.append("--compact")
         cli = CliRunner().invoke(app, args)
@@ -112,26 +133,31 @@ def test_root_diagnostics_across_reports_cache_and_trace(entry, monkeypatch):
         report = json.loads(cli.output)
         assert report["verdict"] == "FAIL" and report["model_findings"] == []
         assert stable(
-            check_spec(str(entry), checks=["safe"], cache=True, compact=compact)
+            check_spec(str(entry), checks=["limit"], cache=True, compact=compact)
         ) == stable(report)
-    terminal = CliRunner().invoke(app, ["check", str(entry), "--check", "safe", "--cache"])
+    terminal = CliRunner().invoke(app, ["check", str(entry), "--check", "limit", "--cache"])
     assert terminal.exit_code == 1
-    assert "initial #1 failed" in terminal.output
-    assert "no unrelated findings in the assessed coverage" in terminal.output
+    assert "initial state" in terminal.output or "limit" in terminal.output
     trace = trace_query(entry, "safe", cache=True)
-    assert trace["verification_verdict"] == "FAIL" and trace["model_findings"] == []
-    assert trace == trace_spec(str(entry), "safe", cache=True)
+    assert trace["verification_verdict"] == "PASS"
+    assert [f["code"] for f in trace["model_findings"]] == [Code.INVARIANT_VIOLATED]
+    assert trace == warm_trace == trace_spec(str(entry), "safe", cache=True)
 
 
 @pytest.mark.parametrize("error", [False, True])
-def test_provenance_survives_cache_in_a_new_process(entry, monkeypatch, error):
+def test_root_invariant_survives_cache_in_a_new_process(entry, monkeypatch, error):
     import subprocess
     import sys
 
+    text = entry.read_text().replace(
+        "spec = Spec(",
+        "spec = Spec(initial=Initial(given=[B(n=3)]), ",
+    )
     if error:
-        entry.write_text(entry.read_text().replace("B.n <= 1", 'B.n < "wrong type"'))
+        text = text.replace("B.n <= 1", 'B.n < "wrong type"')
+    entry.write_text(text)
     monkeypatch.setenv("ANALINT_CACHE_DIR", str(entry.parent / "cache"))
-    expected = stable(result_to_dict(validate(entry, checks=["safe"], cache=True)))
+    expected = stable(result_to_dict(validate(entry, checks=["limit"], cache=True)))
     script = """import json, sys
 from pathlib import Path
 from analint.validator import explorer
@@ -140,45 +166,13 @@ from analint.reporter.json_reporter import result_to_dict
 def miss(*args, **kwargs):
     raise AssertionError("warm cache missed in child process")
 explorer._explore = miss
-print(json.dumps(result_to_dict(validate(Path(sys.argv[1]), checks=["safe"], cache=True))))
+print(json.dumps(result_to_dict(validate(Path(sys.argv[1]), checks=["limit"], cache=True))))
 """
     output = subprocess.run(
         [sys.executable, "-c", script, str(entry)], check=True, capture_output=True, text=True
     )
     assert stable(json.loads(output.stdout)) == expected
     assert expected["model_findings"] == [] and expected["verdict"] == "FAIL"
-
-
-def test_suppression_needs_all_states_to_be_known_illegal_roots(entry):
-    from analint.reporter.base import ValidationResult
-    from analint.validator.explorer import explore, state_key
-    from analint.validator.selection import select_checks
-    from analint.validator.verification_scope import VerificationScope
-
-    spec = prepare_model(entry).spec.model_copy(deep=True)
-    a, b = spec.entities
-    spec.invariants[0].expression = b.n < "wrong type"
-    roots = [{a: a(), b: b(n=2)}, {a: a(), b: b(n=3)}]
-    graph = explore(spec, roots, 10)
-    # Equal error messages coalesce in the explorer; both origins must survive.
-    assert len(graph.findings) == 1 and graph.finding_states == {0: {0, 1}}
-    selection = select_checks(spec, ["safe"], None, None)
-    scope = VerificationScope(spec, selection, sliced=True)
-    scope.register(roots[:1], ["query:safe"])
-    root_key = tuple(state_key(ctx) for ctx in roots)
-    scope.routes[root_key] = {"query:safe"}
-
-    def collect():
-        result = ValidationResult(spec_id=spec.id, spec_name=spec.name, selection=selection.scope)
-        scope.collect(result, {(root_key, 10): graph}, None)
-        return result
-
-    assert collect().model_findings  # root #2 has no blocking representative yet
-    scope.register(roots[1:], ["query:safe"])
-    graph.findings[0].message = "An entirely different rendering of this failure"
-    assert not collect().model_findings
-    graph.finding_states.clear()
-    assert collect().model_findings  # no provenance: keep the diagnostic
 
 
 @pytest.mark.parametrize("damage", ["missing", "bad_finding", "bad_state", "empty"])
@@ -189,7 +183,7 @@ def test_invalid_cached_provenance_falls_back_to_fresh_exploration(entry, monkey
 
     directory = entry.parent / "cache"
     monkeypatch.setenv("ANALINT_CACHE_DIR", str(directory))
-    cold = stable(result_to_dict(validate(entry, checks=["safe"], cache=True)))
+    cold = stable(result_to_dict(validate(entry, checks=["safe"], sliced=False, cache=True)))
     for path in directory.glob("*.json.z"):
         data = json.loads(zlib.decompress(path.read_bytes()))
         if damage == "missing":
@@ -209,44 +203,7 @@ def test_invalid_cached_provenance_falls_back_to_fresh_exploration(entry, monkey
         return run(*args, **kwargs)
 
     monkeypatch.setattr(explorer, "_explore", record)
-    assert stable(result_to_dict(validate(entry, checks=["safe"], cache=True))) == cold
+    assert (
+        stable(result_to_dict(validate(entry, checks=["safe"], sliced=False, cache=True))) == cold
+    )
     assert calls
-
-
-def test_matching_prose_does_not_hide_a_later_evaluation_error(entry):
-    from analint import Action, Or, Set
-
-    spec = prepare_model(entry).spec.model_copy(deep=True)
-    a, b = spec.entities
-    spec.invariants[0].expression = Or(b.n == 0, b.n < "wrong type")
-    # An action id can match the human-readable root marker. Root and later
-    # evaluation errors then have identical messages; their states still differ.
-    spec.actions = [Action(id="(initial state)", pre=[b.n == 0], effect=[Set(b.n, 2)])]
-    spec.queries = [AlwaysHolds(a.n <= 1, id="safe", given_any=[[b(n=3)], [b()]])]
-    result = validate_spec(spec, checks=["safe"], sliced=False)
-    assert result.verdict == "FAIL"
-    assert len(result.model_findings) == 1
-    assert result.model_findings[0].code == Code.INVARIANT_EVALUATION_ERROR
-
-
-def test_only_selected_nonblocking_duplicates_are_removed(entry, monkeypatch):
-    from analint.validator.verification_scope import VerificationScope
-
-    # A query depending on the offending invariant keeps its exploration
-    # attribution. Full runs also retain their existing reports.
-    spec = prepare_model(entry).spec.model_copy(deep=True)
-    spec.queries[0].predicate = spec.entities[1].n <= 3
-    baseline = {}
-    cases = ({}, {"sliced": False}, {"checks": ["safe"]}, {"checks": ["safe"], "sliced": False})
-    for options in cases:
-        key = repr(options)
-        baseline[key] = stable(result_to_dict(validate_spec(spec, **options)))
-    original = VerificationScope.register
-
-    def without_provenance(self, initials, checks):
-        original(self, initials, checks)
-        self.root_defects.clear()
-
-    monkeypatch.setattr(VerificationScope, "register", without_provenance)
-    for options in cases:
-        assert stable(result_to_dict(validate_spec(spec, **options))) == baseline[repr(options)]

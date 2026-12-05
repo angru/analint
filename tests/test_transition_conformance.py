@@ -430,7 +430,9 @@ def test_invalid_initial_invariant_is_defect_in_both():
     a = Action(id="go", effect=[Set(Flag.done, True)])
     invariant = Invariant(Flag.n == 1, id="initial_is_valid")
     spec = Spec(id="s", name="S", entities=[Flag], actions=[a], invariants=[invariant])
-    _assert_agree(spec, a, [Flag(n=0)], "DEFECT", expected_edge=False)
+    assert _scenario_cat(spec, a, [Flag(n=0)]) == "DEFECT"
+    category, post, has_edge = _explorer_result(spec, a, [Flag(n=0)])
+    assert category == "DEFECT" and has_edge and post is not None
 
 
 def test_action_plans_keep_field_and_lifecycle_defects():

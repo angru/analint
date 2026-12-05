@@ -107,7 +107,7 @@ def test_effects_use_pre_state_and_cache_preserves_results(tmp_path):
     assert result.post_context[Account].balance == 60
     assert result.post_context[Account].kind is Kind.PRO
     roots, _ = build_canonical_initials(spec)
-    first = digest(spec, roots, 100, None, frozenset())[0]
+    first = digest(spec, roots, 100, None)[0]
     for sliced in (False, True):
         assert validate_spec(spec, sliced=sliced).verdict == "PASS"
     with use_store(tmp_path):
@@ -118,7 +118,7 @@ def test_effects_use_pre_state_and_cache_preserves_results(tmp_path):
     spec.actions[0].effect[1] = Set(
         Account.balance, Lookup(Account.kind, {Kind.STANDARD: 59, Kind.PRO: 30})
     )
-    assert digest(spec, roots, 100, None, frozenset())[0] != first
+    assert digest(spec, roots, 100, None)[0] != first
 
 
 def test_tlc_matches_lookup_transitions():

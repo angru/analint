@@ -86,10 +86,10 @@ is retained and is not the cause of the non-strict FAIL.
 
 All 44 cases agree between sliced and whole-model verification at a 20,000-state
 budget. CLI/library results, check/trace action paths, and cold/warm cache reports
-also agree (excluding timings and the requested cache-option metadata). The
-passing selected safety proof needs no supporting invariant; the failing control
-falls back to the constrained path with `delivered_means_paid` as support. No
-query is INCONCLUSIVE and no original action is removed.
+also agree (excluding timings and the requested cache-option metadata). All selected safety
+checks use the transition graph from their declared roots. The failing control
+reports a reachable counterexample. Every query is decided, and the original
+actions are retained.
 
 The two passing selected safety checks use the `over-approx` model relation. The
 projection explores 14 states in each revision. The exact slices explore 34 and

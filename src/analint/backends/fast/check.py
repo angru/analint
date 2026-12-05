@@ -5,17 +5,16 @@ from __future__ import annotations
 import ctypes
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from analint.models.action import Action
 from analint.models.invariant import Invariant
 from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
-from analint.models.root import Query, Spec
+from analint.models.root import Query
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
 from analint.validator.explorer import (
     Exploration,
     _dead_actions_result,
-    _invalid_root_finding,
     _trace_str,
     cover_actions,
     state_key,
@@ -28,9 +27,6 @@ from analint.validator.structural import _collect_field_refs, _describe
 from .circuits import field_var
 from .graph import Graph, Witness
 from .native import LimitReached, ReplayError, Unsupported
-
-if TYPE_CHECKING:
-    from analint.validator.safety import SafetyProof
 
 
 class Summary(Exploration):
@@ -59,23 +55,33 @@ def _invariant_result(graph: Graph, inv: Invariant) -> InvariantResult:
         backend="fast",
     )
     applicable = bdd.both(graph.reached, applies)
-    bad = bdd.both(applicable, yes ^ 1)
-    if bad:
-        witness = graph.witness(bad)
-        error = not bdd.both(graph.encode(witness.context), no)
-        graph.verify_invariant(inv, witness, error=error)
-        origin = f"{_origin(graph, witness)}{_trace_str(witness.trace)}"
+    violations = bdd.both(applicable, no)
+    errors = bdd.both(applicable, bdd.either(yes, no) ^ 1)
+    if violations or errors:
+        candidates: list[tuple[Witness, bool]] = []
+        if violations:
+            v_witness = graph.witness(violations)
+            graph.verify_invariant(inv, v_witness, error=False)
+            candidates.append((v_witness, False))
+        if errors:
+            e_witness = graph.witness(errors)
+            graph.verify_invariant(inv, e_witness, error=True)
+            candidates.append((e_witness, True))
+        candidates.sort(key=lambda item: len(item[0].trace))
+        primary, _ = candidates[0]
         result.status = QueryStatus.FAIL
-        result.trace = witness.trace
-        result.witness_key = state_key(witness.context)
-        result.findings.append(
-            Finding(
-                Severity.ERROR,
-                f"invariant:{inv.id}",
-                f"invariant '{label}' {'cannot be evaluated' if error else 'is violated'}: {origin}",
-                Code.INVARIANT_EVALUATION_ERROR if error else Code.INVARIANT_VIOLATED,
+        result.trace = primary.trace
+        result.witness_key = state_key(primary.context)
+        for witness, error in candidates:
+            origin = f"{_origin(graph, witness)}{_trace_str(witness.trace)}"
+            result.findings.append(
+                Finding(
+                    Severity.ERROR,
+                    f"invariant:{inv.id}",
+                    f"invariant '{label}' {'cannot be evaluated' if error else 'is violated'}: {origin}",
+                    Code.INVARIANT_EVALUATION_ERROR if error else Code.INVARIANT_VIOLATED,
+                )
             )
-        )
     elif graph.excluded:
         raise Unsupported("excluded actions prevent a symbolic invariant proof")
     elif not applicable:
@@ -122,8 +128,8 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
         bdd.ensure()
         return result
 
-    def witness(states: int, expected: bool | None, allowed_roots: int | None = None) -> Witness:
-        found = graph.witness(states, allowed_roots=allowed_roots)
+    def witness(states: int, expected: bool | None) -> Witness:
+        found = graph.witness(states)
         try:
             actual = evaluate(predicate, found.context)
         except Exception as exc:
@@ -164,10 +170,6 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
         if graph.excluded:
             raise Unsupported("excluded actions prevent a symbolic recovery check")
         if not matches:
-            if not graph.good_roots:
-                found = graph.witness(graph.root_codes[0], allowed_roots=graph.root_codes[0])
-                finding = _invalid_root_finding(query.id, found.number)
-                return fail(finding.code, finding.message, found)
             return fail(Code.GOAL_UNREACHABLE, f"goal '{label}' is not reachable at all")
         reached, recovering = graph.back(matches, (yes, no), project=True)
         if reached == recovering:
@@ -177,31 +179,26 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
         bad = bdd.both(reached, recovering ^ 1)
         if not bad:
             raise ReplayError("symbolic recovery certificate disagreed with its full graph")
-        found = witness(bdd.both(bad, graph.sources) or bad, False)
+        found = witness(bad, False)
         return fail(Code.DEAD_END, f"cannot recover to '{label}' from {origin(found)}", found)
 
     assert isinstance(query, Reachable)
-    bad_roots = bdd.both(graph.root_set, graph.good_roots ^ 1)
     missing = 0
     if not matches:
         missing = graph.root_set
-    elif len(graph.roots) > 1 and graph.good_roots:
+    elif len(graph.roots) > 1:
         _, recovering = graph.back(matches, (yes, no), project=False)
-        missing = bdd.both(graph.good_roots, recovering ^ 1)
-    if missing or bad_roots:
+        missing = bdd.both(graph.root_set, recovering ^ 1)
+    if missing:
         if graph.excluded:
             raise Unsupported("excluded actions prevent ruling out reachability")
-        if len(graph.roots) > 1 or not graph.good_roots:
-            choice = bdd.both(missing, graph.good_roots) or bad_roots
-            found = graph.witness(choice, allowed_roots=choice)
-            if bdd.both(graph.encode(found.context), bad_roots):
-                finding = _invalid_root_finding(query.id, found.number)
-                return fail(finding.code, finding.message, found)
+        if len(graph.roots) > 1:
+            found = graph.witness(missing, allowed_roots=missing)
             return fail(
                 Code.NOT_REACHABLE, f"'{label}' is not reachable from init #{found.number}", found
             )
         return fail(Code.NOT_REACHABLE, f"'{label}' is not reachable")
-    found = witness(matches, True, graph.good_roots)
+    found = witness(matches, True)
     result.trace = found.trace
     result.witness_key = state_key(found.context)
     result.findings.append(
@@ -224,10 +221,10 @@ def _summarize(graph: Graph) -> Summary:
 
     for transition in graph.transitions:
         action = transition.action
-        if bdd.both(graph.sources, transition.entered):
+        if bdd.both(graph.reached, transition.entered):
             summary.fired.add(action.id)
         for code, states in transition.defects.items():
-            broken = bdd.both(graph.sources, states)
+            broken = bdd.both(graph.reached, states)
             if not broken:
                 continue
             witness = graph.witness(broken)
@@ -257,13 +254,7 @@ def _summarize(graph: Graph) -> Summary:
                 f"[after: {_origin(graph, witness)}{_trace_str(witness.trace)}]"
             )
             loc = f"invariant:{inv.id}"
-            if bdd.both(broken, graph.root_set ^ 1):
-                summary.report_once(Severity.ERROR, loc, message, code)
-            else:
-                for context, root in zip(graph.roots, graph.root_codes, strict=True):
-                    if bdd.both(broken, root):
-                        idx = summary.add_state(state_key(context), -1, -1)
-                        summary.report_once(Severity.ERROR, loc, message, code, state=idx)
+            summary.report_once(Severity.ERROR, loc, message, code)
     bdd.ensure()
     return summary
 
@@ -291,10 +282,8 @@ class FastRun:
             self.cache.move_to_end(key)
             return self.cache[key]
         try:
-            roots, numbers, inert = analysis.project_roots(piece, initials)
-            graph = Graph(
-                self.library, analysis.sliced_spec(piece), roots, numbers, inert, piece.vars
-            )
+            roots, numbers = analysis.project_roots(piece, initials)
+            graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
         except (Unsupported, _Unsliceable, RecursionError):
             graph = None
         self.cache[key] = graph
@@ -305,7 +294,7 @@ class FastRun:
             self.cache.pop(active[0])
         return graph
 
-    def _clean_whole(self, analysis: SliceAnalysis, initials: list[dict]) -> Graph | None:
+    def _whole_graph(self, analysis: SliceAnalysis, initials: list[dict]) -> Graph | None:
         # A stock slice can omit a terminal-lock read and collapse roots that
         # differ only in that lock. The retained root then decides firing.
         if len(initials) > 1 and any(
@@ -315,7 +304,7 @@ class FastRun:
         ):
             return None
         graph = self._graph(analysis, analysis.whole, initials)
-        if graph is not None and not graph.excluded and graph.reached == graph.sources:
+        if graph is not None and not graph.excluded:
             return graph
         return None
 
@@ -329,7 +318,7 @@ class FastRun:
         *,
         whole: bool = True,
     ) -> tuple[Any, Graph, Slice] | None:
-        extra = self._clean_whole(analysis, initials) if whole and not self.selected else None
+        extra = self._whole_graph(analysis, initials) if whole and not self.selected else None
         graph = extra or self._graph(analysis, piece, initials)
         if graph is None:
             return None
@@ -385,7 +374,9 @@ class FastRun:
         piece: Slice,
         initials: list[dict],
         budget: int,
-    ) -> tuple[InvariantResult, bool] | None:
+        *,
+        whole: bool = True,
+    ) -> InvariantResult | None:
         def decide(graph: Graph) -> tuple[InvariantResult, Summary | None]:
             result = _invariant_result(graph, inv)
             summary = None
@@ -393,21 +384,14 @@ class FastRun:
                 summary = self._diagnostics(graph)
             return result, summary
 
-        attempt = self._run(analysis, piece, initials, f"invariant:{inv.id}", decide)
+        attempt = self._run(analysis, piece, initials, f"invariant:{inv.id}", decide, whole=whole)
         if attempt is None:
             return None
         (result, summary), _, used = attempt
-        proved_without_pruning = result.status is QueryStatus.PASS
-        if result.status is QueryStatus.FAIL and not analysis.is_exact(used):
-            piece = analysis.invariant_slice(inv)
-            exact = self._run(analysis, piece, initials, f"invariant:{inv.id}", decide, whole=False)
-            if exact is None:
-                return None
-            (result, summary), _, used = exact
         if summary is not None:
             self._record(analysis, used, initials, budget, summary)
         result.slice = used.summary()
-        return result, proved_without_pruning
+        return result
 
     def query(
         self,
@@ -417,27 +401,27 @@ class FastRun:
         initials: list[dict],
         budget: int,
         *,
-        speculative: bool = False,
+        canonical: bool,
     ) -> tuple[QueryResult, Summary] | None:
         def decide(graph: Graph) -> tuple[QueryResult, Summary]:
             result = _query_result(graph, query)
             return result, self._diagnostics(graph)
 
         # Witness extraction visits each transition at each breadth-first layer.
-        # Keep unrelated transitions out of that search even with a clean whole graph.
+        # Keep unrelated transitions out of that search even with a whole graph.
+        # Own-root queries must not share the canonical-invariant whole graph.
         attempt = self._run(
             analysis,
             piece,
             initials,
             f"query:{query.id}",
             decide,
-            whole=not (speculative or isinstance(query, Reachable)),
+            whole=canonical and not isinstance(query, Reachable),
         )
         if attempt is None:
             return None
         (result, summary), _, used = attempt
-        if not speculative:
-            self._record(analysis, used, initials, budget, summary)
+        self._record(analysis, used, initials, budget, summary)
         result.slice = used.summary()
         return result, summary
 
@@ -448,13 +432,13 @@ class FastRun:
         budget: int,
         cache: dict,
         *,
-        canonical: bool,
+        canonical: bool = True,
         actions: tuple[Action, ...] | None = None,
         firing_proofs: list[dict] | None = None,
         limit_projection_work: bool = False,
     ) -> dict[int, Exploration]:
         if actions is None:
-            if self._clean_whole(analysis, initials) is not None:
+            if canonical and self._whole_graph(analysis, initials) is not None:
                 attempt = self._run(
                     analysis,
                     analysis.whole,
@@ -472,7 +456,7 @@ class FastRun:
         covered = {}
         missing = []
         for action in actions:
-            piece = analysis.action_slice(action, canonical=canonical)
+            piece = analysis.action_slice(action)
             attempt = self._run(
                 analysis,
                 piece,
@@ -496,7 +480,6 @@ class FastRun:
                     initials,
                     budget,
                     cache,
-                    canonical=canonical,
                     actions=actions,
                     firing_proofs=firing_proofs,
                     limit_projection_work=limit_projection_work,
@@ -507,7 +490,6 @@ class FastRun:
                     initials,
                     budget,
                     cache,
-                    canonical=canonical,
                     actions=tuple(missing),
                     limit_projection_work=limit_projection_work,
                     assessed=frozenset(covered),
@@ -554,10 +536,8 @@ def run_query_fast(
     if isinstance(query, DeadActions):
         return run.dead_actions(query, analysis, initials, budget, cache, canonical=canonical)
     predicate = query.goal if isinstance(query, NoDeadEnd) else query.predicate
-    piece = analysis.predicate_slice(
-        predicate, locks=isinstance(query, NoDeadEnd), canonical=canonical
-    )
-    found = run.query(query, analysis, piece, initials, budget)
+    piece = analysis.predicate_slice(predicate, locks=isinstance(query, NoDeadEnd))
+    found = run.query(query, analysis, piece, initials, budget, canonical=canonical)
     if found is None:
         return None
     result, _ = found
@@ -571,36 +551,3 @@ def run_query_fast(
         limit_projection_work=not canonical and actions is None,
     )
     return result
-
-
-def prove_safety(
-    run: FastRun,
-    query: Query,
-    spec: Spec,
-    analysis: SliceAnalysis,
-    max_states: int | None,
-) -> SafetyProof | None:
-    from analint.models.query import query_budget
-    from analint.validator.explorer import resolve_query_initials
-    from analint.validator.safety import SafetyProof, prove_query
-
-    if not isinstance(query, (AlwaysHolds, Unreachable)):
-        return None
-    piece = analysis.predicate_slice(query.predicate, canonical=False, unconstrained=True)
-    initials, _ = resolve_query_initials(query, spec)
-    if initials is None or any(not analysis.root_is_legal(ctx) for ctx in initials):
-        return None
-    if piece.vars is not None:
-        found = run.query(
-            query,
-            analysis,
-            piece,
-            initials,
-            query_budget(query, spec.max_states, max_states),
-            speculative=True,
-        )
-        if found is not None:
-            result, summary = found
-            if result.status is QueryStatus.PASS and not summary.findings:
-                return SafetyProof(result, summary, piece, initials)
-    return prove_query(query, spec, analysis, max_states=max_states)

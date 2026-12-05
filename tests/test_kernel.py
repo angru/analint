@@ -170,15 +170,15 @@ def test_illegal_initial_plus_false_pre_is_not_a_rejection():
     assert not run_scenario(sc, spec).passed
 
 
-def test_explorer_does_not_expand_a_root_with_an_unevaluable_invariant():
-    """An invariant that cannot be evaluated is a model defect, so its state is a
-    witness with no outgoing edges (review 535ecb8, P1#2)."""
+def test_explorer_expands_a_root_with_an_unevaluable_invariant():
+    """An invariant that cannot be evaluated is a model defect, but exploration
+    still continues from its state."""
     a = Action(id="go", effect=[Set(Box.flag, True)])
     inv = Invariant(Box.n > "bad", id="bad")
     spec = Spec(id="s", name="S", entities=[Box], actions=[a], invariants=[inv])
     exp = explore(spec, [_ctx(spec, [Box(n=0)])], 1000)
-    assert len(exp.states) == 1  # the illegal root is kept as a witness
-    assert exp.edges == []  # but never expanded
+    assert len(exp.states) == 2
+    assert len(exp.edges) == 2
     assert any(f.severity == Severity.ERROR for f in exp.findings)
 
 

@@ -2,7 +2,7 @@
 """Count a spec's reachable canonical states with little memory.
 
 The same transitions as ``explore()`` — kernel ``step``, ``state_key``,
-invariant-violating states kept but not expanded — but only state keys are
+exploration continuing through invariant violations — but only state keys are
 retained (no contexts, parents or edges). For cross-checking a state count
 against TLC on models too large for an in-memory exploration
 (research/34 §8 B2). Not a verifier: it reports no findings.
@@ -47,10 +47,9 @@ def count_states(path: Path) -> dict:
         if key in seen:
             return
         seen.add(key)
-        if legal(ctx):
-            queue.append(ctx)
-        else:
+        if not legal(ctx):
             illegal += 1
+        queue.append(ctx)
 
     for ctx in initials:
         visit(ctx)

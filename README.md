@@ -518,7 +518,7 @@ The softlock above is invisible to every scenario in the spec — nobody writes 
   slice analint used, to TLA+ and runs TLC on it. TLC keeps its states on disk
   and runs on all cores. The export mirrors the transition kernel exactly
   (presence, terminal lock, simultaneous effects, Field bounds, lifecycle
-  edges, pruning by invariants); state counts match analint on every example.
+  edges); state counts match analint on every example.
   Constructs it cannot mirror (floats, `Min`/`Max`, unguarded reads of a slot
   that may be absent) are refused and the check stays INCONCLUSIVE. Results
   decided this way carry `"backend": "tlc"`. Needs Java and a TLC jar
@@ -531,7 +531,7 @@ The softlock above is invisible to every scenario in the spec — nobody writes 
   broker benchmark a warm `check` takes 0.6–1.0 s instead of 2.7–5.3 s.
 - Query and invariant results include `elapsed_ms` in JSON and elapsed time in
   terminal output. This measures work performed by that check: exploration is
-  charged on a cache miss, and an invariant's constrained recheck is included.
+  charged on a cache miss.
   Shared exploration is charged to its first consumer, so timings depend on
   check order. Invariants with no canonical initial state have no timing.
   Model preparation and shared

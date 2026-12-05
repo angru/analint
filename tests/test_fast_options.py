@@ -152,9 +152,7 @@ def test_fast_falls_back_when_an_excluded_action_prevents_a_decision(with_query)
     assert fast.invariant_results[0].backend is None
 
 
-def test_fast_selected_unsupported_safety_proof_uses_stock(monkeypatch):
-    from analint.validator import safety
-
+def test_fast_selected_unsupported_query_uses_stock():
     class Counter(Entity):
         value: int = Field(0, ge=0, le=2)
 
@@ -166,25 +164,16 @@ def test_fast_selected_unsupported_safety_proof_uses_stock(monkeypatch):
         queries=[AlwaysHolds(Counter.value < (1 << 1025), id="safe")],
     )
     stock = validate_spec(spec, checks=["safe"])
-    calls = []
-    prove_query = safety.prove_query
-
-    def record(*args, **kwargs):
-        proof = prove_query(*args, **kwargs)
-        calls.append(proof)
-        return proof
-
-    monkeypatch.setattr(safety, "prove_query", record)
     fast = validate_spec(spec, checks=["safe"], fast=True)
-    assert len(calls) == 1 and calls[0] is not None
     assert _statuses(fast) == _statuses(stock) == {"safe": "PASS"}
+    assert fast.query_results[0].backend is None
     assert fast.selection == {
         **stock.selection,
         "options": {**stock.selection["options"], "fast": True},
     }
 
 
-def test_fast_constrained_invariant_pass_keeps_its_pruning_support():
+def test_fast_selected_invariant_ignores_unrelated_failing_invariant():
     class Counter(Entity):
         value: int = Field(0, ge=0, le=2)
 
@@ -194,14 +183,13 @@ def test_fast_constrained_invariant_pass_keeps_its_pruning_support():
         actions=[Action(id="up", pre=[Counter.value < 2], effect=[Add(Counter.value, 1)])],
         invariants=[
             Invariant(Counter.value < 1, id="stop"),
-            Invariant(Counter.value < 2, id="bounded"),
+            Invariant(Counter.value <= 2, id="bounded"),
         ],
     )
     stock = validate_spec(spec, checks=["bounded"])
     fast = validate_spec(spec, fast=True, checks=["bounded"])
-    assert _statuses(stock) == _statuses(fast) == {"stop": "FAIL", "bounded": "PASS"}
-    assert stock.verdict == fast.verdict == "FAIL"
-    assert fast.selection["supporting"] == stock.selection["supporting"] == ["invariant:stop"]
+    assert _statuses(stock) == _statuses(fast) == {"bounded": "PASS"}
+    assert stock.verdict == fast.verdict == "PASS"
 
 
 def test_symbolic_graph_survives_time_spent_in_stock(monkeypatch):

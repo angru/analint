@@ -101,38 +101,25 @@ class Exploration:
         self._action_codes: dict[str, int] = {}
         self.roots: dict = {}  # root key → 1-based initial index
         self.multiple_roots = False  # replay carries one path from a multi-root relation
-        self.invalid_roots: set[int] = set()  # state indices retained but not expanded
         self.fired: set = set()  # action ids ever enabled
         self.findings: list = []  # violations met en route
-        # Internal provenance for invariant diagnostics, including every state
-        # represented by a deduplicated evaluation error. Not part of Finding JSON.
+        # Internal provenance for action diagnostics in projected graphs.
         self.finding_states: dict[int, set[int]] = {}  # finding index → state indices
         self.excluded: dict = {}  # action id → why it is not explorable
         self.capped = False
         self.growing: list[str] = []  # on a cap: numeric fields with no bound
         self._seen: dict[tuple, int] = {}
         self._released_count: int | None = None
-        self._root_origins: dict[int, tuple[StateKey, ...]] = {}
         self._query_context_cache: tuple[int, frozenset, dict[bytes, dict]] | None = None
 
     @property
     def state_count(self) -> int:
         return len(self.keys) if self._released_count is None else self._released_count
 
-    def root_origins(self, finding: int) -> tuple[StateKey, ...]:
-        """Return the origins only when every instance of the finding is at a root."""
-        if self._released_count is not None:
-            return self._root_origins.get(finding, ())
-        states = self.finding_states.get(finding, ())
-        return (
-            tuple(self.keys[i] for i in states) if all(self.parent[i] < 0 for i in states) else ()
-        )
-
     def release_graph(self) -> None:
         """Keep the diagnostics and counts needed for report assembly."""
         if self._released_count is not None:
             return
-        self._root_origins = {i: self.root_origins(i) for i in self.finding_states}
         self._released_count = len(self.keys)
         self.keys.clear()
         self._query_context_cache = None
@@ -142,7 +129,6 @@ class Exploration:
         self.via = array("i")
         self.discard_edges()
         self.finding_states.clear()
-        self.invalid_roots.clear()
         self._seen.clear()
 
     def discard_edges(self) -> None:
@@ -762,14 +748,12 @@ def explore(
     max_states: int,
     *,
     root_numbers: list[int] | None = None,
-    inert_roots: frozenset[int] = frozenset(),
     store_edges: bool = True,
     projection: frozenset[Var] | None = None,
 ) -> Exploration:
     """BFS from ``initial_ctxs``. ``root_numbers`` keeps the 1-based labels of a
-    subset of a larger root set (slices); roots at ``inert_roots`` positions
-    are kept as states but not expanded (illegal in the full model). A pure
-    function of its arguments, so an exploration store may memoise it."""
+    subset of a larger root set (slices). A pure function of its arguments, so
+    an exploration store may memoise it."""
     if _STORE is not None:
         # The disk format always contains the complete edge stream.
         exp = _STORE.explore(
@@ -778,7 +762,6 @@ def explore(
             initial_ctxs,
             max_states,
             root_numbers,
-            inert_roots,
             **({"projection": projection} if projection is not None else {}),
         )
         if not store_edges:
@@ -789,7 +772,6 @@ def explore(
         initial_ctxs,
         max_states,
         root_numbers,
-        inert_roots,
         store_edges,
         **({"projection": projection} if projection is not None else {}),
     )
@@ -815,7 +797,6 @@ def _explore(
     initial_ctxs: list[dict],
     max_states: int,
     root_numbers: list[int] | None,
-    inert_roots: frozenset[int],
     store_edges: bool = True,
     projection: frozenset[Var] | None = None,
 ) -> Exploration:
@@ -851,7 +832,10 @@ def _explore(
     # those its parent rejected whose guard reads the parent's transition left
     # untouched (``_guard_invalidation``); they are skipped, not re-evaluated.
     invariant_plans = {id(inv): InvariantPlan(inv) for inv in spec.invariants}
+    seen_violations: set[int] = set()
+    seen_errors: set[int] = set()
     queue = _Frontier()
+    added_roots: list[tuple[int, dict, StateKey]] = []
     for pos, ctx in enumerate(initial_ctxs):
         index = root_numbers[pos] if root_numbers is not None else pos + 1
         key0 = (
@@ -863,13 +847,18 @@ def _explore(
             continue
         idx0 = exp.add_state(key0, -1, -1)
         exp.roots[key0] = index
-        # An initial state that already violates an invariant is illegal: keep it
-        # as a witness but do not explore from it, exactly as for any successor.
-        invalid = _report_invariant_violations(spec, ctx, key0, exp, plans=invariant_plans)
-        if invalid or pos in inert_roots:
-            exp.invalid_roots.add(idx0)
-        else:
-            queue.push(idx0, ctx, 0, tuple(ctx))
+        added_roots.append((idx0, ctx, key0))
+    for idx0, ctx, key0 in added_roots:
+        _report_invariant_violations(
+            spec,
+            ctx,
+            key0,
+            exp,
+            plans=invariant_plans,
+            seen_violations=seen_violations,
+            seen_errors=seen_errors,
+        )
+        queue.push(idx0, ctx, 0, tuple(ctx))
     codes = [exp.action_code(action.id) for action in spec.actions]
     invalidated = _guard_invalidation(spec)
     rechecks = _invariant_rechecks(spec)
@@ -956,11 +945,16 @@ def _explore(
                 add_dst(idx2)
             if known is not None:
                 continue
-            # the parent is legal: only invariants reading what changed can break
-            if _report_invariant_violations(
-                spec, post, k2, exp, rechecks[i], plans=invariant_plans
-            ):
-                continue  # illegal state: reported, not expanded further
+            _report_invariant_violations(
+                spec,
+                post,
+                k2,
+                exp,
+                rechecks[i],
+                plans=invariant_plans,
+                seen_violations=seen_violations,
+                seen_errors=seen_errors,
+            )
             successors.append((idx2, post, i))
         # pushed after the loop, when this state's rejections are all known
         for idx2, post, i in successors:
@@ -1038,10 +1032,11 @@ def _guard_invalidation(spec: Spec) -> list[int]:
 
 def _invariant_rechecks(spec: Spec) -> list[tuple[Invariant, ...]]:
     """Per action (in ``spec.actions`` order): the invariants a successor it
-    reaches must re-check. Its parent was legal (every applicable invariant
-    held, none failed to evaluate), and an invariant reading no variable the
-    action writes has the same applicability and value in the successor.
-    Expressions or effects the walker does not know are always re-checked."""
+    reaches must re-check. An invariant reading no variable the action writes
+    has the same applicability, value, and error behavior in the successor as
+    in its parent, which was already checked (or inherited an identical outcome
+    from an earlier ancestor). Expressions or effects the walker does not know
+    are always re-checked."""
     reads: list[set[Var] | None] = []
     for inv in spec.invariants:
         out: set[Var] = set()
@@ -1076,40 +1071,43 @@ def _report_invariant_violations(
     invariants: Sequence[Invariant] | None = None,
     *,
     plans: dict[int, InvariantPlan],
-) -> bool:
-    violated = False
+    seen_violations: set[int] | None = None,
+    seen_errors: set[int] | None = None,
+) -> None:
     for inv in spec.invariants if invariants is None else invariants:
-        plan = plans[id(inv)]
+        inv_id = id(inv)
+        got_violation = seen_violations is not None and inv_id in seen_violations
+        got_error = seen_errors is not None and inv_id in seen_errors
+        if got_violation and got_error:
+            continue
+        plan = plans[inv_id]
         if not plan.is_applicable(ctx):
             continue  # a referenced entity/Scope slot is absent — not applicable here
         try:
             ok = plan.holds(ctx)
         except Exception as exc:
-            # an unevaluable invariant is a model defect, not a pass: mark the
-            # state illegal so it is kept as a witness but not expanded, matching
-            # how the scenario runner treats the same error
-            violated = True
-            exp.report_once(
-                Severity.ERROR,
-                f"invariant:{inv.id}",
-                f"evaluation error: {exc} [at: {_trace_str(exp.trace_to(key))}]",
-                Code.INVARIANT_EVALUATION_ERROR,
-                state=exp.index[key],
-            )
+            if not got_error:
+                if seen_errors is not None:
+                    seen_errors.add(inv_id)
+                exp.report_once(
+                    Severity.ERROR,
+                    f"invariant:{inv.id}",
+                    f"evaluation error: {exc} [at: {exp.origin(key)}{_trace_str(exp.trace_to(key))}]",
+                    Code.INVARIANT_EVALUATION_ERROR,
+                )
             continue
-        if not ok:
-            violated = True
-            exp.finding_states[len(exp.findings)] = {exp.index[key]}
+        if not ok and not got_violation:
+            if seen_violations is not None:
+                seen_violations.add(inv_id)
             exp.findings.append(
                 Finding(
                     Severity.ERROR,
                     f"invariant:{inv.id}",
                     f"invariant '{inv.label or _describe(inv.expression)}' breaks "
-                    f"[after: {_trace_str(exp.trace_to(key))}]",
+                    f"[after: {exp.origin(key)}{_trace_str(exp.trace_to(key))}]",
                     Code.INVARIANT_VIOLATED,
                 )
             )
-    return violated
 
 
 # ── Query evaluation ───────────────────────────────────────────────────────────
@@ -1233,8 +1231,6 @@ def _run_query(
     if analysis is not None:
         # the full exploration of these roots would surface every action's
         # defects; the per-action slices do the same and decide DeadActions
-        # invariants were proven from the canonical roots only (SliceAnalysis)
-        canonical = not (query.given or query.given_any or query.initial is not None)
         dead_actions = isinstance(query, DeadActions)
         prior_graphs = (
             tuple(analysis.explored.get((analysis.roots_key(initials), budget), ()))
@@ -1249,9 +1245,9 @@ def _run_query(
             initials,
             budget,
             cache,
-            canonical=canonical,
             actions=None if dead_actions else coverage_actions,
-            limit_projection_work=not canonical and coverage_actions is None,
+            limit_projection_work=bool(query.given or query.given_any or query.initial is not None)
+            and coverage_actions is None,
             firing_proofs=firing_proofs if dead_actions else None,
         )
         if dead_actions:
@@ -1259,19 +1255,15 @@ def _run_query(
         recovery = None
         if isinstance(query, NoDeadEnd):  # a closed lock creates dead ends
             piece = analysis.predicate_slice(
-                query.goal, locks=True, canonical=canonical, reasons=analysis.explain(query)
+                query.goal, locks=True, reasons=analysis.explain(query)
             )
             from analint.validator.derived_proof import recovery_probe
 
-            recovery = recovery_probe(
-                query, analysis, piece, initials, budget, per_action, canonical=canonical
-            )
+            recovery = recovery_probe(query, analysis, piece, initials, budget, per_action)
             if recovery.decision is not None:
                 result, explorations[qid] = recovery.decision
                 return result
-            candidate = analysis.recoverability_slice(
-                query.goal, piece, initials, canonical=canonical
-            )
+            candidate = analysis.recoverability_slice(query.goal, piece, initials)
             if candidate is not None:
                 free, flag_count = candidate
                 exp, used = explore_slice(analysis, free, initials, budget, cache, clean_only=True)
@@ -1315,12 +1307,10 @@ def _run_query(
                         "status": QueryStatus.INCONCLUSIVE,
                     }
                 )
-                # BFS order, invalid-state attribution and diagnostic traces
-                # belong to the full exploration whenever a proof fails.
+                # BFS order and diagnostic traces belong to the full
+                # exploration whenever a proof fails.
         else:
-            piece = analysis.predicate_slice(
-                query.predicate, canonical=canonical, reasons=analysis.explain(query)
-            )
+            piece = analysis.predicate_slice(query.predicate, reasons=analysis.explain(query))
         from analint.validator.derived_proof import attempt, reach_witness
 
         coverage_complete = not any(
@@ -1433,7 +1423,7 @@ def explore_slice(
     existing = _existing_slice(analysis, piece, explored, reuse_superset=reuse_superset)
     if existing is not None:
         return existing
-    roots, numbers, inert = analysis.project_roots(piece, initials)
+    roots, numbers = analysis.project_roots(piece, initials)
     store_edges = not isinstance(cache, ExplorationStorage) or cache.stores_edges(
         initials, max_states, piece
     )
@@ -1442,7 +1432,6 @@ def explore_slice(
         roots,
         max_states,
         root_numbers=numbers,
-        inert_roots=inert,
         store_edges=store_edges,
     )
     if not clean_only or (not exp.capped and not exp.findings and not exp.excluded):
@@ -1469,7 +1458,6 @@ def _existing_slice(
             # more variables need not mean more actions: an effectless action,
             # or a writer that only switches a flag off, joins only its own slice
             and {id(a) for a in piece.actions} <= {id(a) for a in used.actions}
-            and analysis.is_exact(used)
         ):
             return exp, used
     return None
@@ -1481,7 +1469,6 @@ def cover_actions(
     max_states: int,
     cache: dict,
     *,
-    canonical: bool,
     actions: tuple[Action, ...] | None = None,
     firing_proofs: list[dict] | None = None,
     limit_projection_work: bool = False,
@@ -1500,15 +1487,15 @@ def cover_actions(
     )
 
     actions = tuple(analysis.spec.actions) if actions is None else actions
-    root_key = (analysis.roots_key(initials), max_states, canonical)
+    root_key = (analysis.roots_key(initials), max_states)
     require_firing = firing_proofs is not None
     key = (*root_key, tuple(map(id, actions)), require_firing, limit_projection_work, assessed)
     if key not in analysis.covered:
         # largest slices first, so the nested ones reuse their explorations
         pieces = []
         for action in actions:
-            narrow = analysis.local_enabler_slice(action, initials, canonical=canonical)
-            piece = narrow or analysis.action_slice(action, canonical=canonical)
+            narrow = analysis.local_enabler_slice(action, initials)
+            piece = narrow or analysis.action_slice(action)
             pieces.append((action, piece, narrow is not None))
         pieces.sort(key=lambda item: -len(item[1].vars or ()))
         covered = {}
@@ -1538,9 +1525,7 @@ def cover_actions(
             if identity not in proofs or (retry and proofs[identity] is None):
                 family = families.pop(action.family, [])
                 if len(family) > 1:
-                    shared = cover_family(
-                        family, analysis, initials, max_states, canonical=canonical, work=work
-                    )
+                    shared = cover_family(family, analysis, initials, max_states, work=work)
                     for graph in {id(proof[1]): proof[1] for proof in shared.values()}.values():
                         keep_graph(graph)
                     proofs.update(shared)
@@ -1548,10 +1533,9 @@ def cover_actions(
                     proof = cover_defects(
                         action,
                         analysis,
-                        analysis.action_slice(action, canonical=canonical),
+                        analysis.action_slice(action),
                         initials,
                         max_states,
-                        canonical=canonical,
                         work=None if retry else work,
                     )
                     if proof is not None:
@@ -1573,13 +1557,12 @@ def cover_actions(
                     # One real firing suffices after independent diagnostic
                     # coverage. Try a bounded prefix before exact exhaustion.
                     if piece.key not in firing_prefixes:
-                        roots, numbers, inert = analysis.project_roots(piece, initials)
+                        roots, numbers = analysis.project_roots(piece, initials)
                         firing_prefixes[piece.key] = explore(
                             analysis.spec.model_copy(update={"actions": list(piece.actions)}),
                             roots,
                             min(16_384, _witness_budget(max_states)),
                             root_numbers=numbers,
-                            inert_roots=inert,
                         )
                     witness = firing_prefix_witness(action, piece, firing_prefixes[piece.key])
                 if witness is None:
@@ -1591,7 +1574,7 @@ def cover_actions(
             identity = id(action)
             if piece.vars is not None:
                 existing = _existing_slice(
-                    analysis, piece, analysis.explored.get(root_key[:2], []), reuse_superset=True
+                    analysis, piece, analysis.explored.get(root_key, []), reuse_superset=True
                 )
                 if (
                     existing is not None
@@ -1611,7 +1594,7 @@ def cover_actions(
                 # Completeness also gates the local enabler's defect argument.
                 exp = explore_slice(
                     analysis,
-                    analysis.action_slice(action, canonical=canonical),
+                    analysis.action_slice(action),
                     initials,
                     max_states,
                     cache,
@@ -1687,23 +1670,13 @@ class ExplorationStorage(dict):
             return group
 
         goal = query.goal if isinstance(query, NoDeadEnd) else query.predicate
-        canonical = not (query.given or query.given_any or query.initial is not None)
-        # Trust can select the free or constrained cone. Both have fixed
-        # identities, so plan them before building any shared graphs.
-        for unconstrained in (False, True) if canonical else (False,):
-            piece = analysis.predicate_slice(
-                goal, locks=locks, canonical=False, unconstrained=unconstrained
-            )
-            wanted.add(None if piece.vars is None else piece.key)
-            if locks:
-                lock_free = analysis.predicate_slice(
-                    goal, canonical=False, unconstrained=unconstrained
-                )
-                candidate = analysis.recoverability_slice(
-                    goal, piece, initials, canonical=canonical, free=lock_free
-                )
-                first = candidate[0].key if candidate is not None else piece.key
-                wanted.add(first)
+        piece = analysis.predicate_slice(goal, locks=locks)
+        wanted.add(None if piece.vars is None else piece.key)
+        if locks:
+            lock_free = analysis.predicate_slice(goal)
+            candidate = analysis.recoverability_slice(goal, piece, initials, free=lock_free)
+            first = candidate[0].key if candidate is not None else piece.key
+            wanted.add(first)
         return group
 
     def stores_edges(self, initials: list[dict], budget: int, piece: Slice | None) -> bool:
@@ -1751,21 +1724,14 @@ def verify_invariants(
     explorations: dict[str, Exploration] | None = None,
     all_actions: bool = True,
     fast_run: FastRun | None = None,
+    own_roots: bool = False,
 ) -> tuple[list[InvariantResult], Exploration | None]:
-    """Verify every world invariant over the reachable states of the canonical
-    model (or only ``invariants`` when supplied, without changing constraints).
-    ``initials`` is the pre-built canonical state set (see
-    ``build_canonical_initials``); ``None`` means it could not be built.
+    """Verify the requested world invariants over states reachable from one
+    pre-built root set. An unbuildable canonical set is passed as ``None``.
 
-    Returns the per-invariant results AND the canonical ``Exploration`` (None
-    when it could not be built), so the caller can surface the same transition
-    defects the exploration found — dropping them would hide a model defect
-    behind a green invariant. This makes invariants a checked property of the
-    model itself, not something only asserted when a user happens to write an
-    ``AlwaysHolds`` query.
-
-    ``explorations``, when given, receives the exploration each final result
-    was decided on (by invariant id), so a trace replays exactly the check.
+    Returns the per-invariant results and the whole-model exploration when
+    used. ``explorations``, when supplied, receives the deciding graph by
+    invariant id for witness replay.
     """
     targets = spec.invariants if invariants is None else invariants
     explorations = {} if explorations is None else explorations
@@ -1796,26 +1762,22 @@ def verify_invariants(
 
     cache = {} if cache is None else cache
     if analysis is not None:
-        # Phase 1: each invariant on its unconstrained slice. That model prunes
-        # less than the whole one, so a PASS there is final — and makes the
-        # invariant trusted: it never prunes, other slices need not include it.
         from analint.validator.derived_proof import attempt
 
         pending = []
+        results_by_target: dict[int, InvariantResult] = {}
         proved = {}
-        trusted = set()
         probes = {}
         for inv in targets:
             started = perf_counter()
-            piece = analysis.invariant_slice(inv, unconstrained=True, reasons=analysis.explain(inv))
+            piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
             if fast_run is not None:
-                symbolic = fast_run.invariant(inv, analysis, piece, initials, max_states)
+                symbolic = fast_run.invariant(
+                    inv, analysis, piece, initials, max_states, whole=not own_roots
+                )
                 if symbolic is not None:
-                    result, proved_without_pruning = symbolic
-                    result.elapsed_ms = (perf_counter() - started) * 1000
-                    proved[id(inv)] = result
-                    if proved_without_pruning:
-                        trusted.add(id(inv))
+                    symbolic.elapsed_ms = (perf_counter() - started) * 1000
+                    results_by_target[id(inv)] = proved[id(inv)] = symbolic
                     continue
             probe = attempt(inv, analysis, piece, initials, max_states)
             if probe is not None:
@@ -1823,9 +1785,7 @@ def verify_invariants(
                 blocked = probe.blocked_actions(piece)
                 cleared = bool(blocked) and probe.covered_by(
                     blocked,
-                    cover_actions(
-                        analysis, initials, max_states, cache, canonical=True, actions=blocked
-                    ),
+                    cover_actions(analysis, initials, max_states, cache, actions=blocked),
                 )
                 if probe.proved or cleared:
                     result = probe.result
@@ -1833,8 +1793,7 @@ def verify_invariants(
                     result.model = probe.report(covered=blocked if cleared else ())
                     _retain_exact_statistics(result, analysis, piece, initials, max_states)
                     result.elapsed_ms = (perf_counter() - started) * 1000
-                    proved[id(inv)] = result
-                    trusted.add(id(inv))
+                    results_by_target[id(inv)] = proved[id(inv)] = result
                     explorations[inv.id] = probe.graph
                     continue
             exp, used = explore_slice(
@@ -1843,34 +1802,14 @@ def verify_invariants(
                 initials,
                 max_states,
                 cache,
+                reuse_superset=own_roots,
             )
             pending.append((inv, exp, used, (perf_counter() - started) * 1000))
             explorations[inv.id] = exp
         # invariants sharing an exploration are checked in one pass over it
         verdicts = _verify_grouped([(inv, exp) for inv, exp, _, _ in pending])
-        checked = []
         for (inv, exp, used, explore_ms), result in zip(pending, verdicts, strict=True):
             result.elapsed_ms = (result.elapsed_ms or 0.0) + explore_ms
-            if result.status == QueryStatus.PASS:
-                analysis.trusted.add(id(inv))
-            checked.append((inv, result, used, exp))
-        analysis.trusted.update(trusted)
-        # Phase 2: a FAIL is true of the whole model only on an exact slice.
-        results_by_target = dict(proved)
-        for inv, result, used, exp in checked:
-            if result.status == QueryStatus.FAIL and not analysis.is_exact(used):
-                elapsed_ms = result.elapsed_ms or 0.0
-                started = perf_counter()
-                exp, used = explore_slice(
-                    analysis,
-                    analysis.invariant_slice(inv, reasons=analysis.explain(inv)),
-                    initials,
-                    max_states,
-                    cache,
-                )
-                result = _verify_one_invariant(inv, exp)
-                explorations[inv.id] = exp
-                result.elapsed_ms = elapsed_ms + (perf_counter() - started) * 1000
             result.slice = used.summary()
             probe = probes.get(id(inv))
             if probe is not None:
@@ -1886,13 +1825,11 @@ def verify_invariants(
         # defects parity with the full canonical exploration (see cover_actions)
         if all_actions:
             cover = fast_run.cover if fast_run is not None else cover_actions
-            coverage = cover(analysis, initials, max_states, cache, canonical=True)
+            coverage = cover(analysis, initials, max_states, cache)
             for inv in targets:
                 if id(inv) not in probes or id(inv) not in proved:
                     continue
-                piece = analysis.invariant_slice(
-                    inv, unconstrained=True, reasons=analysis.explain(inv)
-                )
+                piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
                 if not any(coverage[id(action)].capped for action in piece.actions):
                     continue
                 # A safety proof may erase a real diagnostic. Preserve the
@@ -1939,21 +1876,24 @@ def _verify_grouped(pairs: list[tuple[Invariant, Exploration]]) -> list[Invarian
 
 def _verify_invariants(invs: list[Invariant], exp: Exploration) -> list[InvariantResult]:
     """One pass over the explored states (each rebuilt from its key once) for
-    all ``invs``; each invariant stops at its first violation in BFS order.
-    ``elapsed_ms`` is each invariant's own evaluation time; the shared
-    decoding is charged to the first."""
+    all ``invs``; each invariant records its first violation and (separately)
+    its first evaluation error in BFS order. ``elapsed_ms`` is each invariant's
+    own evaluation time; the shared decoding is charged to the first."""
     failed: dict[int, InvariantResult] = {}
+    seen_codes: dict[int, set[Code]] = {}
     evaluated: set[int] = set()
     spent = [0.0] * len(invs)
     plans = [InvariantPlan(inv) for inv in invs]
+    done = 0
     for key in exp.order:
-        if len(failed) == len(invs):
+        if done == len(invs):
             break
         started = perf_counter()
         ctx = decode_state(key)  # keys of exp.order are all explored
         spent[0] += perf_counter() - started
         for i, inv in enumerate(invs):
-            if i in failed:
+            codes = seen_codes.get(i)
+            if codes is not None and len(codes) == 2:
                 continue
             started = perf_counter()
             outcome = _check_invariant_at(inv, exp, key, ctx, plans[i])
@@ -1962,7 +1902,15 @@ def _verify_invariants(invs: list[Invariant], exp: Exploration) -> list[Invarian
                 continue
             evaluated.add(i)
             if isinstance(outcome, InvariantResult):
-                failed[i] = outcome
+                code = outcome.findings[0].code
+                if codes is None:
+                    seen_codes[i] = {code}
+                    failed[i] = outcome
+                elif code not in codes:
+                    codes.add(code)
+                    failed[i].findings.extend(outcome.findings)
+                    if len(codes) == 2:
+                        done += 1
     results = [
         failed[i] if i in failed else _invariant_outcome(inv, exp, i in evaluated)
         for i, inv in enumerate(invs)
@@ -1983,7 +1931,11 @@ def _check_invariant_at(
         ok = plan.holds(ctx)
     except Exception as exc:
         return _invariant_failure(
-            inv, exp, key, f"evaluation error: {exc}", Code.INVARIANT_EVALUATION_ERROR
+            inv,
+            exp,
+            key,
+            f"evaluation error: {exc} [at: {exp.origin(key)}{_trace_str(exp.trace_to(key))}]",
+            Code.INVARIANT_EVALUATION_ERROR,
         )
     if ok:
         return True
@@ -2216,16 +2168,6 @@ def _never_applicable_result(qid: str, kind: str, exp: Exploration, text: str) -
     )
 
 
-def _invalid_root_finding(qid: str, number: int) -> Finding:
-    return Finding(
-        Severity.ERROR,
-        f"query:{qid}",
-        f"init #{number} is invalid under model invariants; "
-        "reachability was not assessed from this root (not expanded)",
-        Code.QUERY_INVALID_ROOT,
-    )
-
-
 def _eval_reachable(
     query: Reachable | Unreachable,
     qid: str,
@@ -2241,21 +2183,10 @@ def _eval_reachable(
     if scan.applicable == 0:
         return _never_applicable_result(qid, kind, exp, text)
     found = scan.first_match
-    if expect_reachable and found is not None and exp.index[found] in exp.invalid_roots:
-        found = None  # an inert root cannot certify a positive reachability witness
 
     if multi_root:
         reached = _co_reachable(exp, scan.matches)
-        missing_roots = [
-            root
-            for root in exp.roots
-            if not reached[exp.index[root]] or exp.index[root] in exp.invalid_roots
-        ]
-        # Prefer real missing-path evidence over a root already known invalid.
-        missing = next(
-            (root for root in missing_roots if exp.index[root] not in exp.invalid_roots),
-            missing_roots[0] if missing_roots else None,
-        )
+        missing = next((root for root in exp.roots if not reached[exp.index[root]]), None)
         if missing is not None:
             if exp.capped:
                 return _inconclusive(qid, kind, exp)
@@ -2275,9 +2206,7 @@ def _eval_reachable(
                         f"'{text}' is not reachable from init #{exp.roots[missing]} "
                         f"(explored all {len(exp.states)} states)",
                         Code.NOT_REACHABLE,
-                    )
-                    if exp.index[missing] not in exp.invalid_roots
-                    else _invalid_root_finding(qid, exp.roots[missing]),
+                    ),
                     *_origin_findings(exp, missing, qid),
                 ],
             )
@@ -2326,20 +2255,6 @@ def _eval_reachable(
     if exp.excluded:
         return _excluded_actions_result(qid, kind, exp)
     if expect_reachable:
-        invalid = next((root for root in exp.roots if exp.index[root] in exp.invalid_roots), None)
-        if invalid is not None:
-            return QueryResult(
-                query_id=qid,
-                kind=kind,
-                status="FAIL",
-                states_explored=len(exp.states),
-                trace=[],
-                witness_key=invalid,
-                findings=[
-                    _invalid_root_finding(qid, exp.roots[invalid]),
-                    *_origin_findings(exp, invalid, qid),
-                ],
-            )
         return QueryResult(
             query_id=qid,
             kind=kind,
@@ -2407,62 +2322,6 @@ def _eval_always(query: AlwaysHolds, qid: str, exp: Exploration) -> QueryResult:
     )
 
 
-def _invariant_state_findings(exp: Exploration) -> Iterator[tuple[Finding, set[int]]]:
-    for finding_idx, states in exp.finding_states.items():
-        finding = exp.findings[finding_idx]
-        if finding.severity is Severity.ERROR and finding.code in (
-            Code.INVARIANT_VIOLATED,
-            Code.INVARIANT_EVALUATION_ERROR,
-        ):
-            yield finding, states
-
-
-def _dead_end_finding(
-    qid: str, goal: str, exp: Exploration, key: StateKey, trace: list[str]
-) -> Finding:
-    """Explain the chosen witness only from its invariant-to-state provenance."""
-    idx = exp.index[key]
-    reasons: dict[Code, list[str]] = {}
-    for finding, states in _invariant_state_findings(exp):
-        if idx in states:
-            names = reasons.setdefault(finding.code, [])
-            name = finding.location.removeprefix("invariant:")
-            if name not in names:
-                names.append(name)
-    prefix = f"dead end: after {exp.origin(key)}{_trace_str(trace)}"
-    if reasons:
-        details = "; ".join(
-            f"{label}: {', '.join(repr(name) for name in reasons[code])}"
-            for code, label in (
-                (Code.INVARIANT_VIOLATED, "violated"),
-                (Code.INVARIANT_EVALUATION_ERROR, "evaluation failed"),
-            )
-            if code in reasons
-        )
-        return Finding(
-            Severity.ERROR,
-            f"query:{qid}",
-            f"{prefix} reaches a state invalid under model invariants ({details}); "
-            f"the state was not expanded, so recovery to goal '{goal}' was not assessed",
-            Code.QUERY_INVALID_STATE,
-        )
-    if idx in exp.invalid_roots:
-        # Projection can retain an inert root whose invariant is outside this graph.
-        return Finding(
-            Severity.ERROR,
-            f"query:{qid}",
-            f"init #{exp.roots[key]} is invalid under model invariants and was not expanded; "
-            f"recovery to goal '{goal}' was not assessed",
-            Code.QUERY_INVALID_STATE,
-        )
-    return Finding(
-        Severity.ERROR,
-        f"query:{qid}",
-        f"{prefix} the goal '{goal}' can no longer be reached",
-        Code.DEAD_END,
-    )
-
-
 def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResult:
     text = query.label or _describe(query.goal)
     if exp.capped:
@@ -2477,20 +2336,6 @@ def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResu
         # Missing transitions can both hide new dead ends and enable recovery.
         return _excluded_actions_result(qid, "NoDeadEnd", exp)
     if not scan.matches:
-        if exp.roots and len(exp.invalid_roots) == len(exp.roots):
-            root = next(iter(exp.roots))
-            return QueryResult(
-                query_id=qid,
-                kind="NoDeadEnd",
-                status="FAIL",
-                states_explored=len(exp.states),
-                trace=[],
-                witness_key=root,
-                findings=[
-                    _invalid_root_finding(qid, exp.roots[root]),
-                    *_origin_findings(exp, root, qid),
-                ],
-            )
         return QueryResult(
             query_id=qid,
             kind="NoDeadEnd",
@@ -2507,23 +2352,8 @@ def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResu
         )
 
     co_reachable = _co_reachable(exp, scan.matches)
-
     first = co_reachable.find(0)
     if first >= 0:
-        invalid = exp.invalid_roots.copy()
-        for _, states in _invariant_state_findings(exp):
-            invalid.update(states)
-        # State indices are in BFS order. Retain the first invalid witness
-        # only if no legal state demonstrates a loss of recovery.
-        if first in invalid:
-            first = next(
-                (
-                    idx
-                    for idx in range(first + 1, len(co_reachable))
-                    if not co_reachable[idx] and idx not in invalid
-                ),
-                first,
-            )
         key = exp.order[first]
         trace = exp.trace_to(key)
         return QueryResult(
@@ -2534,7 +2364,13 @@ def _eval_no_dead_end(query: NoDeadEnd, qid: str, exp: Exploration) -> QueryResu
             trace=trace,
             witness_key=key,
             findings=[
-                _dead_end_finding(qid, text, exp, key, trace),
+                Finding(
+                    Severity.ERROR,
+                    f"query:{qid}",
+                    f"dead end: after {exp.origin(key)}{_trace_str(trace)} the goal '{text}' "
+                    f"can no longer be reached",
+                    Code.DEAD_END,
+                ),
                 *_origin_findings(exp, key, qid),
             ],
         )

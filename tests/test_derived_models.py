@@ -53,9 +53,9 @@ def _check(spec, target, *, budget=128):
     roots, error = build_canonical_initials(spec)
     assert roots is not None, error
     if isinstance(target, Invariant):
-        exact = analysis.invariant_slice(target, unconstrained=True)
+        exact = analysis.invariant_slice(target)
     else:
-        exact = analysis.predicate_slice(target.predicate, canonical=True)
+        exact = analysis.predicate_slice(target.predicate)
     attempt = derived_proof.attempt(target, analysis, exact, roots, budget)
     assert attempt is not None
     return attempt
@@ -242,7 +242,7 @@ def test_slots_cannot_supply_fields_while_absent():
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
     assert roots is not None
-    exact = analysis.invariant_slice(inv, unconstrained=True)
+    exact = analysis.invariant_slice(inv)
     projection = derive(analysis, inv.expression, exact)
     assert projection is not None
     assert projection.context(roots[0])[first].__dict__["_analint_present"] is False
@@ -251,7 +251,7 @@ def test_slots_cannot_supply_fields_while_absent():
         derived_proof.attempt(
             all_active,
             analysis,
-            analysis.invariant_slice(all_active, unconstrained=True),
+            analysis.invariant_slice(all_active),
             roots,
             128,
         )
@@ -407,10 +407,8 @@ def test_projection_cold_warm_and_exact_reports(tmp_path, monkeypatch, checks):
     for item in [*warm["invariants"], *warm["queries"]]:
         assert item["status"] == "PASS"
         model = item["model"]
-        expected = "exact" if item in warm["queries"] and checks is not None else "over-approx"
-        assert model["relation"] == expected
-        relations = [a["relation"] for a in model["attempts"]]
-        assert relations == (["over-approx", "exact"] if expected == "exact" else ["over-approx"])
+        assert model["relation"] == "over-approx"
+        assert [a["relation"] for a in model["attempts"]] == ["over-approx"]
         assert item["model"]["retained_fields"] == ["Data.x"]
     monkeypatch.setattr(derived_proof, "attempt", lambda *_: None)
     exact = run()
@@ -607,7 +605,7 @@ def test_projection_preserves_equal_values_with_different_arithmetic(tmp_path):
         analysis = SliceAnalysis(spec)
         roots, error = resolve_query_initials(forbidden, spec)
         assert roots is not None, error
-        piece = analysis.predicate_slice(forbidden.predicate, canonical=False)
+        piece = analysis.predicate_slice(forbidden.predicate)
         return derived_proof.attempt(forbidden, analysis, piece, roots, 128)
 
     with use_store(tmp_path):
@@ -945,8 +943,8 @@ def test_action_coverage_budget_scales_with_exact_budget():
     )
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
-    piece = analysis.action_slice(target, canonical=True)
-    proof = derived_proof.cover_defects(target, analysis, piece, roots, 20_000, canonical=True)
+    piece = analysis.action_slice(target)
+    proof = derived_proof.cover_defects(target, analysis, piece, roots, 20_000)
     assert proof is not None
     assert proof[1].state_count == 4101
 
@@ -1069,7 +1067,7 @@ def test_dead_actions_reuses_complete_exact_coverage(monkeypatch):
     spec = Spec(id="reuse_exact", name="Reuse exact coverage", actions=[increment])
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
-    piece = analysis.action_slice(increment, canonical=True)
+    piece = analysis.action_slice(increment)
     cache = {}
     exact, _ = explorer.explore_slice(analysis, piece, roots, 128, cache)
 
@@ -1078,9 +1076,7 @@ def test_dead_actions_reuses_complete_exact_coverage(monkeypatch):
 
     monkeypatch.setattr(derived_proof, "cover_defects", unexpected_probe)
     firing_proofs = []
-    covered = explorer.cover_actions(
-        analysis, roots, 128, cache, canonical=True, firing_proofs=firing_proofs
-    )
+    covered = explorer.cover_actions(analysis, roots, 128, cache, firing_proofs=firing_proofs)
     assert covered[id(increment)] is exact
     assert exact.fired == {"increment"}
     assert not firing_proofs
@@ -1096,7 +1092,7 @@ def test_supporting_transition_defect_has_an_independent_coverage_obligation():
     spec = Spec(id="independent_coverage", name="Independent coverage", actions=[reset, broken])
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
-    covered = explorer.cover_actions(analysis, roots, 128, {}, canonical=True)
+    covered = explorer.cover_actions(analysis, roots, 128, {})
     assert not covered[id(reset)].findings
     [finding] = covered[id(broken)].findings
     assert finding.location == "action:broken"
@@ -1186,15 +1182,17 @@ def test_rank_two_refines_and_avoids_the_exact_recovery_graph(monkeypatch, check
 @pytest.mark.parametrize(
     "case, status",
     [
-        ("inert_root", "FAIL"),
+        ("violating_root", "PASS"),
         ("terminal_lock", "FAIL"),
         ("hard_bound", "FAIL"),
         ("clamp", "PASS"),
         ("hidden_credit", "FAIL"),
-        ("invalid_successor", "FAIL"),
+        ("violating_successor", "PASS"),
     ],
 )
-def test_recovery_preserves_concrete_kernel_and_invariant_obligations(case, status, checks):
+def test_recovery_preserves_concrete_kernel_obligations_across_invariant_violations(
+    case, status, checks
+):
     class Phase(StrEnum):
         OPEN = "open"
         TERMINAL = "terminal"
@@ -1221,12 +1219,12 @@ def test_recovery_preserves_concrete_kernel_and_invariant_obligations(case, stat
     if case == "hidden_credit":
         recover_guards.append(Data.credit)
         enter_effects.append(Set(Data.credit, False))
-    if case in {"inert_root", "invalid_successor"}:
+    if case in {"violating_root", "violating_successor"}:
         invariants.append(Invariant(Not(Data.audit), id="valid"))
     query = NoDeadEnd(
         Data.goal,
         id="recover",
-        given=[Data(goal=False, audit=True)] if case == "inert_root" else [],
+        given=[Data(goal=False, audit=True)] if case == "violating_root" else [],
     )
     actions = [
         Action(id="enter", effect=enter_effects),
@@ -1253,10 +1251,11 @@ def test_recovery_preserves_concrete_kernel_and_invariant_obligations(case, stat
         assert actual.model["recheck"]["status"] == "FAIL"
     else:
         assert actual.model["relation"] == "over-approx"
-        assert actual.model["attempts"][-1]["widened_fields"] == ["Data.count"]
+        if case == "clamp":
+            assert actual.model["attempts"][-1]["widened_fields"] == ["Data.count"]
 
 
-def test_recovery_requires_invariants_outside_its_cone():
+def test_recovery_ignores_invariants_outside_its_cone():
     class Job(Entity):
         done: bool = True
         audit: bool = False
@@ -1278,12 +1277,9 @@ def test_recovery_requires_invariants_outside_its_cone():
     )
     result = validate_spec(spec, checks=["recover"])
     [actual] = result.query_results
-    assert result.verdict == "FAIL"
-    assert actual.status == "PASS"  # exact slice omits the unrelated invariant
-    assert actual.model["relation"] == "exact"
-    assert actual.model["attempts"][0]["proof_blockers"] == [
-        "invariant lacks a system proof: valid_budget"
-    ]
+    assert result.verdict == "PASS"
+    assert actual.status == "PASS"
+    assert actual.model["relation"] == "over-approx"
 
 
 def test_relevant_event_exclusion_blocks_the_recovery_certificate():
@@ -1400,9 +1396,7 @@ def test_own_root_projected_coverage_shares_one_work_allowance(monkeypatch):
         return None
 
     monkeypatch.setattr(derived_proof, "cover_defects", spend_allowance)
-    covered = explorer.cover_actions(
-        analysis, roots, 128, {}, canonical=False, limit_projection_work=True
-    )
+    covered = explorer.cover_actions(analysis, roots, 128, {}, limit_projection_work=True)
     assert remaining == [128, 0]
     assert covered[id(first)].fired == {"first"}
     assert covered[id(second)].fired == {"second"}
@@ -1441,7 +1435,7 @@ def test_family_coverage_keeps_clean_targets_and_falls_back_for_defect(defect, m
         return original(action, *args, **kwargs)
 
     monkeypatch.setattr(derived_proof, "cover_defects", record)
-    covered = explorer.cover_actions(analysis, roots, 128, {}, canonical=True)
+    covered = explorer.cover_actions(analysis, roots, 128, {})
     assert clean.id not in probes
     assert faulty.id in probes
     assert covered[id(clean)].state_count == 2
@@ -1450,7 +1444,7 @@ def test_family_coverage_keeps_clean_targets_and_falls_back_for_defect(defect, m
     with monkeypatch.context() as exact:
         exact.setattr(derived_proof, "cover_defects", lambda *_, **__: None)
         exact.setattr(derived_proof, "derive", lambda *_, **__: None)
-        expected = explorer.cover_actions(SliceAnalysis(spec), roots, 128, {}, canonical=True)
+        expected = explorer.cover_actions(SliceAnalysis(spec), roots, 128, {})
     assert covered[id(faulty)].findings == expected[id(faulty)].findings
 
 
@@ -1473,10 +1467,8 @@ def test_own_root_family_cap_falls_back_to_full_exact_budget(monkeypatch):
     assert roots is not None, error
     analysis = SliceAnalysis(spec)
     work = [1]
-    assert not derived_proof.cover_family(
-        [first, second], analysis, roots, 32, canonical=True, work=work
-    )
-    caps = analysis.coverage_caps[analysis.roots_key(roots), 32, True]
+    assert not derived_proof.cover_family([first, second], analysis, roots, 32, work=work)
+    caps = analysis.coverage_caps[analysis.roots_key(roots), 32]
     assert caps == {id(first): ("family", 1, 1), id(second): ("family", 1, 1)}
     assert work == [0]
 
@@ -1552,9 +1544,9 @@ def test_firing_replay_uses_deduplicated_exact_roots(monkeypatch):
     )
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
-    piece = analysis.action_slice(target, canonical=True)
+    piece = analysis.action_slice(target)
     assert len(roots) == 2
-    proof = derived_proof.cover_defects(target, analysis, piece, roots, 128, canonical=True)
+    proof = derived_proof.cover_defects(target, analysis, piece, roots, 128)
     assert proof is not None
 
     replay_path = derived_proof._replay_path
@@ -1591,9 +1583,7 @@ def test_dead_actions_uses_a_concrete_prefix_when_projected_replay_fails(monkeyp
 
     monkeypatch.setattr(derived_proof, "firing_witness", miss)
     witnesses = []
-    covered = explorer.cover_actions(
-        analysis, roots, 512, {}, canonical=True, firing_proofs=witnesses
-    )
+    covered = explorer.cover_actions(analysis, roots, 512, {}, firing_proofs=witnesses)
     witness = next(item for item in witnesses if item["action"] == "target")
     assert witness["trace"] == ["advance", "target"]
     assert witness["source"] == "concrete prefix"
@@ -1618,7 +1608,7 @@ def test_full_reachability_reuses_a_witness_on_a_capped_exact_graph(monkeypatch)
     analysis = SliceAnalysis(spec)
     roots, _ = build_canonical_initials(spec)
     cache = explorer.ExplorationStorage(analysis)
-    piece = analysis.predicate_slice(spec.queries[0].predicate, canonical=True)
+    piece = analysis.predicate_slice(spec.queries[0].predicate)
     exp, _ = explorer.explore_slice(analysis, piece, roots, 5, cache)
     assert exp.capped
 
@@ -1650,7 +1640,7 @@ def test_projected_attempt_keeps_candidate_report_after_releasing_graph():
     analysis = SliceAnalysis(spec)
     analysis.retain_derived_graphs = False
     roots, _ = build_canonical_initials(spec)
-    exact = analysis.invariant_slice(invariant, unconstrained=True)
+    exact = analysis.invariant_slice(invariant)
     probe = derived_proof.attempt(invariant, analysis, exact, roots, 128)
     assert probe.replayed is not None
     assert not probe.graph.keys

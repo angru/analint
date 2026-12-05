@@ -81,8 +81,7 @@ def select_checks(
 
     flows = [flow for flow in spec.flows if id(flow) in chosen]
     queries = [query for query in spec.queries if id(query) in chosen]
-    requested_invariants = [inv for inv in spec.invariants if id(inv) in chosen]
-    invariants = requested_invariants
+    invariants = [inv for inv in spec.invariants if id(inv) in chosen]
     scope = None
     if checks is not None or scenario_ids or tags:
         requested = [f"scenario:{sc.id}" for sc in scenarios] + [
@@ -91,12 +90,10 @@ def select_checks(
             for obj in group
             if id(obj) in chosen
         ]
-        supporting = [f"invariant:{inv.id}" for inv in invariants if id(inv) not in chosen]
-        assessed = set(requested + supporting)
+        assessed = set(requested)
         scope = {
             "mode": "selected",
             "requested": requested,
-            "supporting": supporting,
             "not_selected": [
                 f"{kind}:{obj.id}"
                 for kind, group in {"scenario": spec.scenarios, **groups}.items()

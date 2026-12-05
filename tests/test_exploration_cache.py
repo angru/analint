@@ -168,7 +168,7 @@ def _model(**change):
 
 def _digest(**change):
     spec, roots = _model(**change)
-    return digest(spec, roots, change.get("budget", 100), None, change.get("inert", frozenset()))[0]
+    return digest(spec, roots, change.get("budget", 100), None)[0]
 
 
 def test_the_digest_is_stable_for_the_same_model():
@@ -188,7 +188,6 @@ def test_the_digest_is_stable_for_the_same_model():
         {"keys": ["a", "b"]},
         {"root": 1},
         {"budget": 99},
-        {"inert": frozenset({0})},
         {"emits": [_Shipped]},
         {"emits": [_Shipped(count=1)]},
     ],
@@ -200,10 +199,10 @@ def test_any_change_an_exploration_depends_on_changes_the_digest(change):
 
 def test_a_post_condition_changes_the_digest():
     spec, roots = _model()
-    base = digest(spec, roots, 100, None, frozenset())[0]
+    base = digest(spec, roots, 100, None)[0]
     box = spec.entities[0]
     spec.actions[0].post.append(box.n >= 0)
-    assert digest(spec, roots, 100, None, frozenset())[0] != base
+    assert digest(spec, roots, 100, None)[0] != base
 
 
 def test_an_engine_change_changes_the_digest(monkeypatch):
@@ -221,7 +220,7 @@ def test_an_unsupported_value_is_explored_without_the_cache(cache_dir):
     )
     roots = [{Bag: Bag()}]
     with pytest.raises(exploration_cache._Uncacheable):
-        digest(spec, roots, 10, None, frozenset())
+        digest(spec, roots, 10, None)
     with exploration_cache.use_store(cache_dir):
         assert len(explorer.explore(spec, roots, 10).states) == 1
     assert not cache_dir.exists()

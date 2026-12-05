@@ -2,6 +2,9 @@
 
 **Date:** 2026-10-09
 **Status:** proposal; awaiting review before any engine change
+> **Update (#115):** Historical rationale predating `#115`. World invariants are
+> now pure checks: invariant violations no longer prune exploration or require
+> constrained/unconstrained slice phases or inert-root handling.
 **Trigger:** [angru/analint#3](https://github.com/angru/analint/issues/3) — a
 private spec (8 entities, 7 lifecycles, 64 expanded actions, 5
 invariants, 7 queries) took 62.8 s, and 3 of its 7 queries came back

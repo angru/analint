@@ -33,10 +33,6 @@ def report_terminal(
     if result.selection is not None:
         console.print("[bold]SELECTED CHECKS[/bold] (verdict applies only to this scope)")
         console.print("  " + ", ".join(result.selection["requested"]), markup=False)
-        if result.selection["supporting"]:
-            console.print(
-                "  Supporting: " + ", ".join(result.selection["supporting"]), markup=False
-            )
         console.print()
 
     if result.load_errors:

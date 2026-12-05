@@ -45,7 +45,7 @@ except TlcUnavailable as exc:  # pragma: no cover - depends on the machine
 
 ROOT = Path(__file__).parent.parent
 EXAMPLES = sorted(p.name for p in (ROOT / "examples").iterdir() if (p / "spec.py").exists())
-# sliced models: inert roots, frozen fields and switched-off flags
+# sliced models: projected roots, frozen fields and switched-off flags
 SLICED = [ROOT / "examples" / name for name in EXAMPLES] + [
     ROOT / "benchmarks" / "broker" / f"{name}.py"
     for name in ("m5_partners", "m5_profile_partners", "m6_methods")
@@ -102,8 +102,8 @@ def test_whole_model_state_counts_match(name):
 
 @pytest.mark.parametrize("path", SLICED, ids=lambda p: p.stem if p.suffix else p.name)
 def test_slice_exports_match_the_sliced_explorations(path):
-    # --tlc exports the very slice analint explored: projected roots, frozen
-    # fields and inert roots must give the same state count
+    # --tlc exports the very slice analint explored: projected roots and frozen
+    # fields must give the same state count
     spec = prepare_model(path).spec
     initials, _ = build_canonical_initials(spec)
     if initials is None or not spec.invariants:
@@ -118,13 +118,13 @@ def test_slice_exports_match_the_sliced_explorations(path):
     if not pieces:
         pytest.skip("nothing sliced")
     for inv, piece in pieces.values():
-        roots, numbers, inert = analysis.project_roots(piece, initials)
+        roots, numbers = analysis.project_roots(piece, initials)
         sliced = analysis.sliced_spec(piece)
         try:
-            export = export_tla(sliced, roots, target=Target("holds", inv.expression), inert=inert)
+            export = export_tla(sliced, roots, target=Target("holds", inv.expression))
         except ExportError as exc:
             pytest.skip(f"not exportable: {exc}")
-        exp = explore(sliced, roots, 100_000, root_numbers=numbers, inert_roots=inert)
+        exp = explore(sliced, roots, 100_000, root_numbers=numbers)
         assert not exp.capped
         outcome = run_tlc(export)
         assert outcome.distinct_states == len(exp.states), (inv.id, outcome.output[-2000:])
@@ -212,7 +212,7 @@ def test_presence_guards_creation_and_modification():
     assert outcome.distinct_states == len(explore(spec, initials, 100).states) == 3
 
 
-def test_a_root_illegal_outside_the_slice_stays_inert():
+def test_a_root_violating_outside_the_slice_still_expands():
     class Flag(Entity):
         start: bool = False
         on: bool = False
@@ -220,8 +220,6 @@ def test_a_root_illegal_outside_the_slice_stays_inert():
     class Other(Entity):
         bad: bool = False
 
-    # (start=T, bad=T) breaks other_ok, outside never_on's unconstrained
-    # slice: the whole model never expands it, so the slice must not either
     never_on = Invariant(Not(Flag.on), id="never_on")
     spec = Spec(
         id="s",
@@ -233,14 +231,12 @@ def test_a_root_illegal_outside_the_slice_stays_inert():
     )
     initials, _ = build_canonical_initials(spec)
     analysis = SliceAnalysis(spec)
-    piece = analysis.invariant_slice(never_on, unconstrained=True)
-    roots, _, inert = analysis.project_roots(piece, initials)
-    assert inert
+    piece = analysis.invariant_slice(never_on)
+    roots, _ = analysis.project_roots(piece, initials)
     sliced = analysis.sliced_spec(piece)
-    outcome = run_tlc(
-        export_tla(sliced, roots, target=Target("holds", never_on.expression), inert=inert)
-    )
-    assert outcome.status == "ok"
+    outcome = run_tlc(export_tla(sliced, roots, target=Target("holds", never_on.expression)))
+    assert outcome.status == "violation"
+    assert outcome.trace == ["switch_on"]
 
 
 def test_reading_a_slot_that_may_be_absent_is_refused():
@@ -286,7 +282,7 @@ def test_check_tlc_decides_what_the_budget_left_open(tmp_path):
         "spec = Spec(id='g', name='g', actions=[tick], invariants=[bounded, below_25],\n"
         "            queries=[never_31, never_20, reaches_30, reaches_31])\n"
     )
-    # below_25 prunes at n == 25 (illegal states are not expanded): 30 is out of reach
+    # below_25 fails at n == 25, but exploration continues so 30 is reached.
     capped = validate(entry, max_states=5)
     assert {r.status for r in capped.invariant_results + capped.query_results} == {"INCONCLUSIVE"}
     decided = validate(entry, max_states=5, tlc=True)
@@ -302,7 +298,7 @@ def test_check_tlc_decides_what_the_budget_left_open(tmp_path):
         "below_25": "FAIL",
         "never_31": "PASS",
         "never_20": "FAIL",
-        "reaches_30": "FAIL",
+        "reaches_30": "PASS",
         "reaches_31": "FAIL",
     }
     assert {r.backend for r in decided.invariant_results + decided.query_results} == {"tlc"}

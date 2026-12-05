@@ -7,6 +7,20 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- World invariants are now pure checks: invariant-violating states (including
+  roots) expand normally without pruning states or altering query verdicts, and
+  invariants report one shortest violation and one shortest evaluation error per
+  root set. `NoDeadEnd` depends only on the transition graph and its goal.
+  Bumped the exploration disk cache format to v5. (#115)
+
+### Removed
+
+- Removed invariant state pruning, `query.invalid_root`, `query.invalid_state`,
+  inert-root legality tracking, constrained/unconstrained slicing phases,
+  speculative `safety.py`, and TLA+ `Legal` constraints. (#115)
+
 ### Added
 
 - `analint check --fast` and `validate(..., fast=True)` opt into exact symbolic

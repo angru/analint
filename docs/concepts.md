@@ -64,27 +64,13 @@ trace has that root and zero steps). Missing paths under a capped or excluded
 transition relation remain INCONCLUSIVE. TLC checks projected roots separately;
 its state count sums those runs, and its timeout applies to each export.
 
-An initial state that violates an invariant, or whose invariant cannot be
-assessed, is retained but not expanded. Root legality keeps the overall verdict
-FAIL, including selected checks. If a complete `Reachable` failure refers only
-to such roots, `query.invalid_root` explains that reachability was not assessed
-from the invalid root. If a legal root also has no path, its ordinary missing-path
-diagnostic takes precedence. Native traces retain the invalid root with zero
-steps; TLC traces carry the explanation without inventing state snapshots.
-
-**0.3.0 (#65):** even if a retained invalid root already matches the goal,
-`Reachable` does not use it as a positive witness. A complete check reports FAIL
-with the same invalid-root explanation. Capped/excluded proofs still remain
-INCONCLUSIVE and predicate evaluation errors remain errors. Projection may choose
-a legal representative of an equivalent root projection; its witness is legal,
-while the original root-legality failure still blocks the overall result.
-`Unreachable` retains its existing forbidden-state contract.
-
-**0.3.0 (#66):** TLC fallback reuses projected full-model root legality.
-Inert roots are assessed locally with the native predicate/error rules; only
-legal roots launch TLC. Mixed-query state counts include locally assessed roots,
-but only actual TLC runs produce backend notes. A later legal missing path still
-takes precedence, and backend errors or transition defects remain visible.
+Every declared initial state is expanded normally for queries, even if it
+violates a world invariant. Invariant violations and evaluation errors fail their
+own invariant check without blocking or altering query verdicts. Each invariant
+is checked from the canonical roots and every distinct query-owned root set,
+with one shortest violation witness and a separate evaluation-error diagnostic
+per root set. A query-only selection reports incidental invariant violations
+from its own roots under `model_findings`.
 
 Numeric annotations alone do not bound a domain. An increasing `int` counter
 without an upper bound may generate infinitely many distinct states. Use finite
@@ -123,9 +109,10 @@ warnings fail the run. Exit codes are documented in the [CLI reference](cli.md#e
 
 All execution paths use one transition kernel. Preconditions and terminal/presence
 guards can reject an action before effects. Effects apply simultaneously: every
-right-hand side reads the pre-state. The checker then checks postconditions and
-state invariants. A state violating an invariant is retained as a counterexample
-but is not expanded further.
+right-hand side reads the pre-state. The checker then verifies postconditions and
+evaluates world invariants. In bounded reachability, a state violating an invariant
+is recorded as a counterexample and exploration still continues from it;
+invariants are checks, never state-space filters.
 
 An action cannot modify **any field** of an entity whose lifecycle is terminal,
 or delete that terminal entity. Two effects writing the same field are a
@@ -153,10 +140,10 @@ finite model, but cannot close an unbounded domain.
 
 `trace` follows the property exploration used by `check`; `trace --no-slice`
 selects the whole-model path. `explore` always explores the whole model for its
-chosen roots. Sliced traces keep out-of-slice fields at their root values. One
-documented difference is that whole-model `NoDeadEnd` counts a state illegal under
-an out-of-slice invariant as a dead end, while that slice does not; the invariant
-violation still fails the run in its own check.
+chosen roots. Sliced traces keep out-of-slice fields at their root values.
+`NoDeadEnd` evaluates only the transition graph and its goal, independent of world
+invariants, so sliced and whole-model `NoDeadEnd` checks share the same recovery
+relation over their reachable transitions.
 
 **Since 0.0.3:** `check --cache` persists explorations by a digest of the slice,
 roots, budget and engine source. An unchanged slice can reuse work across runs;
@@ -173,19 +160,15 @@ payloads and lifecycle checks. It erases hidden writes and can weaken a
 precondition by removing a conjunct that reads an erased field. The projected
 graph covers every reachable concrete state for the retained fields.
 
-A complete, error-free result with a legal, applicable concrete root can
-prove safety. Checks over scoped contents use exact execution when no
-applicable root contains a retained slot. The budgeted attempt leaves
-world-invariant pruning disabled.
-A projected counterexample describes a candidate path. The checker tries that
-path from the matching concrete roots with the original transition kernel and
-world invariants. When the exact retry reaches its budget, a replayed violation
-still establishes failure. Full and selected checks can decide safety on the
-smaller graph with the required support. Transition diagnostics use separate
-action obligations, checked on a projection that keeps the target intact or
-on its exact slice. Reachable and DeadActions can use concrete replay for
-witnesses, and NoDeadEnd can prove recovery through ranked intact steps.
-Unsupported or unsuccessful proofs fall back to exact verification.
+A complete, error-free result with an applicable concrete root can prove safety
+without invariant pruning. A projected counterexample describes a candidate
+path, which the checker replays from matching concrete roots with the original
+transition kernel. When the exact retry reaches its budget, a replayed violation
+still establishes failure. Transition diagnostics use separate action
+obligations, checked on a projection that keeps the target intact or on its
+exact slice. Reachable and DeadActions can use concrete replay for witnesses,
+and NoDeadEnd can prove recovery through ranked intact steps. Unsupported or
+unsuccessful proofs fall back to exact verification.
 
 ## TLC fallback
 
@@ -193,10 +176,8 @@ Unsupported or unsuccessful proofs fall back to exact verification.
 slice. It requires Java and a TLC jar, selected by `ANALINT_TLC_JAR` or a discovered
 Quint/Apalache installation. Use `--tlc-timeout SECONDS` to bound each exported
 check. A result decided by TLC carries `backend: "tlc"`.
-**0.1.0:** selected safety queries can first use an unconstrained proof
-attempt, including TLC when requested. Only a clean PASS discharges support;
-all other attempts return to constrained verification. Own-root attempts never
-inherit canonical invariant trust. See [check selection](cli.md#selecting-checks-over-one-model).
+Invariants are pure checks in TLA+ as well: they do not prune transitions. See
+[check selection](cli.md#selecting-checks-over-one-model).
 
 The exporter mirrors the transition kernel and refuses constructs it cannot
 represent. Unsupported exports and timeouts leave the property INCONCLUSIVE.

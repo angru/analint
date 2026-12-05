@@ -62,7 +62,7 @@ def test_independent_failure_is_diagnostic_not_a_supporting_proof(
         chosen = validate_spec(spec, checks=[check], sliced=sliced, cache=cache)
         assert chosen.verdict == chosen.effective_verdict(strict=True) == "PASS"
         assert [r.invariant_id for r in chosen.invariant_results] == (
-            [] if sliced and check == "safe_a" else ["bounded_a"]
+            ["bounded_a"] if check == "bounded_a" else []
         )
         assert "invariant:bounded_b" in chosen.selection["not_selected"]
         assert chosen.selection["model_actions"] == ["bump_a", "bump_b"]
@@ -99,7 +99,7 @@ def test_only_dependency_proofs_are_executed(entry, monkeypatch):
     spec = prepare_model(entry).spec
     spec.queries[0] = Reachable(spec.queries[0].predicate, id="safe_a")
     assert validate_spec(spec, checks=["safe_a"]).verdict == "PASS"
-    assert verified == ["bounded_a"]
+    assert verified == []
 
 
 @pytest.mark.parametrize("check", ["safe_a", "bounded_a"])
@@ -125,20 +125,15 @@ def test_unrelated_action_defects_are_separate_but_related_ones_block(entry, sli
     assert all(f.location != "action:bump_a" for f in broken.model_findings)
 
 
-def test_transitive_witness_support_and_other_flow_actions_are_not_removed(entry):
+def test_unrelated_invariants_do_not_couple_witness_checks(entry):
     spec = prepare_model(entry).spec
     a = next(cls for cls in spec.entities if cls.__name__ == "A")
     b = next(cls for cls in spec.entities if cls.__name__ == "B")
     spec.invariants.append(Invariant(a.n <= b.n, id="bridge"))
     spec.queries[0] = Reachable(a.n == 3, id="safe_a")
     result = validate_spec(spec, checks=["safe_a"])
-    assert result.verdict == "FAIL"
-    assert set(result.selection["supporting"]) == {
-        "invariant:bounded_a",
-        "invariant:bounded_b",
-        "invariant:bridge",
-    }
-    assert result.selection["dependencies"]["query:safe_a"]["actions"] == ["bump_a", "bump_b"]
+    assert result.verdict == "PASS"
+    assert result.selection["dependencies"]["query:safe_a"]["actions"] == ["bump_a"]
 
 
 @pytest.mark.parametrize("sliced", [False, True])
@@ -153,19 +148,19 @@ def test_own_roots_do_not_borrow_canonical_proofs(entry, sliced):
     report = validate_spec(spec, checks=["safe_a"], sliced=sliced)
     assert report.verdict == "PASS"
     assert report.invariant_results == []
-    assert report.selection["supporting"] == []
     assert report.query_results[0].states_explored > 1
     assert validate_spec(spec).verdict == "FAIL"
 
 
 @pytest.mark.parametrize("sliced", [False, True])
-def test_root_legality_is_a_dependency_even_outside_the_property_slice(entry, sliced):
+def test_unrelated_root_violation_does_not_block_selected_query(entry, sliced):
     spec = prepare_model(entry).spec
     b = next(cls for cls in spec.entities if cls.__name__ == "B")
     spec.queries[0].given = [b(n=20)]
     report = validate_spec(spec, checks=["safe_a"], sliced=sliced)
-    assert report.verdict == "FAIL"
-    assert any(f.location == "invariant:bounded_b" for f in report.exploration_findings)
+    assert report.verdict == "PASS"
+    assert not report.exploration_findings
+    assert any(f.location == "invariant:bounded_b" for f in report.model_findings)
 
 
 def test_diagnostic_routing_keeps_different_query_roots_separate():
@@ -193,17 +188,21 @@ def test_diagnostic_routing_keeps_different_query_roots_separate():
 
 
 @pytest.mark.parametrize("kind", [NoDeadEnd, DeadActions])
-def test_global_queries_retain_global_support_and_findings(entry, kind):
+def test_global_queries_retain_action_coverage_without_invariant_coupling(entry, kind):
     spec = prepare_model(entry).spec
     a = next(cls for cls in spec.entities if cls.__name__ == "A")
-    query = DeadActions(id="global") if kind is DeadActions else NoDeadEnd(a.n == 0, id="global")
+    query = DeadActions(id="global") if kind is DeadActions else NoDeadEnd(a.n == 3, id="global")
     spec.queries.append(query)
     report = validate_spec(spec, checks=["global"])
-    assert report.verdict == "FAIL"
-    assert "invariant:bounded_b" in report.selection["supporting"]
-    assert report.selection["dependencies"]["query:global"]["whole_model"] is True
-    assert report.selection["covered_actions"] == ["bump_a", "bump_b"]
-    assert report.selection["unassessed_actions"] == []
+    assert report.verdict == "PASS"
+    if kind is DeadActions:
+        assert report.selection["dependencies"]["query:global"]["whole_model"] is True
+        assert report.selection["covered_actions"] == ["bump_a", "bump_b"]
+        assert report.selection["unassessed_actions"] == []
+    else:
+        assert report.selection["dependencies"]["query:global"]["whole_model"] is False
+        assert report.selection["covered_actions"] == ["bump_a"]
+        assert report.selection["unassessed_actions"] == ["bump_b"]
 
 
 def test_irrelevant_exclusions_and_budget_are_diagnostic():
@@ -285,9 +284,9 @@ def test_unknown_dependency_analysis_keeps_the_whole_model(entry, monkeypatch):
 
     monkeypatch.setattr(slicing, "_pred_vars", unknown)
     result = validate(entry, checks=["safe_a"])
-    assert result.verdict == "FAIL"
+    assert result.verdict == "PASS"
     assert result.selection["dependencies"]["query:safe_a"]["whole_model"] is True
-    assert "invariant:bounded_b" in result.selection["supporting"]
+    assert any(f.location == "invariant:bounded_b" for f in result.model_findings)
 
 
 def test_proved_bridge_does_not_pull_in_unneeded_transitive_proofs(entry, monkeypatch):
@@ -307,14 +306,13 @@ def test_proved_bridge_does_not_pull_in_unneeded_transitive_proofs(entry, monkey
     monkeypatch.setattr(explorer, "_verify_grouped", record)
     result = validate_spec(spec, checks=["safe_a"])
     assert result.verdict == "PASS"
-    assert result.selection["supporting"] == []
     assert proved == []
     assert result.selection["unassessed_actions"] == ["bump_b"]
     # A direct invariant proved without constraints needs no supporting proof,
     # including the bridge that mentions the same field.
     proved.clear()
     direct = validate_spec(spec, checks=["bounded_a"])
-    assert direct.verdict == "PASS" and direct.selection["supporting"] == []
+    assert direct.verdict == "PASS"
     assert proved == ["bounded_a"]
 
 

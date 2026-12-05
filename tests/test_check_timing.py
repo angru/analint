@@ -62,13 +62,13 @@ def test_shared_invariant_exploration_is_charged_once(model, fake_clock, sliced)
     assert all(r.status == "PASS" for r in results)
 
 
-def test_invariant_timing_includes_constrained_retry(model, fake_clock):
+def test_failing_invariant_is_checked_in_one_pass(model, fake_clock):
     counter = model.entities[0]
     model.invariants = [Invariant(counter.value <= 1, id="too_small")]
     initials, _ = explorer.build_canonical_initials(model)
     (result,), _ = explorer.verify_invariants(model, initials, analysis=SliceAnalysis(model))
     assert result.status == "FAIL"
-    assert result.elapsed_ms == pytest.approx(50)
+    assert result.elapsed_ms == pytest.approx(25)
 
 
 def test_json_serializes_measured_checks_and_omits_unchecked_timing(model, fake_clock):

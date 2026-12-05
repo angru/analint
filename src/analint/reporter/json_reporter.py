@@ -79,6 +79,7 @@ def result_to_dict(
                 "states_explored": qr.states_explored,
                 **({"elapsed_ms": round(qr.elapsed_ms, 3)} if qr.elapsed_ms is not None else {}),
                 "trace": qr.trace,
+                **({"exploration_limited": True} if qr.exploration_limited else {}),
                 **({"slice": qr.slice} if qr.slice is not None else {}),
                 **({"model": qr.model} if qr.model is not None else {}),
                 **(

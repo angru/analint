@@ -152,6 +152,7 @@ comparison. This prevents Python from silently discarding part of a condition.
 ## Action and effects
 
 `Action(pre=[...], effect=[...], post=[...], ensures=[...], emits=[...])` declares a transition.
+Its optional `explore_pre=[...]` adds exploration-only source predicates.
 Metadata includes `id`, `name`, `description` and `tags`.
 
 ```python
@@ -692,6 +693,30 @@ Unnamed flows retain their previous report shape. The tutorial shows complete ex
 
 Each accepts `id`, `label`, `max_states` and one optional initial source:
 `given`, `given_any` or `initial`. Queries with none inherit the canonical roots.
+### Exploration limits
+
+Use `Action(explore_pre=[...])` for sampling limits on one action. Its
+predicates read the source state and may use that action's parameters.
+Use `Spec(explore_states=[...])` for limits on every exploration root and
+successor. Both lists default to empty and require every predicate to hold.
+
+For example, an incoming transfer can use
+`explore_pre=[Account.balance + amount <= SAMPLE_CAP]` without imposing
+the same cap on an action that closes a profitable position. A genuine
+limit on the entire sampled graph belongs in `explore_states`.
+
+The explorer first checks the business transition, including hard `Field`
+constraints, lifecycle edges, postconditions, and event payloads. It then
+evaluates the source limit and the state limit against the materialized
+successor. A cut contributes neither an edge nor a firing. An out-of-limit
+root or an evaluation error produces a diagnostic. Invariants and action
+change rules are checked on admitted states and edges, respectively.
+
+Scenarios and flows ignore both exploration limits. Business guards belong
+in `pre` and business field constraints apply in every execution mode.
+
+### Recovery scope
+
 `NoDeadEnd.where` selects only the states where the recovery obligation applies;
 paths and goal states are never restricted by `where`. An empty complete scope
 reports `query.vacuous`, and selector evaluation errors fail with

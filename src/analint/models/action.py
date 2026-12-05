@@ -43,6 +43,7 @@ class Action(BaseModel):
     name: str = ""
     description: str = ""
     pre: list[Predicate] = Field(default_factory=list)
+    explore_pre: list[Predicate] = Field(default_factory=list)
     post: list[Predicate] = Field(default_factory=list)
     ensures: list[Predicate] = Field(default_factory=list)
     effect: list[Effect] = Field(default_factory=list)
@@ -72,7 +73,7 @@ class Action(BaseModel):
             return [v]
         return v
 
-    @field_validator("pre", "post", "ensures", "where", mode="before")
+    @field_validator("pre", "explore_pre", "post", "ensures", "where", mode="before")
     @classmethod
     def _normalize_predicates(cls, value: Any) -> Any:
         if value is None:

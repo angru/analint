@@ -78,6 +78,7 @@ class Outcome(Enum):
     ACCEPTED = "accepted"
     REJECTED = "rejected"
     DEFECT = "defect"
+    CUT = "cut"  # graph admission only, after the business kernel accepts
 
 
 @dataclass

@@ -268,6 +268,16 @@ own slice for defect parity and DeadActions. Do not regress:
   decided on via `explorations=`), so it traces the slice `check` decided on
   (`--no-slice` for the whole model).
 
+**Exploration limits.** `Action.explore_pre` reads the source state after
+parameter binding. `Spec.explore_states` reads every root and the materialized
+successor. Evaluate edge limits after the business kernel succeeds. A cut adds
+neither an edge nor a firing. Limit evaluation errors and out-of-limit roots
+produce diagnostics. Scenarios and flows ignore both lists. Invariants check
+admitted states only. Preserve limit reads and their writers in slices and
+projections, include both lists in cache identity, and replay only admitted
+edges. TLA+/TLC uses exploration constraints while keeping defect checks on
+business transitions.
+
 **Action change rules.** Check canonical roots and the roots of selected
 reachability checks within action scope. Close each rule's slice over its reads
 and the action's dependencies, including presence and terminal locks. Rule-only

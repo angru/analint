@@ -170,7 +170,7 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
             *(
                 [_canon(item, classes) for item in items]
                 # Rule checks observe accepted edges separately from cached graphs.
-                for items in (obj.pre, obj.effect, obj.post, obj.emits)
+                for items in (obj.pre, obj.explore_pre, obj.effect, obj.post, obj.emits)
             ),
         ]
     if isinstance(obj, Lifecycle):
@@ -255,6 +255,7 @@ def digest(
         sorted(_name(e) for e in spec.entities),
         [_canon(a, classes) for a in spec.actions],
         [_canon(i, classes) for i in spec.invariants],
+        [_canon(p, classes) for p in spec.explore_states],
         [_canon(lc, classes) for lc in spec.lifecycles],
         [_canon(s, classes) for s in spec.scopes],
         [_slot_values(ctx, classes) for ctx in initials],

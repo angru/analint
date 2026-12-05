@@ -141,7 +141,13 @@ def _pairs(
         yield atom(value)
 
 
-def abstract(node: Any, fields: dict[Var, set[Atom]], check: Callable[[], None]) -> set[Atom]:
+def abstract(
+    node: Any,
+    fields: dict[Var, set[Atom]],
+    check: Callable[[], None],
+    *,
+    allow_wide_result: bool = False,
+) -> set[Atom]:
     """Over-approximate the successful values of an expression."""
     check()
     if is_field_ref(node):
@@ -150,15 +156,16 @@ def abstract(node: Any, fields: dict[Var, set[Atom]], check: Callable[[], None])
         return {atom(node.target.key)}
     if isinstance(node, BoolValue):
         return {atom(False), atom(True)}
+    collect = set if allow_wide_result else _bounded
     if isinstance(node, _If):
-        return _bounded(value for arm in node.arms for value in abstract(arm, fields, check))
+        return collect(value for arm in node.arms for value in abstract(arm, fields, check))
     if isinstance(node, _Lookup):
         return {atom(value) for _, value in node.entries}
     if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
         left, right = abstract(node.left, fields, check), abstract(node.right, fields, check)
         if len(left) * len(right) > PAIR_LIMIT:
             raise Unsupported("arithmetic field domain is too wide")
-        return _bounded(_pairs(left, right, ARITHMETIC[type(node)], check))
+        return collect(_pairs(left, right, ARITHMETIC[type(node)], check))
     if isinstance(node, _Count):
         return {atom(i) for i in range(len(list(node.variable.scope)) + 1)}
     if isinstance(node, (_Sum, _Min, _Max)):

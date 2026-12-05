@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from copyreg import dispatch_table
 from dataclasses import dataclass
 from enum import Enum
@@ -16,10 +16,12 @@ from analint.models.entity import _MISSING, FieldSpec, all_fields
 from analint.models.event import Event as ModelEvent
 from analint.models.expr import _AddExpr, _SubExpr
 from analint.models.invariant import Invariant
+from analint.models.predicate import Predicate, _And, _BinaryComparison, _Implies, _In
 from analint.models.root import Spec
 from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
-from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, build_plan, step
+from analint.validator.exploration_limits import check_roots, step_explored
+from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, build_plan
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import (
     PRESENT,
@@ -38,6 +40,7 @@ from .circuits import (
     Atom,
     Circuits,
     Values,
+    _pairs,
     abstract,
     atom,
     field_var,
@@ -134,6 +137,88 @@ def _narrow(
     return result
 
 
+def _limit_terms(
+    limits: list[Predicate], check: Callable[[], None]
+) -> Iterator[_BinaryComparison | _In]:
+    for pred in limits:
+        check()
+        if isinstance(pred, _And):
+            yield from _limit_terms(pred.exprs, check)
+        elif isinstance(pred, _Implies) and isinstance(pred.left, _BinaryComparison):
+            # Parameter binding can make the antecedent a constant comparison.
+            condition = pred.left
+            compare = COMPARE.get(type(condition))
+            reads: set[Var] = set()
+            _pred_vars(condition, reads)
+            if compare is None or reads:
+                continue
+            try:
+                left = abstract(condition.left, {}, check)
+                right = abstract(condition.right, {}, check)
+                outcomes = set(_pairs(left, right, compare, check))
+            except Unsupported:
+                continue
+            if outcomes == {atom(True)}:
+                yield from _limit_terms([pred.right], check)
+        elif isinstance(pred, _In) or (
+            isinstance(pred, _BinaryComparison) and type(pred) in COMPARE
+        ):
+            yield pred
+
+
+LocalLimits = dict[Var, list[tuple[_BinaryComparison | _In, list[Any]]]]
+
+
+def _local_limits(limits: list[Predicate], check: Callable[[], None]) -> LocalLimits:
+    """Extract necessary tests that constrain a single field."""
+    local: LocalLimits = defaultdict(list)
+    for pred in _limit_terms(limits, check):
+        if isinstance(pred, _In):
+            operands = [pred.operand, *pred.values]
+        else:
+            operands = [pred.left, pred.right]
+        reads: set[Var] = set()
+        for operand in operands:
+            _operand_vars(operand, reads)
+        value_reads = {var for var in reads if var[1] != PRESENT}
+        if len(value_reads) == 1:
+            var = next(iter(value_reads))
+            if reads <= {var, (var[0], PRESENT)}:
+                local[var].append((pred, operands))
+    return local
+
+
+def _limit_values(
+    var: Var, candidates: set[Atom], limits: LocalLimits, check: Callable[[], None]
+) -> set[Atom]:
+    for pred, operands in limits.get(var, ()):
+        kept = set()
+        for candidate in candidates:
+            check()
+            if isinstance(var[0], InstanceRef) and candidate == atom(None):
+                # The encoding also uses None for an absent slot.
+                kept.add(candidate)
+                continue
+            try:
+                values = [abstract(operand, {var: {candidate}}, check) for operand in operands]
+                if isinstance(pred, _In):
+                    members = {value for items in values[1:] for _, value in items}
+                    possible = any(value in members for _, value in values[0])
+                else:
+                    left, right = values
+                    possible = atom(True) in _pairs(left, right, COMPARE[type(pred)], check)
+            except Unsupported:
+                # The exact circuit can still decide a limit unsupported by this hint.
+                break
+            except (TypeError, ValueError, ArithmeticError):
+                continue
+            if possible:
+                kept.add(candidate)
+        else:
+            candidates = kept
+    return candidates
+
+
 def _root_atom(ctx: dict, var: Var) -> Atom:
     key, name = var
     if name == PRESENT:
@@ -142,7 +227,9 @@ def _root_atom(ctx: dict, var: Var) -> Atom:
     return atom(value)
 
 
-def _domains(variables: list[Var], roots: list[dict], rules: list[Rule]) -> dict[Var, set[Atom]]:
+def _domains(
+    variables: list[Var], roots: list[dict], rules: list[Rule], state_limits: list[Predicate]
+) -> dict[Var, set[Atom]]:
     deadline = monotonic() + 1.5
 
     def check() -> None:
@@ -153,9 +240,13 @@ def _domains(variables: list[Var], roots: list[dict], rules: list[Rule]) -> dict
     for var in variables:
         check()
         fields[var] = {_root_atom(root, var) for root in roots}
-    jobs = [(rule, update) for rule in rules for update in rule.updates]
+    state_bounds = _local_limits(state_limits, check)
+    jobs = []
+    for rule in rules:
+        source_bounds = _local_limits(rule.action.explore_pre, check)
+        jobs.extend((rule, update, source_bounds) for update in rule.updates)
     watchers: dict[Var, list[int]] = defaultdict(list)
-    for i, (_, update) in enumerate(jobs):
+    for i, (_, update, _) in enumerate(jobs):
         check()
         deps: set[Var] = set()
         if update.variable not in fields:
@@ -171,24 +262,32 @@ def _domains(variables: list[Var], roots: list[dict], rules: list[Rule]) -> dict
         check()
         i = queue.popleft()
         pending.remove(i)
-        rule, update = jobs[i]
+        rule, update, source_bounds = jobs[i]
         if update.expression is _MISSING:
             continue
         operands = _narrow(fields, rule.action.pre, check)
+        for var in source_bounds.keys() & operands.keys():
+            operands[var] = _limit_values(var, operands[var], source_bounds, check)
         previous = fields[update.variable]
-        values = abstract(update.expression, operands, check)
-        new = set(previous)
+        # Size state variables from admitted values. The transition circuit
+        # computes the wider set of temporary post-state values independently.
+        values = abstract(
+            update.expression, operands, check, allow_wide_result=update.variable in state_bounds
+        )
+        candidates = set()
         for _, value in values:
             try:
                 value, valid = _constraint(update.constraint, value)
             except (ValueError, TypeError, ArithmeticError) as exc:
                 raise Unsupported("unsupported field constraint") from exc
             if valid:
-                new.add(atom(value))
+                candidates.add(atom(value))
+        candidates = _limit_values(update.variable, candidates, state_bounds, check)
+        new = previous | candidates
         if new == previous:
             continue
         if len(new) > DOMAIN_LIMIT:
-            raise Unsupported("could not infer a small finite field domain")
+            raise Unsupported(f"could not infer a small finite domain for {update.variable[1]}")
         fields[update.variable] = new
         for dependent in watchers[update.variable]:
             if dependent not in pending:
@@ -268,6 +367,9 @@ class Graph:
         variables: frozenset[Var] | None = None,
     ) -> None:
         deadline = monotonic() + TIME_LIMIT
+        _, root_error = check_roots(spec, roots)
+        if root_error is not None:
+            raise Unsupported(root_error)
         self.spec, self.roots, self.numbers = spec, roots, numbers
         self.state_count: int | None = None
         self.summary: Any = None
@@ -312,6 +414,8 @@ class Graph:
             _pred_vars(inv.expression, reads)
             inv_reads.append(reads)
             selected.update(reads)
+        for pred in spec.explore_states:
+            _pred_vars(pred, selected)
         selected.update(
             (key, PRESENT) for key, _ in tuple(selected) if isinstance(key, InstanceRef)
         )
@@ -338,7 +442,7 @@ class Graph:
                 *(v for values in lc.transitions.values() for v in values),
             ):
                 atom(value)
-        fields = _domains(variables_ordered, roots, rules)
+        fields = _domains(variables_ordered, roots, rules, spec.explore_states)
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
         self.atoms = {var: tuple(sorted(fields[var], key=_atom_order)) for var in order}
         self.levels = {}
@@ -483,6 +587,15 @@ class Graph:
                     require(safe, Code.EVALUATION_ERROR)
                     require(valid, Code.FIELD_CONSTRAINT)
 
+        # Business defects above are checked even on candidates that will be cut.
+        business_gate = gate
+        for predicates, circuit in ((action.explore_pre, c), (self.spec.explore_states, post)):
+            for predicate in predicates:
+                yes, no = circuit.predicate(predicate)
+                require(bdd.either(yes, no), Code.EXPLORATION_LIMIT_ERROR)
+                gate = bdd.both(gate, yes)
+        entered = bdd.both(entered, bdd.either(business_gate ^ 1, gate))
+
         parts = {}
         overflow = 0
         for var in updates:
@@ -610,7 +723,7 @@ class Graph:
         trace: list[str] | None = None,
     ) -> TransitionResult:
         try:
-            return step(self.spec, action, context, trace=trace, explain=False, check_ensures=False)
+            return step_explored(self.spec, action, context, trace=trace)
         except Exception as exc:
             raise ReplayError(f"kernel could not replay {action.id}: {exc}") from exc
 

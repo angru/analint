@@ -13,7 +13,7 @@ from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
-from analint.models.entity import FieldDescriptor, all_fields
+from analint.models.entity import Entity, FieldDescriptor, all_fields
 from analint.models.event import Event
 from analint.models.expr import _AddExpr, _BinaryExpr, _FloorDivExpr, _MulExpr, _SubExpr, expr_op
 from analint.models.flow import Assert, Emitted
@@ -64,9 +64,47 @@ from analint.models.scope import (
 from analint.models.value import is_literal_operand
 from analint.reporter.base import Code, Finding, Severity
 
+_COPY_HOOKS = frozenset(
+    {
+        "__copy__",
+        "__deepcopy__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__getstate__",
+        "__setstate__",
+        "__getnewargs__",
+        "__getnewargs_ex__",
+        "__new__",
+        "__getattribute__",
+        "__getattr__",
+        "__setattr__",
+        "__delattr__",
+        "__class__",
+        "__slots__",
+    }
+)
+
+
+def check_entity_hooks(spec: Spec) -> list[Finding]:
+    findings: list[Finding] = []
+    for cls in spec.entities:
+        hooks = _COPY_HOOKS.intersection(
+            name for base in cls.__mro__ if base not in (Entity, object) for name in vars(base)
+        )
+        for hook in sorted(hooks):
+            findings.append(
+                Finding(
+                    Severity.ERROR,
+                    f"entity:{cls.__name__}",
+                    f"entity '{cls.__name__}' declares or inherits unsupported state hook '{hook}'",
+                    Code.ENTITY_STATE_HOOK,
+                )
+            )
+    return findings
+
 
 def validate_structural(spec: Spec) -> list[Finding]:
-    findings: list[Finding] = []
+    findings = check_entity_hooks(spec)
 
     def err(code: Code, loc: str, msg: str) -> Finding:
         return Finding(Severity.ERROR, loc, msg, code)

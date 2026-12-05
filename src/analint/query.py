@@ -32,7 +32,7 @@ from analint.validator.slicing import (
     _pred_vars,
     _Unsliceable,
 )
-from analint.validator.structural import _describe, _describe_operand
+from analint.validator.structural import _describe, _describe_operand, check_entity_hooks
 
 # ── Rendering helpers ──────────────────────────────────────────────────────────
 
@@ -231,6 +231,12 @@ def spec_overview(spec: Spec) -> dict:
 def show(spec: Spec, kind: str | None = None, name: str | None = None) -> dict:
     """Unified `show`: overview (no kind), a kind's ids (kind, no name), or one
     object (kind + name). Shared by the CLI and MCP so they never diverge."""
+    if findings := check_entity_hooks(spec):
+        return {
+            "schema": SHOW_SCHEMA,
+            "error": "the spec has unsupported entity state hooks",
+            "findings": [finding.to_dict() for finding in findings],
+        }
     if kind is None:
         return spec_overview(spec)
     if name is None:

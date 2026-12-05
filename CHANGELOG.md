@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format is based on
   with an evaluation error naming the entity and predicate. An `Expect.FAIL`
   scenario can no longer pass as an expected refusal because its input is
   missing. (#144)
+- Reject entities with custom copy or state hooks during structural validation.
+  Hooks could change fields outside the declared effects and cause incorrect
+  verdicts in sliced, FAST, and TLC checks. (#139)
 - Specs that declare `Spec.explore_states` no longer pull every limit's reads
   into each slice. A state limit joins a slice only when a retained action
   writes its inputs, and the stock explorer rechecks only the limits a

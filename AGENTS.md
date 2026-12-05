@@ -93,6 +93,11 @@ metaclass, so event payloads work in predicates exactly like entity fields.
 `_init_fields` raises on unknown, missing required, and constraint-violating
 fields.
 
+Entities are plain data. Structural validation rejects custom copy and state
+hooks, including inherited hooks and custom slots, because transitions must
+change only declared effect targets. `check`, `show`, and TLA+ export share
+this check.
+
 ### Predicates
 
 `FieldDescriptor` overloads comparison operators to return `@dataclass` predicate objects. Combinators: `And/Or/Not/Implies/In/IsNull/IsNotNull`. Predicates are plain values — specs name and reuse them (`board_is_active = Board.status == BoardStatus.ACTIVE`).

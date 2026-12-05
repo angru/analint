@@ -102,6 +102,12 @@ When upgrading from 0.0.x, review these changes to the verification contract.
 Subclass `Entity` and annotate fields. An instance carries values; a class-level
 field is an expression used in predicates and effects.
 
+Entities are plain data. Declared effects specify state changes. A spec is
+invalid if an entity defines or inherits custom copy, serialization, or state
+hooks such as `__copy__`, `__deepcopy__`, `__reduce__`, `__getstate__`,
+or `__setattr__`. Custom instance layouts declared with `__slots__` also
+produce a structural error.
+
 ```python
 from analint import Entity, Field
 

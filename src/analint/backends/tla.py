@@ -80,6 +80,7 @@ from analint.validator.structural import (
     _collect_field_refs,
     _implied_pre_present,
     _unguarded_scoped_reads,
+    check_entity_hooks,
 )
 
 PRESENT = "present__"
@@ -895,6 +896,8 @@ def export_tla(
     cannot be mirrored exactly. ``defect_actions`` restricts defect assertions,
     never Next; all actions retain the kernel's acceptance guard.
     None checks every action (the full-check default)."""
+    if findings := check_entity_hooks(spec):
+        raise ExportError(", ".join(finding.message for finding in findings))
     if not roots:
         raise ExportError("no initial state")
     _, root_error = check_roots(spec, roots)

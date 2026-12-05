@@ -363,7 +363,7 @@ with severity `ERROR` and fails the scenario or flow.
 | Prefix | Codes |
 | --- | --- |
 | `finding.` | `finding.unclassified` (the default for findings constructed without a code via `analint.reporter.Finding`) |
-| `structural.` | `structural.empty_model`, `structural.missing_id`, `structural.duplicate_id`, `structural.duplicate_class`, `structural.unregistered`, `structural.stale_reference`, `structural.invalid_entry`, `structural.scope_misuse`, `structural.unbound_variable`, `structural.effect_conflict`, `structural.type_conflict`, `structural.unknown_field`, `structural.lifecycle_unattached`, `structural.terminal_transition`, `structural.unreachable_lifecycle_state`, `structural.no_scenarios`, `structural.missing_given`, `structural.duplicate_given`, `structural.empty_flow`, `structural.payload_binding`, `structural.payload_type_mismatch`, `structural.conflicting_roots`, `structural.invalid_initial` |
+| `structural.` | `structural.empty_model`, `structural.missing_id`, `structural.duplicate_id`, `structural.duplicate_class`, `structural.unregistered`, `structural.stale_reference`, `structural.invalid_entry`, `structural.entity_state_hook`, `structural.scope_misuse`, `structural.unbound_variable`, `structural.effect_conflict`, `structural.type_conflict`, `structural.unknown_field`, `structural.lifecycle_unattached`, `structural.terminal_transition`, `structural.unreachable_lifecycle_state`, `structural.no_scenarios`, `structural.missing_given`, `structural.duplicate_given`, `structural.empty_flow`, `structural.payload_binding`, `structural.payload_type_mismatch`, `structural.conflicting_roots`, `structural.invalid_initial` |
 | `model.` | `model.unloaded_file`, `model.orphan`, `model.canonical_initial_error` |
 | `exploration.` | `exploration.limit_evaluation_error` |
 | `transition.` (rejections) | `transition.pre_failed`, `transition.presence_rejected`, `transition.terminal_locked` |
@@ -394,7 +394,8 @@ analint show action redeem_code -p examples/oauth/
 `show [KIND] [NAME] --path PATH` always returns JSON. Without arguments it
 returns the `analint.overview/v1` model inventory. With a kind it lists ids;
 with a kind and name it returns details using `analint.show/v1`. Action details
-include the declared `ensures` expressions.
+include the declared `ensures` expressions. Custom entity copy or state hooks
+produce exit code 1 and a JSON `findings` list with the structural errors.
 
 Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle`,
 `flow`, `scenario` and `contract`. Singular and plural kinds work for id lists,

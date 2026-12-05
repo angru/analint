@@ -341,15 +341,6 @@ def _run_checks(
                     Code.FAST_UNAVAILABLE,
                 )
             )
-    verification_scope = None
-    if checks is not None:
-        from analint.validator.verification_scope import VerificationScope
-
-        verification_scope = VerificationScope(
-            spec,
-            selection,
-            sliced=sliced,
-        )
     result.selection = selection.scope
     if result.selection is not None:
         result.selection["options"] = {
@@ -423,6 +414,11 @@ def _run_checks(
 
         analysis = SliceAnalysis(spec, explain_slice=explain_slice)
         analysis.retain_derived_graphs = decided is not None
+    verification_scope = None
+    if checks is not None:
+        from analint.validator.verification_scope import VerificationScope
+
+        verification_scope = VerificationScope(spec, selection, sliced=sliced, planner=analysis)
     explorations = ExplorationStorage(analysis)
     canonical_group = explorations.register(canonical_initials, max_states or spec.max_states)
     query_runs = []
@@ -448,6 +444,8 @@ def _run_checks(
         budget = query_budget(query, spec.max_states, max_states)
         group = explorations.plan_query(query, initials, budget) if selected else None
         if selected:
+            if verification_scope is not None:
+                verification_scope.plan_query(query, initials)
             query_runs.append((query, initial_state, group, (perf_counter() - started) * 1000))
         if own and initials is not None and spec.invariants:
             root_key = frozenset(explorations.group(initials, budget)[0])
@@ -456,6 +454,8 @@ def _run_checks(
                 if previous is None or budget > previous[2]:
                     own_roots[root_key] = (query, initials, budget)
 
+    if verification_scope is not None:
+        verification_scope.describe_dependencies()
     invariant_locations = {f"invariant:{inv.id}" for inv in selection.invariants}
     invariant_codes = (Code.INVARIANT_VIOLATED, Code.INVARIANT_EVALUATION_ERROR)
     incidental = []
@@ -675,6 +675,7 @@ def _run_checks(
             spec,
             result,
             analysis,
+            {query.id: state[0] for query, state, _, _ in query_runs},
             timeout=tlc_timeout,
             defect_actions=(
                 {

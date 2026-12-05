@@ -24,7 +24,14 @@ from analint.models.scope import (
     instance_context_key,
     is_field_ref,
 )
-from analint.validator.slicing import PRESENT, Var, _operand_vars, _pred_vars, _Unsliceable
+from analint.validator.slicing import (
+    PRESENT,
+    SliceAnalysis,
+    Var,
+    _operand_vars,
+    _pred_vars,
+    _Unsliceable,
+)
 from analint.validator.structural import _describe, _describe_operand
 
 # ── Rendering helpers ──────────────────────────────────────────────────────────
@@ -450,7 +457,8 @@ def _describe_query(spec: Spec, name: str) -> dict:
     query = next((query for query in spec.queries if query.id == name), None)
     if query is None:
         return _not_found("query", name, [query.id for query in spec.queries])
-    return {
+    roots = _query_roots(spec, query)
+    payload = {
         "kind": "query",
         "id": query.id,
         "type": type(query).__name__,
@@ -467,8 +475,17 @@ def _describe_query(spec: Spec, name: str) -> dict:
             else None
         ),
         "max_states": query_budget(query, spec.max_states),
-        "roots": _query_roots(spec, query),
+        "roots": roots,
     }
+    if isinstance(query, Reachable):
+        initial = roots["initial"]
+        multiple = len(query.given_any) > 1 or (initial is not None and bool(initial["vary"]))
+        # Inspection leaves roots unexpanded. A potentially multi-root start
+        # uses the same conservative plan as any unresolved root set.
+        payload["slice"] = (
+            SliceAnalysis(spec).query_slice(query, None if multiple else []).summary()
+        )
+    return payload
 
 
 def _query_roots(spec: Spec, query: Query) -> dict:

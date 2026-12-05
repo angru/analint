@@ -234,3 +234,46 @@ def test_mcp_uses_same_root_verdict_and_trace(entry):
     trace = trace_spec(str(entry), "done")
     assert trace["status"] == "FAIL" and trace["root"]["index"] == 2
     assert trace["final_state"]["Box.enabled"] is False
+
+
+def test_terminal_lock_plan_drives_show_selection_and_trace(tmp_path):
+    entry = tmp_path / "spec.py"
+    entry.write_text("""from enum import Enum
+from analint import Action, Entity, Initial, Lifecycle, Reachable, Set, Spec
+class Phase(Enum):
+    OPEN = "open"
+    CLOSED = "closed"
+class Gate(Entity):
+    ready: bool = True
+class Job(Entity):
+    phase: Phase = Lifecycle(
+        Phase.OPEN, transitions={Phase.OPEN: [Phase.CLOSED]}, terminal=[Phase.CLOSED]
+    )
+    done: bool = False
+finish = Action(effect=[Set(Job.done, True)])
+close = Action(pre=[Gate.ready], effect=[Set(Job.phase, Phase.CLOSED)])
+goal = Reachable(Job.done, initial=Initial(vary=[Job.phase]))
+open_only = Reachable(Job.done, initial=Initial())
+spec = Spec(id="lock", name="Lock", actions=[finish, close], queries=[goal, open_only])
+""")
+    runner = CliRunner()
+    shown = runner.invoke(app, ["show", "query", "goal", "-p", str(entry)])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.output)["slice"] == {
+        "actions": 2,
+        "invariants": 0,
+        "fields": ["Gate.ready", "Job.done", "Job.phase"],
+    }
+    narrow = runner.invoke(app, ["show", "query", "open_only", "-p", str(entry)])
+    assert narrow.exit_code == 0, narrow.output
+    assert json.loads(narrow.output)["slice"]["fields"] == ["Job.done"]
+
+    trace = trace_query(entry, "goal")
+    assert trace["status"] == "FAIL"
+    assert trace["selection"]["dependencies"]["query:goal"]["actions"] == ["finish", "close"]
+    assert trace["root"]["index"] == 2
+    assert trace["steps"] == []
+    assert trace["final_state"]["Job.phase"] == "Phase.CLOSED"
+
+    capped = validate(entry, checks=["query:goal"], max_states=1)
+    assert capped.query_results[0].status == "INCONCLUSIVE"

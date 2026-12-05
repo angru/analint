@@ -63,7 +63,7 @@ def test_fast_selection_and_incompatible_options():
         assert cli.exit_code == 2
 
 
-def test_fast_respects_slice_root_deduplication_across_a_terminal_lock():
+def test_fast_preserves_separate_roots_across_a_terminal_lock():
     class Ticket(Entity):
         phase: str = Lifecycle(
             initial="open", transitions={"open": ["closed"]}, terminal=["closed"]
@@ -80,8 +80,12 @@ def test_fast_respects_slice_root_deduplication_across_a_terminal_lock():
         queries=[query],
     )
     [result] = validate_spec(spec, fast=True).query_results
-    assert result.status == validate_spec(spec).query_results[0].status == "PASS"
+    assert result.status == validate_spec(spec).query_results[0].status == "FAIL"
     assert result.backend == "fast"
+    assert any(
+        finding.code == Code.INITIAL_STATE and "Ticket.phase='closed'" in finding.message
+        for finding in result.findings
+    )
 
 
 def test_failed_symbolic_witness_replay_uses_stock(monkeypatch):

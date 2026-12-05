@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- `Reachable` preserves separate obligations for initial states that differ
+  in terminal locks, including scoped slots. Stock slicing, `--fast`, and
+  TLC use the same root-aware dependencies and report the blocked root.
+  `show query` previews the slice. (#130)
+
 ### Changed
 
 - `Reachable` now passes once every admissible root has a concrete witness path,

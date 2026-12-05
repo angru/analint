@@ -314,7 +314,12 @@ when complete, non-vacuous and error-free on canonical roots. Keep the symbolic
 circuits in `backends/fast/` equivalent to the kernel and rule checker.
 Unsupported values, node or time limits, and failed kernel replays fall back per
 check. Label only symbolic results with `backend: "fast"`. The wheel ships the C
-source and builds the core into a private, per-user cache on demand.
+  source and builds the core into a private, per-user cache on demand. An OS
+  error using the default cache retries in `$TMPDIR/analint-fast-<uid>`.
+  An explicit `ANALINT_FAST_CACHE_DIR` is used as the sole cache location.
+  If the core is unavailable, emit one stderr warning before running checks
+  and record it as `fast.unavailable` in the result. Include the first compiler
+  diagnostic line when available. Per-check fallback stays silent.
 
 ### Bounded multiplicity
 

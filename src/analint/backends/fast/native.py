@@ -76,45 +76,61 @@ def _library(override: str | None, compiler: str) -> C.CDLL:
         raise NativeUnavailable(f"unsupported native platform: {sys.platform}")
     source = Path(__file__).with_name("bdd.c")
     try:
-        if override is not None:
-            directory = _private_directory(Path(override).expanduser())
-        else:
-            try:
-                directory = _private_directory(Path.home() / ".cache" / "analint-fast")
-            except OSError:
-                directory = _private_directory(
-                    Path(tempfile.gettempdir()) / f"analint-fast-{os.getuid()}"
-                )
         identity = f"{sys.platform}/{platform.machine()}/c11-v2".encode()
         digest = hashlib.sha256(source.read_bytes() + identity).hexdigest()
-        library = directory / f"bdd-{digest}.so"
+        name = f"bdd-{digest}.so"
+        if override is not None:
+            return _load_from_cache(Path(override).expanduser(), name, source, compiler)
         try:
-            return _open_library(library)
-        except (OSError, AttributeError):
-            with tempfile.TemporaryDirectory(dir=directory) as build:
-                temporary = Path(build) / library.name
-                shared = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared", "-fPIC"]
-                subprocess.run(
-                    [
-                        *shlex.split(compiler),
-                        "-std=c11",
-                        "-O3",
-                        *shared,
-                        "-D_POSIX_C_SOURCE=200809L",
-                        str(source),
-                        "-o",
-                        str(temporary),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    timeout=15,
-                )
-                temporary.chmod(0o500)
-                lib = _open_library(temporary)
-                os.replace(temporary, library)
-                return lib
-    except (OSError, AttributeError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            return _load_from_cache(Path.home() / ".cache" / "analint-fast", name, source, compiler)
+        except OSError:
+            directory = Path(tempfile.gettempdir()) / f"analint-fast-{os.getuid()}"
+            return _load_from_cache(directory, name, source, compiler)
+    except (OSError, AttributeError, RuntimeError, ValueError) as exc:
         raise NativeUnavailable(f"could not build or load the native BDD core: {exc}") from exc
+
+
+def _load_from_cache(directory: Path, name: str, source: Path, compiler: str) -> C.CDLL:
+    directory = _private_directory(directory)
+    library = directory / name
+    try:
+        return _open_library(library)
+    except (OSError, AttributeError):
+        pass
+
+    with tempfile.TemporaryDirectory(dir=directory) as build:
+        temporary = Path(build) / name
+        shared = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared", "-fPIC"]
+        try:
+            subprocess.run(
+                [
+                    *shlex.split(compiler),
+                    "-std=c11",
+                    "-O3",
+                    *shared,
+                    "-D_POSIX_C_SOURCE=200809L",
+                    str(source),
+                    "-o",
+                    str(temporary),
+                ],
+                check=True,
+                capture_output=True,
+                timeout=15,
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            diagnostic = (exc.stderr or b"").decode(errors="replace").strip().splitlines()[:1]
+            if isinstance(exc, subprocess.CalledProcessError):
+                reason = f"compiler exited with status {exc.returncode}"
+            else:
+                reason = f"compiler timed out after {exc.timeout} seconds"
+            detail = ": ".join([reason, *diagnostic])
+            raise NativeUnavailable(f"could not compile the native BDD core: {detail}") from exc
+        except OSError as exc:
+            raise NativeUnavailable(f"could not run the C compiler: {exc}") from exc
+        temporary.chmod(0o500)
+        lib = _open_library(temporary)
+        os.replace(temporary, library)
+        return lib
 
 
 def _open_library(library: Path) -> C.CDLL:

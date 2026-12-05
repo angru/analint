@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format is based on
   writes its inputs, and the stock explorer rechecks only the limits a
   transition can change. On a migrated real-world spec the stock check dropped
   from 666 s to 153 s. (#136)
+- If the native core is unavailable, `--fast` reports the reason on stderr
+  before using the stock checker, including the first compiler diagnostic line
+  when available. Terminal and JSON summaries count the warning. OS errors
+  using the default cache retry in a private temp directory. (#137)
 
 ## [0.5.0] — 2026-12-05
 

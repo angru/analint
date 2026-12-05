@@ -378,7 +378,7 @@ def _print_summary(result: ValidationResult, strict: bool = False) -> None:
     if warnings:
         parts.append(f"[yellow]{warnings} warning{'s' if warnings != 1 else ''}[/yellow]")
     if any(f.code == Code.FAST_UNAVAILABLE for f in result.exploration_findings):
-        parts.append("[yellow]fast unavailable, used stock[/yellow]")
+        parts.append("[yellow]fast backend unavailable[/yellow]")
     if not parts:
         parts.append("[dim]0 scenarios[/dim]")
 

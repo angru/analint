@@ -10,8 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from analint.models.action import Action
-from analint.models.query import DeadActions, NoDeadEnd
-from analint.models.root import Spec
+from analint.models.root import Query, Spec
 from analint.reporter.base import Code, Finding, ValidationResult
 from analint.validator.explorer import Exploration, state_key
 from analint.validator.selection import Selection
@@ -34,35 +33,28 @@ class VerificationScope:
         selection: Selection,
         *,
         sliced: bool,
+        planner: SliceAnalysis | None,
     ) -> None:
         self.spec = spec
         self.sliced = sliced
         self.selection = selection
-        planner = SliceAnalysis(spec)
-        self.pieces: dict[str, Slice] = {}
-        for query in selection.queries:
-            name = f"query:{query.id}"
-            if isinstance(query, DeadActions):
-                piece = planner.whole
-            elif isinstance(query, NoDeadEnd):
-                preds = (query.goal,) if query.where is None else (query.goal, query.where)
-                piece = planner.predicate_slice(*preds, locks=True)
-            else:
-                piece = planner.predicate_slice(query.predicate)
-            self.pieces[name] = piece
-        for inv in selection.invariants:
-            self.pieces[f"invariant:{inv.id}"] = planner.invariant_slice(inv)
-        self._metadata()
+        self.planner = planner or SliceAnalysis(spec)
+        self.pieces = {
+            f"invariant:{inv.id}": self.planner.invariant_slice(inv) for inv in selection.invariants
+        }
         self.known = {f"action:{a.id}" for a in spec.actions} | {
             f"invariant:{inv.id}" for inv in spec.invariants
         }
         self.routes: dict[tuple, set[str]] = {}
 
+    def plan_query(self, query: Query, initials: list[dict] | None) -> None:
+        self.pieces[f"query:{query.id}"] = self.planner.query_slice(query, initials)
+
     def actions_for(self, checks: Iterable[str]) -> tuple[Action, ...]:
         targets = {id(action) for name in checks for action in self.pieces[name].actions}
         return tuple(action for action in self.spec.actions if id(action) in targets)
 
-    def _metadata(self) -> None:
+    def describe_dependencies(self) -> None:
         selection = self.selection
         scope = selection.scope
         assert scope is not None

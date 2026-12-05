@@ -68,7 +68,8 @@ from analint.models.quantifier import (
     bind_operand,
     bind_predicate,
 )
-from analint.models.root import Spec
+from analint.models.query import DeadActions, NoDeadEnd, Reachable
+from analint.models.root import Query, Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label, is_present
 from analint.models.value import is_literal_operand
 from analint.validator.kernel import Outcome, step
@@ -534,6 +535,41 @@ class SliceAnalysis:
         keep = frozenset(seed & self.flags.keys())
         return self._close(seed, (), locks=locks, keep=keep, reasons=reasons)
 
+    def query_slice(
+        self,
+        query: Query,
+        initials: list[dict] | None,
+        *,
+        reasons: SliceReasons | None = None,
+    ) -> Slice:
+        if isinstance(query, DeadActions):
+            return self.whole
+        if isinstance(query, NoDeadEnd):
+            preds = (query.goal,) if query.where is None else (query.goal, query.where)
+            return self.predicate_slice(*preds, locks=True, reasons=reasons)
+        piece = self.predicate_slice(query.predicate, reasons=reasons)
+        if (
+            isinstance(query, Reachable)
+            and piece.vars is not None
+            and (initials is None or len(initials) > 1)
+        ):
+            # A lock omitted from the projection stays frozen at its root
+            # value. Only share that projection when the roots agree on the
+            # omitted lock inputs of all retained actions.
+            omitted = {
+                var for action in piece.actions for var in self.lock_vars[id(action)]
+            } - piece.vars
+            if omitted and (
+                initials is None
+                or any(
+                    _value(root, var) != _value(initials[0], var)
+                    for var in omitted
+                    for root in initials[1:]
+                )
+            ):
+                return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
+        return piece
+
     def invariant_slice(self, inv: Invariant, *, reasons: SliceReasons | None = None) -> Slice:
         if not self.sliceable:
             return self.whole
@@ -708,7 +744,8 @@ class SliceAnalysis:
         state, fireability or defect — every relevant firing in the full model
         happens while the lock is open. It does change ``NoDeadEnd``: the states
         after the lock closes are dead ends the slice would not see, so NoDeadEnd
-        slices pass ``locks=True``.
+        slices pass ``locks=True``. So do Reachable slices whose roots can
+        disagree on an omitted lock.
 
         Disable-only writes join only with ``locks`` or for a flag in ``keep``.
         A writer that merely switches a flag (``self.flags``) off — a spent

@@ -245,8 +245,12 @@ own slice for defect parity and DeadActions. Do not regress:
 - the characterization snapshot pins the **monolithic** path
   (`validate(sliced=False)`); `tests/test_slicing.py` gates slicing against
   it on every example, plus planted-defect probes, one per closure rule;
-- terminal-lock reads join a slice only for `NoDeadEnd` (a lock only disables;
-  closing it creates dead ends);
+- `NoDeadEnd` includes terminal-lock reads because a closed lock can create a
+  dead end. `Reachable` also includes those reads and their dependencies when
+  its roots differ in an omitted lock field of a retained action, including
+  scoped slots. Stock, fast and TLC use that same slice plan. Root projection
+  retains the original number of each representative; a failed check can
+  identify the blocked root.
 - invariants are pure checks, never pruning constraints or support dependencies:
   exploration continues through invariant-violating states (recording the
   shortest violation and shortest evaluation error per invariant per root set),

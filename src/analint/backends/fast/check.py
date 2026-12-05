@@ -18,6 +18,7 @@ from analint.validator.explorer import (
     _dead_actions_result,
     _trace_str,
     cover_actions,
+    initial_state_finding,
     state_key,
 )
 from analint.validator.kernel import EnsurePlan, Outcome, ensure_witness
@@ -247,6 +248,7 @@ def _query_result(graph: Graph, query: Query) -> QueryResult:
             res = fail(
                 Code.NOT_REACHABLE, f"'{label}' is not reachable from init #{found.number}", found
             )
+            res.findings.append(initial_state_finding(query.id, found.number, found.context))
             if error_finding is not None:
                 res.findings.append(error_finding)
             return res
@@ -364,8 +366,7 @@ class FastRun:
         return graph
 
     def _whole_graph(self, analysis: SliceAnalysis, initials: list[dict]) -> Graph | None:
-        # A stock slice can omit a terminal-lock read and collapse roots that
-        # differ only in that lock. The retained root then decides firing.
+        # Invariant and coverage slices can still omit differing lock reads.
         if len(initials) > 1 and any(
             _value(root, var) is not _value(initials[0], var)
             for var in set().union(*analysis.lock_vars.values())
@@ -644,11 +645,7 @@ def run_query_fast(
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
         return run.dead_actions(query, analysis, initials, budget, cache, canonical=canonical)
-    if isinstance(query, NoDeadEnd):
-        preds = (query.goal,) if query.where is None else (query.goal, query.where)
-        piece = analysis.predicate_slice(*preds, locks=True)
-    else:
-        piece = analysis.predicate_slice(query.predicate)
+    piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
     found = run.query(query, analysis, piece, initials, budget, canonical=canonical)
     if found is None:
         return None

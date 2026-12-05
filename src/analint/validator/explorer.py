@@ -1322,8 +1322,7 @@ def _run_query(
             return _dead_actions_result(query, spec, per_action, firing_proofs, initials)
         recovery = None
         if isinstance(query, NoDeadEnd):  # a closed lock creates dead ends
-            preds = (query.goal,) if query.where is None else (query.goal, query.where)
-            piece = analysis.predicate_slice(*preds, locks=True, reasons=analysis.explain(query))
+            piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
             if query.where is None:
                 from analint.validator.derived_proof import recovery_probe
 
@@ -1382,7 +1381,7 @@ def _run_query(
                     # BFS order and diagnostic traces belong to the full
                     # exploration whenever a proof fails.
         else:
-            piece = analysis.predicate_slice(query.predicate, reasons=analysis.explain(query))
+            piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
         from analint.validator.derived_proof import attempt, reach_witness
 
         coverage_complete = not any(
@@ -1741,20 +1740,13 @@ class ExplorationStorage(dict):
             wanted.add(None)
             return group
 
-        if isinstance(query, NoDeadEnd):
-            preds = (query.goal,) if query.where is None else (query.goal, query.where)
-            piece = analysis.predicate_slice(*preds, locks=True)
-            wanted.add(None if piece.vars is None else piece.key)
-            if query.where is None:
-                lock_free = analysis.predicate_slice(query.goal)
-                candidate = analysis.recoverability_slice(
-                    query.goal, piece, initials, free=lock_free
-                )
-                first = candidate[0].key if candidate is not None else piece.key
-                wanted.add(first)
-        else:
-            piece = analysis.predicate_slice(query.predicate, locks=False)
-            wanted.add(None if piece.vars is None else piece.key)
+        piece = analysis.query_slice(query, initials)
+        wanted.add(None if piece.vars is None else piece.key)
+        if isinstance(query, NoDeadEnd) and query.where is None:
+            lock_free = analysis.predicate_slice(query.goal)
+            candidate = analysis.recoverability_slice(query.goal, piece, initials, free=lock_free)
+            if candidate is not None:
+                wanted.add(candidate[0].key)
         return group
 
     def stores_edges(self, initials: list[dict], budget: int, piece: Slice | None) -> bool:
@@ -2725,15 +2717,12 @@ def _origin_findings(exp: Exploration, key: StateKey, qid: str) -> list[Finding]
     if len(exp.roots) <= 1 and not exp.multiple_roots:
         return []
     root = exp.root_of(key)
-    rendered = ", ".join(f"{k}={v}" for k, v in render_state(exp.states[root]).items())
-    return [
-        Finding(
-            Severity.INFO,
-            f"query:{qid}",
-            f"init #{exp.roots[root]}: {rendered}",
-            Code.INITIAL_STATE,
-        )
-    ]
+    return [initial_state_finding(qid, exp.roots[root], exp.states[root])]
+
+
+def initial_state_finding(qid: str, number: int, root: dict) -> Finding:
+    rendered = ", ".join(f"{key}={value}" for key, value in render_state(root).items())
+    return Finding(Severity.INFO, f"query:{qid}", f"init #{number}: {rendered}", Code.INITIAL_STATE)
 
 
 def _offending_values(predicate: Predicate, ctx: dict) -> str:

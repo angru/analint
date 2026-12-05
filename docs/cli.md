@@ -278,8 +278,14 @@ path and retry up to three times. Each round lists its retained and newly
 added fields. For a projected safety PASS with transition-only blockers,
 independent clean action coverage can clear the blockers. The attempt
 lists those actions in `covered_transition_actions`.
-A `Reachable` proof requires a concrete witness from each admissible root;
-speculative predicate errors on a projected graph trigger an exact-slice retry
+A `Reachable` proof requires a concrete witness from each admissible root.
+When roots disagree on an omitted terminal-lock field used by a retained
+action, the checker includes lock fields and their dependencies before
+projecting the roots. This applies to singleton entities and scoped slots,
+including when a query inherits `Spec.initial`. Stock, fast and TLC use the
+same dependency plan. A failing multi-root check identifies the blocked
+initial state by its original root number and values.
+Speculative predicate errors on a projected graph trigger an exact-slice retry
 so only real reachable errors are reported as query warnings. The check's trace
 is concrete. `DeadActions` can use replayed action-entry witnesses alongside
 exact results for other actions. Transition defects require independent
@@ -394,8 +400,11 @@ The `roots` object describes the query's starting relation. Its `source` is
 `query` when it declares its own `given`, `given_any` or `initial`. It includes
 rendered `given` / `given_any` snapshots (`Absent(ref)` preserves absence) and
 the effective `initial` relation: `vary`, `where`, `given`, `max_candidates`.
-A null `initial` means defaults plus any given snapshots. Candidate states are
-not enumerated and the relation is not validated by inspection.
+A null `initial` means defaults plus any given snapshots. For `Reachable`,
+`show query ID` previews the `slice` from the declaration. If there could be
+multiple roots, the preview conservatively includes terminal locks and their
+dependencies. Use `check --explain-slice` to see the dependencies selected
+after resolving the roots.
 
 Since 0.0.6, `show action FAMILY_ID` accepts an unexpanded
 parameterized family name, such as `redeem_code` from `oauth-protocol`. It

@@ -26,11 +26,7 @@ from analint.reporter.base import (
     ValidationResult,
 )
 from analint.validator.exploration_work import current_work
-from analint.validator.explorer import (
-    render_state,
-    resolve_query_initials,
-    state_key,
-)
+from analint.validator.explorer import initial_state_finding, state_key
 from analint.validator.kernel import Outcome, step
 from analint.validator.slicing import Slice, SliceAnalysis
 from analint.validator.state_checks import InvariantPlan
@@ -78,6 +74,7 @@ def decide_with_tlc(
     spec: Spec,
     result: ValidationResult,
     analysis: SliceAnalysis | None,
+    query_roots: dict[str, list[dict] | None],
     *,
     timeout: float | None = None,
     defect_actions: dict[str, set[str]] | None = None,
@@ -98,12 +95,12 @@ def decide_with_tlc(
                 )
             )
             continue
-        initials, _ = resolve_query_initials(query, spec)
+        initials = query_roots.get(query.id)
         if initials is None:
             continue
         piece = None
         if analysis is not None:
-            piece = analysis.predicate_slice(query.predicate)
+            piece = analysis.query_slice(query, initials)
         _decide_query(
             spec,
             res,
@@ -468,9 +465,9 @@ def _decide_reachable_roots(
 
     number, root, last = failure or outcomes[-1]
     found = last.status == "violation"
-    representative_number, _, representative = outcomes[0]
+    representative_number, representative_root, representative = outcomes[0]
     if found:
-        number = representative_number
+        number, root = representative_number, representative_root
 
     error_outcome = None
     if error_possible:
@@ -501,10 +498,7 @@ def _decide_reachable_roots(
             if found
             else f"'{text}' is not reachable from init #{number} (TLC)"
         )
-        rendered = ", ".join(f"{k}={v}" for k, v in render_state(root).items())
-        origins.append(
-            Finding(Severity.INFO, loc, f"init #{number}: {rendered}", Code.INITIAL_STATE)
-        )
+        origins.append(initial_state_finding(res.query_id, number, root))
     else:
         message = (
             f"'{text}' reachable (TLC): {trace}"

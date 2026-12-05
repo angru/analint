@@ -42,6 +42,7 @@ from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.invariant import Invariant
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.predicate import (
     Predicate,
     _And,
@@ -125,7 +126,9 @@ def _pred_vars(pred: Any, out: set[Var]) -> None:
 
 
 def _operand_vars(op: Any, out: set[Var]) -> None:
-    if isinstance(op, BoolValue):
+    if isinstance(op, _Old):
+        _operand_vars(op.operand, out)
+    elif isinstance(op, BoolValue):
         _pred_vars(op.predicate, out)
     elif isinstance(op, _If):
         walk = _pred_vars if isinstance(op.condition, Predicate) else _operand_vars
@@ -556,6 +559,18 @@ class SliceAnalysis:
             self._action_slices[key] = piece
         return piece
 
+    def ensure_slice(self, action: Action, rule: Predicate) -> Slice:
+        """Close the action and both sides of the rule over their writers."""
+        if not self.sliceable:
+            return self.whole
+        key = id(action)
+        seed = self.action_vars[key] | self.lock_vars[key]
+        try:
+            _pred_vars(rule, seed)
+        except _Unsliceable:
+            return self.whole
+        return self._close(seed, (action,), locks=True)
+
     def local_enabler_slice(self, action: Action, initials: list[dict]) -> Slice | None:
         """A narrow candidate with a bounded defect-coverage argument.
 
@@ -655,7 +670,7 @@ class SliceAnalysis:
                 return False
             _, value = write
             for ctx in contexts:
-                transition = step(self.spec, action, ctx, explain=False)
+                transition = step(self.spec, action, ctx, explain=False, check_ensures=False)
                 if transition.outcome == Outcome.DEFECT:
                     return False
                 if transition.outcome == Outcome.ACCEPTED:

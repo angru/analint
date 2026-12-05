@@ -52,8 +52,8 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
     for index, entry in enumerate(flow.steps, start=1):
         if isinstance(entry, Action):
             result = step(spec, entry, context, trace=trace)
+            findings.extend(result.findings)
             if result.outcome is not Outcome.ACCEPTED:
-                findings.extend(result.findings)
                 return fail(
                     Code.STEP_NOT_RUN,
                     f"step {index} '{entry.id}' did not run ({result.outcome.value}) — the "
@@ -104,7 +104,7 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
     return FlowResult(
         flow_id=flow.id,
         flow_name=flow.name,
-        passed=True,
+        passed=not findings,
         findings=findings,
         actions_run=len(trace),
         trace=list(trace),

@@ -34,6 +34,7 @@ from analint import (
     Max,
     Min,
     Not,
+    Old,
     Or,
     Param,
     Present,
@@ -47,6 +48,7 @@ from analint import (
 from analint.backends.tla import ExportError, Target, _Model, _Renderer, export_tla
 from analint.models.effect import Effect
 from analint.models.expr import Expr, _BinaryExpr
+from analint.models.old import _Old
 from analint.models.param import _resolve, _subst_pred
 from analint.models.predicate import Predicate, _BinaryComparison, _Eq
 from analint.models.quantifier import BoundField, bind_operand, bind_predicate
@@ -55,7 +57,13 @@ from analint.models.symbolic import Symbolic
 from analint.reporter.base import Code, Severity
 from analint.validator.engine import validate_spec
 from analint.validator.exploration_cache import _canon, _Uncacheable
-from analint.validator.rule_checker import compile_predicate, evaluate, resolve
+from analint.validator.rule_checker import (
+    _ChangeContext,
+    compile_ensure,
+    compile_predicate,
+    evaluate,
+    resolve,
+)
 from analint.validator.slicing import (
     PRESENT,
     SliceAnalysis,
@@ -124,6 +132,7 @@ CASES = [
     (Max(x, x.n), 3, S, S | P, None),
     (Lookup(Token.ONE, {Token.ONE: 60}), 60, set(), set(), "CASE"),
     (Key(a), "a", set(), set(), '"a"'),
+    (Old(Counter.n), 1, F, F, None),
     (Counter.n, 1, F, F, "f_n"),
     (a.n, 2, {(a, "n")}, {(a, "n"), (a, PRESENT)}, "f_n"),
 ]
@@ -162,17 +171,24 @@ def _refs(refs):
 )
 def test_node_across_walkers(node, value, fields, reads, tla):
     predicate = node if isinstance(node, Predicate) else _Eq(node, value)
-    assert not _check_pred_nodes(predicate, "inventory")
+    ctx = CTX
+    if isinstance(node, _Old):
+        ctx = _ChangeContext({**CTX, Counter: Counter(n=7)}, _ChangeContext(CTX))
+        assert not _check_pred_nodes(predicate, "inventory", allow_old=True)
+        assert _check_pred_nodes(predicate, "inventory")
+        assert compile_ensure(predicate)(CTX, ctx) is True
+    else:
+        assert not _check_pred_nodes(predicate, "inventory")
     assert _refs(_collect_field_refs(predicate)) == fields
     if not isinstance(node, Predicate):
         assert _refs(_operand_refs(node)) == fields
-        assert resolve(node, CTX) == value
+        assert resolve(node, ctx) == value
         extracted = set()
         _operand_vars(node, extracted)
         assert extracted == reads
     else:
         assert evaluate(node, CTX) is value
-    assert evaluate(predicate, CTX) == compile_predicate(predicate)(CTX)
+    assert evaluate(predicate, ctx) == compile_predicate(predicate)(ctx)
     extracted = set()
     _pred_vars(predicate, extracted)
     assert extracted == reads
@@ -185,7 +201,7 @@ def test_node_across_walkers(node, value, fields, reads, tla):
     renderer = _Renderer(model, model.var, set())
     render = renderer.pred if isinstance(node, Predicate) else renderer.operand
     if tla is None:
-        with pytest.raises(ExportError, match="Min/Max"):
+        with pytest.raises(ExportError, match="_Old" if isinstance(node, _Old) else "Min/Max"):
             render(node)
     else:
         output = render(node)

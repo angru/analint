@@ -110,7 +110,13 @@ warnings fail the run. Exit codes are documented in the [CLI reference](cli.md#e
 All execution paths use one transition kernel. Preconditions and terminal/presence
 guards can reject an action before effects. Effects apply simultaneously: every
 right-hand side reads the pre-state. The checker then verifies postconditions and
-evaluates world invariants. In bounded reachability, a state violating an invariant
+materializes emitted events. Each accepted edge can then be checked against
+its action's `ensures` rules using both snapshots. Failed change rules keep
+the accepted edge, including self-loops and edges into a previously visited
+state. Scenarios fail when an accepted action violates a change rule, and flows
+record the failure while continuing through that action's successor.
+
+The checker also evaluates world invariants. In bounded reachability, a state violating an invariant
 is recorded as a counterexample and exploration still continues from it;
 invariants are checks, never state-space filters.
 
@@ -123,7 +129,8 @@ reads of an absent scoped instance warn statically and remain evaluation defects
 and `Create`'s occupied-target check remains after `pre`.
 
 `Expect.FAIL` passes only for an intended pre-execution rejection. An effect
-error, failed postcondition or failed `then` assertion is still a failed scenario.
+error, failed postcondition, failed change rule or failed `then` assertion is
+still a failed scenario.
 Events are materialized observations; emission does not automatically dispatch
 another action. Exploration excludes actions requiring external event payloads
 and reports them as unassessed rather than falsely declaring them dead.
@@ -139,6 +146,13 @@ JSON records exact slices in `slice` and derived-model decisions in
 `Spec.max_states` bounds canonical invariant exploration and supplies the default
 budget for queries, including queries with their own roots. An explicit query
 `max_states` overrides that default. `check --max-states N` overrides all budgets for that invocation.
+Change rules get independent closed slices and are checked from canonical
+roots and the initial roots of selected checks, within their action scope.
+Reads used only by rules stay out of query dependency closures.
+`--fast` searches reachable sources of accepted edges and replays a violating
+edge through the transition kernel. It falls back to bounded stock exploration
+per rule when necessary.
+
 An exhausted budget preserves INCONCLUSIVE. Raising the budget can help a large
 finite model, but cannot close an unbounded domain.
 
@@ -180,7 +194,8 @@ unsuccessful proofs fall back to exact verification.
 `check --tlc` hands supported properties left INCONCLUSIVE to TLC on the same
 slice. It requires Java and a TLC jar, selected by `ANALINT_TLC_JAR` or a discovered
 Quint/Apalache installation. Use `--tlc-timeout SECONDS` to bound each exported
-check. A result decided by TLC carries `backend: "tlc"`.
+check. A result decided by TLC carries `backend: "tlc"`. TLC decides state properties. An action change rule with
+incomplete stock coverage remains unchecked.
 Invariants are pure checks in TLA+ as well: they do not prune transitions. See
 [check selection](cli.md#selecting-checks-over-one-model).
 

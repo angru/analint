@@ -151,7 +151,7 @@ comparison. This prevents Python from silently discarding part of a condition.
 
 ## Action and effects
 
-`Action(pre=[...], effect=[...], post=[...], emits=[...])` declares a transition.
+`Action(pre=[...], effect=[...], post=[...], ensures=[...], emits=[...])` declares a transition.
 Metadata includes `id`, `name`, `description` and `tags`.
 
 ```python
@@ -178,6 +178,35 @@ Effects are **simultaneous**: every right-hand side reads the pre-state, so list
 order cannot express a sequence. Two writes to one field are invalid. A slot
 cannot be created/deleted and also written by another effect in the same action.
 Use multiple actions in a flow when intermediate states matter.
+
+### Change rules
+
+Use `ensures` to check a property of each accepted execution of an action.
+Ordinary reads use the final state after effects and field saturation.
+`Old(expr)` evaluates the entire expression in the pre-state. It is valid
+only inside `ensures`.
+
+```python
+from analint import Action, Add, Old, Subtract
+
+total = Wallet.balance + Peer.balance
+transfer = Action(
+    pre=[Wallet.balance >= 1],
+    effect=[Subtract(Wallet.balance, 1), Add(Peer.balance, 1)],
+    ensures=[total == Old(total)],
+)
+```
+
+A false `post` prevents the transition. A false `ensures` rule reports a
+violation and leaves the transition available to flows and queries. Each
+rule is evaluated independently in its own list entry.
+
+For scoped slots, `Present(slot)` tests post-state presence and
+`Old(Present(slot))` tests pre-state presence. A created slot exposes its
+fields in the post-state and a deleted slot exposes them through `Old`.
+An evaluated read of an absent slot is an error. Use a short-circuit guard
+such as `Implies(Old(Present(slot)), Old(slot.balance) >= 0)` when the slot may
+have been absent.
 
 ## Lifecycle
 

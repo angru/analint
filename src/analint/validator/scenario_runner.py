@@ -28,7 +28,12 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
     context = build_snapshot_context(spec, scenario.given)
     action = scenario.action
 
-    checks_count = len(applicable_invariants(spec, context)) + len(action.pre) + len(action.post)
+    checks_count = (
+        len(applicable_invariants(spec, context))
+        + len(action.pre)
+        + len(action.post)
+        + len(action.ensures)
+    )
 
     # The pre-state must itself be a legal world. A scenario that starts from a
     # state violating an invariant is a model defect, not a rejection — the world
@@ -42,7 +47,7 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
     result = step(spec, action, context)
     findings.extend(result.findings)
 
-    post_defect = False
+    post_defect = result.outcome is Outcome.ACCEPTED and bool(result.findings)
     if result.outcome is Outcome.ACCEPTED and not pre_invariant_violated:
         post = result.post_context
         assert post is not None
@@ -51,7 +56,7 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
         post_inv_findings = check_invariants(spec, post, "INVARIANT (post)")
         findings.extend(post_inv_findings)
         then_failed = _check_then(findings, scenario, post)
-        post_defect = bool(post_inv_findings) or then_failed
+        post_defect = post_defect or bool(post_inv_findings) or then_failed
 
     # Only a genuine pre-execution rejection (a guard) legitimises Expect.FAIL;
     # a model defect — including an illegal initial state — never does, even when

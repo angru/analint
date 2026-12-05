@@ -32,6 +32,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- `Action.ensures` and `Old(expr)` express action-scoped rules about changes.
+  The checker reports false rules and evaluation errors with an edge trace
+  while preserving reachability and tracks incomplete rule coverage. (#118)
 - `NoDeadEnd(goal, *, where=None)` accepts an optional `where` selector over
   starting states of the recovery obligation (without restricting paths or
   goal states), across sliced, whole-model, and `--fast` symbolic engines,

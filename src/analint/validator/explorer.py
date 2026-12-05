@@ -54,7 +54,7 @@ from analint.models.scope import (
 )
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
 from analint.validator.exploration_work import current_work
-from analint.validator.kernel import Outcome, build_plan, step
+from analint.validator.kernel import EnsurePlan, Outcome, build_plan, ensure_witness, step
 from analint.validator.rule_checker import compile_predicate, evaluate
 from analint.validator.slicing import (
     PRESENT,
@@ -799,8 +799,11 @@ def _explore(
     root_numbers: list[int] | None,
     store_edges: bool = True,
     projection: frozenset[Var] | None = None,
+    *,
+    ensure: EnsurePlan | None = None,
 ) -> Exploration:
     exp = Exploration(store_edges=store_edges)
+    ensure_findings: dict[Code, Finding] = {}
 
     # Actions whose preconditions reference event payloads are not explorable:
     # events are not part of the state. Report explicitly instead of silently
@@ -890,7 +893,7 @@ def _explore(
         for i, (action, code, plan) in numbered:
             if rejected >> i & 1 or action.id in exp.excluded:
                 continue
-            result = step(spec, action, ctx, explain=False, plan=plan)
+            result = step(spec, action, ctx, explain=False, plan=plan, check_ensures=False)
             if result.entered:
                 exp.fired.add(action.id)
             if result.outcome is Outcome.REJECTED:
@@ -910,6 +913,14 @@ def _explore(
                 continue
 
             post = result.post_context
+            assert post is not None
+            if ensure is not None and action is ensure.action and len(ensure_findings) < 2:
+                finding = ensure.check(ctx, post)
+                if finding is not None and finding.code not in ensure_findings:
+                    origin = exp.origin(exp.keys[idx]) if len(initial_ctxs) > 1 else ""
+                    ensure_findings[finding.code] = ensure_witness(
+                        finding, action, exp._trace(idx), origin=origin
+                    )
             if not action.effect:
                 # an accepted effectless action is a self-loop with its post held true
                 if store_edges:
@@ -917,7 +928,6 @@ def _explore(
                     add_act(code)
                     add_dst(idx)
                 continue
-            assert post is not None
             try:
                 # Custom copying can change other slots, and Create can add a
                 # slot to a hand-built context. Both require full keying.
@@ -966,9 +976,31 @@ def _explore(
                 keys if len(post) == len(keys) else tuple(post),
             )
 
+    exp.findings.extend(ensure_findings.values())
     if (work := current_work.get()) is not None:
         work.native(exp, max_states, projected=projection is not None, origin="built")
     return exp
+
+
+def explore_ensure(
+    analysis: SliceAnalysis,
+    piece: Slice,
+    initials: list[dict],
+    budget: int,
+    ensure: EnsurePlan,
+) -> tuple[list[Finding], bool]:
+    """Observe exact accepted edges before state interning or edge retention."""
+    roots, numbers = analysis.project_roots(piece, initials)
+    exp = _explore(
+        analysis.sliced_spec(piece), roots, budget, numbers, store_edges=False, ensure=ensure
+    )
+    findings = [
+        f for f in exp.findings if f.code in (Code.ENSURE_VIOLATED, Code.ENSURE_EVALUATION_ERROR)
+    ]
+    complete = not (
+        exp.capped or exp.excluded or any(f.code == Code.UNSUPPORTED_VALUE for f in exp.findings)
+    )
+    return findings, complete
 
 
 def _guard_reads(action: Action, lock_fields: dict[type, list[str]]) -> set[Var]:

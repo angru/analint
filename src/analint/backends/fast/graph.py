@@ -248,6 +248,7 @@ class Transition:
     overflow: int
     gate: int
     parts: dict[Var, tuple[int, set[int]]]
+    post: Circuits | None = None
 
 
 @dataclass
@@ -439,7 +440,7 @@ class Graph:
                     accepted = bdd.either(accepted, guard)
             require(accepted, Code.FIELD_CONSTRAINT)
             post_fields[var] = values
-        post = Circuits(bdd, post_fields, self.present_keys)
+        post = Circuits(bdd, post_fields, self.present_keys, previous=c)
         for lc in self.spec.lifecycles:
             for target in plan.touched:
                 var = target, lc.field_name
@@ -501,7 +502,9 @@ class Graph:
                 part = bdd.both(part, bdd.ite(next_bit, ones, ones ^ 1))
             parts[var] = part, set(self.levels[var])
         bdd.ensure()
-        return Transition(action, entered, defects, overflow, gate, parts)
+        return Transition(
+            action, entered, defects, overflow, gate, parts, post if action.ensures else None
+        )
 
     def _events(self, keep: set[Var] | None = None) -> Any:
         bdd = self.bdd
@@ -607,7 +610,7 @@ class Graph:
         trace: list[str] | None = None,
     ) -> TransitionResult:
         try:
-            return step(self.spec, action, context, trace=trace, explain=False)
+            return step(self.spec, action, context, trace=trace, explain=False, check_ensures=False)
         except Exception as exc:
             raise ReplayError(f"kernel could not replay {action.id}: {exc}") from exc
 

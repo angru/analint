@@ -285,7 +285,7 @@ def _replay_path(
     concrete.roots[key] = number
     concrete.multiple_roots = multiple_roots
     for action, expected in reversed(path):
-        transition = step(analysis.spec, action, ctx, explain=False)
+        transition = step(analysis.spec, action, ctx, explain=False, check_ensures=False)
         post = transition.post_context
         if transition.outcome != Outcome.ACCEPTED or post is None:
             if replay_reads is not None:
@@ -1028,7 +1028,9 @@ def firing_witness(
         (
             key
             for key in graph.order
-            if step(projection.spec, projected, decode_state(key), explain=False).entered
+            if step(
+                projection.spec, projected, decode_state(key), explain=False, check_ensures=False
+            ).entered
         ),
         None,
     )
@@ -1042,7 +1044,9 @@ def firing_witness(
         if replay is None:
             continue
         concrete, key = replay
-        if step(analysis.spec, action, decode_state(key), explain=False).entered:
+        if step(
+            analysis.spec, action, decode_state(key), explain=False, check_ensures=False
+        ).entered:
             return {
                 "relation": "under-approx: replayed",
                 "backend": "native",

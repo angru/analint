@@ -20,6 +20,7 @@ from analint.models.expr import (
 )
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.predicate import (
     Predicate,
     _And,
@@ -175,10 +176,18 @@ def abstract(node: Any, fields: dict[Var, set[Atom]], check: Callable[[], None])
 
 
 class Circuits:
-    def __init__(self, bdd: BDD, fields: dict[Var, Values], present_keys: frozenset) -> None:
+    def __init__(
+        self,
+        bdd: BDD,
+        fields: dict[Var, Values],
+        present_keys: frozenset,
+        *,
+        previous: Circuits | None = None,
+    ) -> None:
         self.bdd = bdd
         self.fields = fields
         self.present_keys = present_keys
+        self.previous = previous
 
     def safe(self, values: Values | Test) -> int:
         return self.bdd.any(values.values() if isinstance(values, dict) else values)
@@ -226,6 +235,8 @@ class Circuits:
         return self.fields.get((key, PRESENT), {}).get(atom(True), 0)
 
     def operand(self, node: Any) -> Values:
+        if isinstance(node, _Old):
+            return (self.previous or self).operand(node.operand)
         if is_field_ref(node):
             key, name = field_var(node)
             values = self.fields.get((key, name), {})

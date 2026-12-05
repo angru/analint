@@ -14,7 +14,8 @@ The generated module is the analint transition system, not a paraphrase of it:
   and ``NoDefect_<action>`` invariants report it;
 - invariants are pure checks, never ``CONSTRAINT``s: exploration continues
   through invariant violations;
-- the property under check is the ``Target`` invariant.
+- the property under check is the ``Target`` invariant. Action change rules
+  are assessed by analint separately.
 
 What TLA+ cannot mirror is refused (``ExportError``) rather than approximated:
 reading a Scope slot that may be absent where analint would raise an evaluation

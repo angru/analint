@@ -14,6 +14,18 @@ def normalize_predicate(value: Any) -> Any:
     """Normalize a boolean field reference in predicate position."""
     if isinstance(value, Predicate):
         return value
+    from analint.models.boolean import BoolValue
+    from analint.models.old import _Old
+
+    if isinstance(value, _Old):
+        operand = value.operand
+        if (
+            isinstance(operand, BoolValue)
+            or type(operand) is bool
+            or isinstance(normalize_predicate(operand), Predicate)
+        ):
+            return _Eq(left=value, right=True)
+        return value
     entity_cls = getattr(value, "entity_cls", None)
     if entity_cls is None:
         param = getattr(value, "param", None)

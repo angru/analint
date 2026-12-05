@@ -39,6 +39,7 @@ from analint.models.invariant import Invariant
 from analint.models.key import Key
 from analint.models.lifecycle import Lifecycle
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.quantifier import Bound, BoundField
 from analint.models.root import Spec
 from analint.models.scope import InstanceField, InstanceRef, Scope, context_key_label
@@ -62,6 +63,7 @@ _CANON_DATACLASSES = {
     Key,
     _If,
     _Lookup,
+    _Old,
     predicate._Eq,
     predicate._Ne,
     predicate._Gt,
@@ -167,6 +169,7 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
             obj.name,
             *(
                 [_canon(item, classes) for item in items]
+                # Rule checks observe accepted edges separately from cached graphs.
                 for items in (obj.pre, obj.effect, obj.post, obj.emits)
             ),
         ]

@@ -19,6 +19,7 @@ from analint.models.expr import _AddExpr, _BinaryExpr, _FloorDivExpr, _MulExpr, 
 from analint.models.flow import Assert, Emitted
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.param import Param
 from analint.models.predicate import (
     Predicate,
@@ -218,6 +219,12 @@ def validate_structural(spec: Spec) -> list[Finding]:
 
         for pred in list(action.pre) + list(action.post):
             findings.extend(_check_pred_refs(pred, spec.entities, spec.events, loc, spec.scopes))
+            findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
+
+        for pred in action.ensures:
+            findings.extend(
+                _check_pred_refs(pred, spec.entities, spec.events, loc, spec.scopes, allow_old=True)
+            )
             findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
 
         pre_safe = frozenset(_implied_pre_present(action))
@@ -989,6 +996,8 @@ def _operand_types(value: Any) -> frozenset[type] | None:
         return _field_types(value.entity_cls, value.field_name)
     if isinstance(value, _If):
         return _merge_types([_operand_types(arm) for arm in value.arms])
+    if isinstance(value, _Old):
+        return _operand_types(value.operand)
     if isinstance(value, BoolValue):
         return frozenset({bool})
     if isinstance(value, (_Count, _Lookup)):
@@ -1198,6 +1207,8 @@ def _check_pred_nodes(
     pred: Any,
     loc: str,
     bound: frozenset[Bound] = frozenset(),
+    *,
+    allow_old: bool = False,
 ) -> list[Finding]:
     """Every node of a predicate tree must be a known analint node.
 
@@ -1217,12 +1228,12 @@ def _check_pred_nodes(
         ]
     if isinstance(pred, (_And, _Or)):
         for e in pred.exprs:
-            findings.extend(_check_pred_nodes(e, loc, bound))
+            findings.extend(_check_pred_nodes(e, loc, bound, allow_old=allow_old))
     elif isinstance(pred, _Not):
-        findings.extend(_check_pred_nodes(pred.expr, loc, bound))
+        findings.extend(_check_pred_nodes(pred.expr, loc, bound, allow_old=allow_old))
     elif isinstance(pred, _Implies):
-        findings.extend(_check_pred_nodes(pred.left, loc, bound))
-        findings.extend(_check_pred_nodes(pred.right, loc, bound))
+        findings.extend(_check_pred_nodes(pred.left, loc, bound, allow_old=allow_old))
+        findings.extend(_check_pred_nodes(pred.right, loc, bound, allow_old=allow_old))
     elif isinstance(pred, (_ForAll, _Exists)):
         if not isinstance(pred.variable, Bound):
             findings.append(
@@ -1234,7 +1245,9 @@ def _check_pred_nodes(
                 )
             )
         else:
-            findings.extend(_check_pred_nodes(pred.predicate, loc, bound | {pred.variable}))
+            findings.extend(
+                _check_pred_nodes(pred.predicate, loc, bound | {pred.variable}, allow_old=allow_old)
+            )
     elif isinstance(pred, _Present):
         if isinstance(pred.target, Bound):
             if pred.target not in bound:
@@ -1257,14 +1270,14 @@ def _check_pred_nodes(
                 )
             )
     elif isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
-        findings.extend(_check_operand_nodes(pred.left, bound, loc))
-        findings.extend(_check_operand_nodes(pred.right, bound, loc))
+        findings.extend(_check_operand_nodes(pred.left, bound, loc, allow_old=allow_old))
+        findings.extend(_check_operand_nodes(pred.right, bound, loc, allow_old=allow_old))
     elif isinstance(pred, _In):
-        findings.extend(_check_operand_nodes(pred.operand, bound, loc))
+        findings.extend(_check_operand_nodes(pred.operand, bound, loc, allow_old=allow_old))
         for value in pred.values:
-            findings.extend(_check_operand_nodes(value, bound, loc))
+            findings.extend(_check_operand_nodes(value, bound, loc, allow_old=allow_old))
     elif isinstance(pred, (_IsNull, _IsNotNull)):
-        findings.extend(_check_operand_nodes(pred.operand, bound, loc))
+        findings.extend(_check_operand_nodes(pred.operand, bound, loc, allow_old=allow_old))
     else:
         findings.append(
             Finding(
@@ -1283,8 +1296,10 @@ def _check_pred_refs(
     spec_events: Sequence[type],
     loc: str,
     spec_scopes: Sequence[Any] = (),
+    *,
+    allow_old: bool = False,
 ) -> list[Finding]:
-    findings = _check_pred_nodes(pred, loc)
+    findings = _check_pred_nodes(pred, loc, allow_old=allow_old)
     if findings:
         return findings
     findings.extend(_check_quantifier_scopes(pred, spec_scopes, loc))
@@ -1330,22 +1345,32 @@ def _check_operand_nodes(
     operand: Any,
     bound: frozenset[Bound],
     loc: str,
+    *,
+    allow_old: bool = False,
 ) -> list[Finding]:
     findings: list[Finding] = []
+    if isinstance(operand, _Old):
+        if not allow_old:
+            return [
+                Finding(
+                    Severity.ERROR, loc, "Old is only valid in Action.ensures", Code.INVALID_ENTRY
+                )
+            ]
+        return _check_operand_nodes(operand.operand, bound, loc, allow_old=True)
     if isinstance(operand, BoolValue):
-        return _check_pred_nodes(operand.predicate, loc, bound)
+        return _check_pred_nodes(operand.predicate, loc, bound, allow_old=allow_old)
     if isinstance(operand, _If):
         condition = operand.condition
         if isinstance(condition, Predicate):
-            findings.extend(_check_pred_nodes(condition, loc, bound))
+            findings.extend(_check_pred_nodes(condition, loc, bound, allow_old=allow_old))
         elif type(condition) is not bool:
-            findings.extend(_check_operand_nodes(condition, bound, loc))
+            findings.extend(_check_operand_nodes(condition, bound, loc, allow_old=allow_old))
             if not isinstance(normalize_predicate(condition), Predicate):
                 findings.append(
                     Finding(Severity.ERROR, loc, "If condition must be boolean", Code.TYPE_CONFLICT)
                 )
         for arm in operand.arms:
-            findings.extend(_check_operand_nodes(arm, bound, loc))
+            findings.extend(_check_operand_nodes(arm, bound, loc, allow_old=allow_old))
         left, right = (_operand_types(arm) for arm in operand.arms)
         if (
             left
@@ -1407,7 +1432,11 @@ def _check_operand_nodes(
                 )
             )
         else:
-            findings.extend(_check_pred_nodes(operand.predicate, loc, bound | {operand.variable}))
+            findings.extend(
+                _check_pred_nodes(
+                    operand.predicate, loc, bound | {operand.variable}, allow_old=allow_old
+                )
+            )
     elif isinstance(operand, (_Sum, _Min, _Max)):
         if not isinstance(operand.variable, Bound):
             findings.append(
@@ -1420,12 +1449,16 @@ def _check_operand_nodes(
                 )
             )
         else:
-            findings.extend(_check_operand_nodes(operand.operand, bound | {operand.variable}, loc))
+            findings.extend(
+                _check_operand_nodes(
+                    operand.operand, bound | {operand.variable}, loc, allow_old=allow_old
+                )
+            )
     elif isinstance(operand, _Lookup):
-        findings.extend(_check_operand_nodes(operand.selector, bound, loc))
+        findings.extend(_check_operand_nodes(operand.selector, bound, loc, allow_old=allow_old))
     elif isinstance(operand, (_AddExpr, _SubExpr, _MulExpr, _FloorDivExpr)):
-        findings.extend(_check_operand_nodes(operand.left, bound, loc))
-        findings.extend(_check_operand_nodes(operand.right, bound, loc))
+        findings.extend(_check_operand_nodes(operand.left, bound, loc, allow_old=allow_old))
+        findings.extend(_check_operand_nodes(operand.right, bound, loc, allow_old=allow_old))
         for child in (operand.left, operand.right):
             if isinstance(child, _If) and _conditional_assignment_conflict(
                 child, frozenset({int, float, str})
@@ -1513,6 +1546,8 @@ def _check_operand_scopes(
     loc: str,
 ) -> list[Finding]:
     findings: list[Finding] = []
+    if isinstance(operand, _Old):
+        return _check_operand_scopes(operand.operand, spec_scopes, loc)
     if isinstance(operand, BoolValue):
         return _check_quantifier_scopes(operand.predicate, spec_scopes, loc)
     if isinstance(operand, _If):
@@ -1578,6 +1613,8 @@ def _operand_refs(
     operand: Any, context: dict | None = None
 ) -> list[FieldDescriptor | InstanceField]:
     """Field references inside an operand: a descriptor or an expression tree."""
+    if isinstance(operand, _Old):
+        return _operand_refs(operand.operand, context)
     if isinstance(operand, BoolValue):
         return _collect_field_refs(operand.predicate, context)
     if isinstance(operand, _If):
@@ -1740,6 +1777,12 @@ def _unguarded_operand_reads(
 
 
 def _describe_operand(op: Any) -> str:
+    if isinstance(op, _Old):
+        inner = op.operand
+        value = (
+            _describe(inner.predicate) if isinstance(inner, BoolValue) else _describe_operand(inner)
+        )
+        return f"Old({value})"
     if isinstance(op, BoolValue):
         return f"BoolValue({_describe(op.predicate)})"
     if isinstance(op, _If):

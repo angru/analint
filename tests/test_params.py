@@ -9,6 +9,7 @@ from analint import (
     Count,
     Entity,
     Field,
+    If,
     Param,
     Scenario,
     Scope,
@@ -17,6 +18,7 @@ from analint import (
     Subtract,
 )
 from analint.reporter.base import Severity
+from analint.validator.kernel import Outcome, step
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.structural import validate_structural
 
@@ -27,6 +29,42 @@ class Red(Entity):
 
 class Blue(Entity):
     coins: int = Field(0, ge=0, le=5)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_boolean_param_in_pre_and_if(enabled):
+    flag = Param("flag", bool)
+    guarded = Action(id="guarded", params=[flag], pre=[flag])
+    choose = Action(id="choose", params=[flag], effect=[Set(Red.coins, If(flag, 1, 2))])
+    spec = Spec(id="s", name="S", actions=[guarded, choose])
+    context = {Red: Red()}
+
+    result = step(spec, guarded.bind(flag=enabled), context)
+    assert result.outcome is (Outcome.ACCEPTED if enabled else Outcome.REJECTED)
+    result = step(spec, choose.bind(flag=enabled), context)
+    assert result.outcome is Outcome.ACCEPTED
+    assert result.post_context[Red].coins == (1 if enabled else 2)
+
+
+def test_non_boolean_param_in_predicate_has_clear_error():
+    flag = Param("flag", True, 0)
+    message = "Param 'flag' needs a boolean domain in predicate position"
+    with pytest.raises(TypeError, match=message):
+        Action(id="guarded", params=[flag], pre=[flag])
+    with pytest.raises(TypeError, match=message):
+        If(flag, 1, 2)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_boolean_field_of_entity_param_in_pre(enabled):
+    class Switch(Entity):
+        enabled: bool
+
+    target = Param("target", Switch)
+    guarded = Action(id="guarded", params=[target], pre=[target.enabled])
+    spec = Spec(id="s", name="S", actions=[guarded])
+    result = step(spec, guarded.bind(target=Switch), {Switch: Switch(enabled=enabled)})
+    assert result.outcome is (Outcome.ACCEPTED if enabled else Outcome.REJECTED)
 
 
 def _transfer() -> Action:

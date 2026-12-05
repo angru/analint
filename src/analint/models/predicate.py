@@ -11,11 +11,17 @@ class Predicate(Symbolic):
 
 
 def normalize_predicate(value: Any) -> Any:
-    """Normalize a boolean field reference in predicate position."""
+    """Normalize boolean field references and parameters in predicate position."""
     if isinstance(value, Predicate):
         return value
     from analint.models.boolean import BoolValue
     from analint.models.old import _Old
+    from analint.models.param import Param
+
+    if isinstance(value, Param):
+        if all(type(member) is bool for member in value.domain):
+            return _Eq(left=value, right=True)
+        raise TypeError(f"Param '{value.name}' needs a boolean domain in predicate position")
 
     if isinstance(value, _Old):
         operand = value.operand

@@ -59,7 +59,7 @@ class InvariantPlan:
         self.expression = inv.expression
         self._compiled: Callable[[dict], bool] | None = None
         self._keys = frozenset(
-            field_context_key(ref) for ref in _collect_field_refs(self.expression)
+            field_context_key(ref) for ref in _collect_field_refs(self.expression, {})
         )
         none_present = {key: Absent(key) for key in self._keys if isinstance(key, InstanceRef)}
         free = frozenset(

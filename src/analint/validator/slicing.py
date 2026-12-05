@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 
 from analint.models.action import Action
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import FieldDescriptor, all_fields
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
@@ -42,6 +43,7 @@ from analint.models.invariant import Invariant
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
 from analint.models.predicate import (
+    Predicate,
     _And,
     _BinaryComparison,
     _Eq,
@@ -125,6 +127,11 @@ def _pred_vars(pred: Any, out: set[Var]) -> None:
 def _operand_vars(op: Any, out: set[Var]) -> None:
     if isinstance(op, BoolValue):
         _pred_vars(op.predicate, out)
+    elif isinstance(op, _If):
+        walk = _pred_vars if isinstance(op.condition, Predicate) else _operand_vars
+        walk(op.condition, out)
+        for arm in op.arms:
+            _operand_vars(arm, out)
     elif isinstance(op, _Lookup):
         _operand_vars(op.selector, out)
     elif isinstance(op, Key):

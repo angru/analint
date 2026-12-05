@@ -251,7 +251,7 @@ def build_plan(action: Action, lifecycles: list[Lifecycle]) -> _Plan:
         guards=tuple(
             (
                 pred,
-                frozenset(field_context_key(r) for r in _collect_field_refs(pred)),
+                frozenset(field_context_key(r) for r in _collect_field_refs(pred, {})),
                 compile_predicate(pred),
             )
             for pred in action.pre
@@ -566,7 +566,7 @@ def _check_post(action: Action, post: dict, trace: list[str] | None) -> Transiti
     """An action whose declared ``post`` is false (or unevaluable) after its
     effects is a model defect, not a silent edge (research/18 §2.1)."""
     for pred in action.post:
-        refs = _collect_field_refs(pred)
+        refs = _collect_field_refs(pred, {})
         if any(field_context_key(r) not in post for r in refs):
             continue  # references an entity absent from this state — not applicable
         try:

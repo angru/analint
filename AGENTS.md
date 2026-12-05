@@ -105,6 +105,12 @@ binding, compilation, reference/presence walkers, slicing and cache traversal
 inside the wrapper. TLC exports proven boolean domains and refuses numeric
 coercions; never erase a nested evaluation error by constant-folding its result.
 
+`If(condition, then_value, else_value)` selects an operand lazily, using a
+DSL predicate, boolean field or boolean literal. Traverse all three children
+for binding, structure, slices and cache identity. Applicability leaves reads
+in the arms to evaluation. Keep compiled evaluation, symbolic true/false
+masks and TLC branch-local presence guards aligned with the interpreter.
+
 ### Evaluation model
 
 ```python

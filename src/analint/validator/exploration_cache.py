@@ -32,6 +32,7 @@ import analint
 from analint.models import effect, expr, predicate, quantifier
 from analint.models.action import Action
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.effect import Create, Delete
 from analint.models.entity import _MISSING, FieldDescriptor, FieldSpec, all_fields
 from analint.models.invariant import Invariant
@@ -59,6 +60,7 @@ _CANON_DATACLASSES = {
     expr._MulExpr,
     expr._FloorDivExpr,
     Key,
+    _If,
     _Lookup,
     predicate._Eq,
     predicate._Ne,

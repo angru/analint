@@ -572,6 +572,32 @@ numeric field constraints on these values. Existing unsupported predicates (for
 example a `Min`/`Max` expression) still refuse export. A refused fallback remains
 INCONCLUSIVE with `tlc.not_exported`, never an approximated proof.
 
+### Conditional values
+
+`If(condition, then_value, else_value)` selects a value for an effect,
+predicate operand, payload or another expression. For example, a payment
+action can add to the prepaid balance only for the prepaid method.
+
+```python
+from analint import Add, If
+
+Add(Client.prepaid_due, If(method == Method.PREPAID, amount, 0))
+```
+
+The condition is a DSL predicate, a boolean field reference or a literal
+`True` or `False`. Evaluation checks the condition once and reads only the
+selected value. Errors in the condition or selected value propagate.
+`If(Present(slot), slot.amount, 0)` can therefore read a scoped field safely.
+
+The condition and both arms contribute static references, including slice
+dependencies. Even a statically unselected arm is validated. Definite type
+conflicts fail validation, and booleans are distinct from numeric operands.
+Effect operands use the pre-state. Emitted payloads use the post-state.
+
+The symbolic checker supports finite conditionals. TLC renders
+`IF … THEN … ELSE …`, including presence guards on either arm, and reports
+`tlc.not_exported` if it cannot represent an arm exactly.
+
 ### Enum constant lookup
 
 `Lookup(Account.kind, {Kind.STANDARD: 60, Kind.PRO: 30})` is an integer-valued

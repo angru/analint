@@ -23,6 +23,7 @@ from analint import (
     Entity,
     Exists,
     ForAll,
+    If,
     Implies,
     In,
     Invariant,
@@ -96,6 +97,7 @@ SPEC = Spec(id="inventory", name="Inventory", entities=[Counter], scopes=[items]
 # (node, interpreted value, field references, slice reads, TLA spelling or refusal)
 CASES = [
     (BoolValue(Counter.n == 1), True, F, F, "="),
+    (If(Counter.n == 1, a.n, b.n), 2, F | S, F | S | P, "THEN"),
     (Counter.n == 1, True, F, F, "="),
     (Counter.n != 1, False, F, F, "#"),
     (Counter.n > 1, False, F, F, ">"),

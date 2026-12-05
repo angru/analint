@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from weakref import ref
 
 from analint.models.boolean import BoolValue
+from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
 from analint.models.entity import FieldDescriptor
 from analint.models.expr import Expr, _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
@@ -242,6 +243,14 @@ def _resolve(operand: Any, binding: Binding) -> Any:
     """Substitute a binding into an operand; non-param operands pass through."""
     if isinstance(operand, BoolValue):
         return BoolValue(_subst_pred(operand.predicate, binding))
+    if isinstance(operand, _If):
+        condition = operand.condition
+        return _If(
+            _subst_pred(condition, binding)
+            if isinstance(condition, Predicate)
+            else _resolve(condition, binding),
+            *(_resolve(arm, binding) for arm in operand.arms),
+        )
     if isinstance(operand, _Lookup):
         return _Lookup(_resolve(operand.selector, binding), operand.entries)
     if isinstance(operand, Key):
@@ -356,7 +365,11 @@ def _bound_actions(action: Action) -> dict[tuple, Action]:
 
 
 def _where_holds(action: Action, binding: Binding) -> bool:
+    if not action.where:
+        return True
+
     from analint.validator.rule_checker import evaluate
+    from analint.validator.structural import _check_pred_nodes, _collect_field_refs
 
     predicates = [_subst_pred(where, binding) for where in action.where]
     if any(_contains_present(predicate) for predicate in predicates):
@@ -364,6 +377,15 @@ def _where_holds(action: Action, binding: Binding) -> bool:
             f"action '{action.id or action.name}': Present(...) is state-dependent "
             f"and cannot be used in where=; put it in pre="
         )
+    for predicate in predicates:
+        findings = _check_pred_nodes(predicate, f"action:{action.id or action.name}")
+        if findings:
+            raise TypeError(findings[0].message)
+        if _collect_field_refs(predicate):
+            raise TypeError(
+                f"action '{action.id or action.name}': field reads are state-dependent "
+                f"and cannot be used in where=; put them in pre="
+            )
     return all(evaluate(predicate, {}) for predicate in predicates)
 
 
@@ -392,6 +414,11 @@ def _contains_present(pred: Predicate) -> bool:
 def _operand_contains_present(operand: Any) -> bool:
     if isinstance(operand, BoolValue):
         return _contains_present(operand.predicate)
+    if isinstance(operand, _If):
+        condition = operand.condition
+        return (isinstance(condition, Predicate) and _contains_present(condition)) or any(
+            _operand_contains_present(arm) for arm in operand.arms
+        )
     if isinstance(operand, _Lookup):
         return _operand_contains_present(operand.selector)
     if isinstance(operand, _Count):

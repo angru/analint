@@ -151,7 +151,11 @@ def _referenced_model(roots: list[Any]) -> tuple[list[type], list[type], list[Sc
         if isinstance(obj, FieldDescriptor):
             add_type(obj.entity_cls)
             continue
-        if isinstance(obj, (Entity, Event)):
+        if isinstance(obj, Event):
+            add_type(type(obj))
+            stack.extend(reversed(list(obj.__dict__.values())))
+            continue
+        if isinstance(obj, Entity):
             add_type(type(obj))
             # a scoped snapshot carries its InstanceRef; field values are data
             stack.append(obj.__dict__.get("_analint_instance_ref"))

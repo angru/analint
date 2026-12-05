@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Parameterized action `where=` clauses reject state-dependent field reads. Use `pre=` for those conditions. (#120)
 - World invariants are now pure checks: invariant-violating states (including
   roots) expand normally without pruning states or altering query verdicts, and
   invariants report one shortest violation and one shortest evaluation error per
@@ -28,6 +29,8 @@ All notable changes to this project are documented here. The format is based on
   goal states), across sliced, whole-model, and `--fast` symbolic engines,
   reporting `query.vacuous` on a complete empty scope and
   `query.evaluation_error` on selector evaluation failures. (#117)
+- `If(condition, then_value, else_value)` adds lazy, typed conditional value
+  expressions to the DSL, with slicing, symbolic checking and TLA+ export. (#120)
 
 - `analint check --fast` and `validate(..., fast=True)` opt into exact symbolic
   verification for finite slices. The optional native core builds on first use,

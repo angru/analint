@@ -2097,7 +2097,7 @@ def _query_contexts(exp: Exploration, predicate: Predicate, required: frozenset)
 
 def _scan_states(exp: Exploration, predicate: Predicate, *, collect_matches: bool = False) -> _Scan:
     scan = _Scan()
-    required = frozenset(field_context_key(ref) for ref in _collect_field_refs(predicate))
+    required = frozenset(field_context_key(ref) for ref in _collect_field_refs(predicate, {}))
     check = None
     contexts = _query_contexts(exp, predicate, required)
     for idx, (key, ctx) in enumerate(zip(exp.order, contexts, strict=True)):
@@ -2284,7 +2284,7 @@ def _eval_reachable(
 
 def _eval_always(query: AlwaysHolds, qid: str, exp: Exploration) -> QueryResult:
     text = query.label or _describe(query.predicate)
-    refs = _collect_field_refs(query.predicate)
+    refs = _collect_field_refs(query.predicate, {})
     applicable = 0
     errors: list[str] = []
     for key in exp.order:

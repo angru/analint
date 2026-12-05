@@ -7,6 +7,7 @@ from analint.models.conditional import _If
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr, floor_divide
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.predicate import (
     Predicate,
     _And,
@@ -46,6 +47,18 @@ from analint.models.value import is_literal_operand
 Context = dict[Any, Any]
 
 
+class _ChangeContext(dict):
+    def __init__(self, current: Context, previous: _ChangeContext | None = None) -> None:
+        super().__init__(current)
+        self.previous = self if previous is None else previous
+
+
+def _before(context: Context) -> Context:
+    if not isinstance(context, _ChangeContext):
+        raise UnsupportedPredicateError("Old is only valid in Action.ensures")
+    return context.previous
+
+
 class UnsupportedPredicateError(TypeError):
     """An object that is not a known predicate node reached the evaluator.
 
@@ -65,6 +78,8 @@ def resolve(
     bindings: dict[Bound, Any] | None = None,
 ) -> Any:
     bindings = bindings or {}
+    if isinstance(operand, _Old):
+        return resolve(operand.operand, _before(context), bindings)
     if isinstance(operand, BoolValue):
         return evaluate(operand.predicate, context, bindings)
     if isinstance(operand, _If):
@@ -217,6 +232,12 @@ def compile_predicate(pred: Predicate) -> Any:
     return lambda ctx: compiled(ctx, {})
 
 
+def compile_ensure(pred: Predicate) -> Any:
+    """Compile f(pre, post), keeping the ordinary evaluator's lazy semantics."""
+    compiled = _compile_pred(pred)
+    return lambda pre, post: compiled(_ChangeContext(post, _ChangeContext(pre)), {})
+
+
 def compile_operand(operand: Any) -> Any:
     """Compile a value expression, preserving resolve's fallback and errors."""
     compiled = _compile_operand(operand)
@@ -284,6 +305,9 @@ def _compile_pred(pred: Any) -> Any:
 
 
 def _compile_operand(operand: Any) -> Any:
+    if isinstance(operand, _Old):
+        inner = _compile_operand(operand.operand)
+        return lambda ctx, b: inner(_before(ctx), b)
     if isinstance(operand, BoolValue):
         return _compile_pred(operand.predicate)
     if isinstance(operand, _If):

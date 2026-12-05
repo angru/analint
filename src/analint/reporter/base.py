@@ -79,6 +79,9 @@ class Code(StrEnum):
     FIELD_CONSTRAINT = "transition.field_constraint"
     UNDECLARED_LIFECYCLE_EDGE = "transition.undeclared_lifecycle_edge"
     POSTCONDITION_VIOLATED = "transition.postcondition_violated"
+    ENSURE_VIOLATED = "transition.ensure_violated"
+    ENSURE_EVALUATION_ERROR = "transition.ensure_evaluation_error"
+    ENSURE_NOT_CHECKED = "transition.ensure_not_checked"
     # exploration
     ACTION_EXCLUDED = "exploration.action_excluded"
     UNSUPPORTED_VALUE = "exploration.unsupported_value"
@@ -255,8 +258,10 @@ class ValidationResult:
         """A query that hit max_states or could not be assessed proved nothing —
         it must not read as green."""
         open_statuses = (QueryStatus.INCONCLUSIVE, QueryStatus.NOT_CHECKED)
-        return any(qr.status in open_statuses for qr in self.query_results) or any(
-            ir.status in open_statuses for ir in self.invariant_results
+        return (
+            any(qr.status in open_statuses for qr in self.query_results)
+            or any(ir.status in open_statuses for ir in self.invariant_results)
+            or any(f.code == Code.ENSURE_NOT_CHECKED for f in self.exploration_findings)
         )
 
     @property

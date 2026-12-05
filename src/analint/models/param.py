@@ -38,6 +38,7 @@ from analint.models.entity import FieldDescriptor
 from analint.models.expr import Expr, _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.predicate import (
     Predicate,
     _And,
@@ -241,6 +242,8 @@ class ParamField(Symbolic):
 
 def _resolve(operand: Any, binding: Binding) -> Any:
     """Substitute a binding into an operand; non-param operands pass through."""
+    if isinstance(operand, _Old):
+        return _Old(_resolve(operand.operand, binding))
     if isinstance(operand, BoolValue):
         return BoolValue(_subst_pred(operand.predicate, binding))
     if isinstance(operand, _If):
@@ -464,6 +467,7 @@ def bind_action(action: Action, binding: Binding) -> Action:
         family=action.id,
         pre=[_subst_pred(p, binding) for p in action.pre],
         post=[_subst_pred(p, binding) for p in action.post],
+        ensures=[_subst_pred(p, binding) for p in action.ensures],
         effect=[_subst_effect(e, binding) for e in action.effect],
         emits=[_subst_emit(e, binding) for e in action.emits],
         tags=list(action.tags),
@@ -474,7 +478,7 @@ def bind_action(action: Action, binding: Binding) -> Action:
     if cached is not None:
         # Keep loader-assigned ids and established family labels stable, as on
         # the old memo-hit path. Only derived semantic/metadata fields refresh.
-        for name in ("pre", "post", "effect", "emits", "name", "description", "tags"):
+        for name in ("pre", "post", "ensures", "effect", "emits", "name", "description", "tags"):
             setattr(cached, name, getattr(concrete, name))
         cached._bindings = concrete._bindings
         _refresh_bound_id(action, key, cached)

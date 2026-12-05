@@ -19,7 +19,7 @@ from analint.validator.explorer import (
     cover_actions,
     state_key,
 )
-from analint.validator.kernel import Outcome
+from analint.validator.kernel import EnsurePlan, Outcome, ensure_witness
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import Slice, SliceAnalysis, _Unsliceable, _value
 from analint.validator.structural import _collect_field_refs, _describe
@@ -404,6 +404,44 @@ class FastRun:
         if graph.summary is None:
             graph.summary = _summarize(graph)
         return graph.summary
+
+    def ensure(
+        self, plan: EnsurePlan, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
+    ) -> list[Finding] | None:
+        action = plan.action
+
+        def decide(graph: Graph) -> list[Finding]:
+            if graph.excluded:
+                raise Unsupported("change rule depends on excluded actions")
+            transition = next(t for t in graph.transitions if t.action is action)
+            if not transition.gate:
+                return []
+            assert transition.post is not None
+            bdd = graph.bdd
+            yes, no = transition.post.predicate(plan.predicate)
+            enabled = bdd.both(graph.reached, transition.gate)
+            findings = []
+            for code, mask in (
+                (Code.ENSURE_VIOLATED, no),
+                (Code.ENSURE_EVALUATION_ERROR, bdd.either(yes, no) ^ 1),
+            ):
+                target = bdd.both(enabled, mask)
+                if not target:
+                    continue
+                witness = graph.witness(target)
+                replay = graph.replay_step(action, witness.context)
+                if replay.outcome is not Outcome.ACCEPTED or replay.post_context is None:
+                    raise ReplayError(f"kernel rejected change-rule edge {action.id}")
+                finding = plan.check(witness.context, replay.post_context)
+                if finding is None or finding.code != code:
+                    raise ReplayError(f"change rule #{plan.index + 1} evaluated differently")
+                findings.append(
+                    ensure_witness(finding, action, witness.trace, origin=_origin(graph, witness))
+                )
+            return findings
+
+        attempt = self._run(analysis, piece, initials, f"action:{action.id}", decide, whole=False)
+        return attempt[0] if attempt is not None else None
 
     def invariant(
         self,

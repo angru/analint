@@ -35,7 +35,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable
 from copyreg import dispatch_table
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from enum import Enum, EnumType
 from itertools import chain
@@ -58,7 +58,13 @@ from analint.models.scope import (
     present_snapshot,
 )
 from analint.reporter.base import Code, Finding, Severity
-from analint.validator.rule_checker import compile_operand, compile_predicate, evaluate, resolve
+from analint.validator.rule_checker import (
+    compile_ensure,
+    compile_operand,
+    compile_predicate,
+    evaluate,
+    resolve,
+)
 from analint.validator.structural import (
     _asserted_present,
     _collect_field_refs,
@@ -113,9 +119,9 @@ def _at(trace: list[str] | None) -> str:
     return f" [at: {_trace_str(trace)}]" if trace is not None else ""
 
 
-def _after(action: Action, trace: list[str] | None) -> str:
+def _after(action: Action, trace: list[str] | None, *, origin: str = "") -> str:
     """Trace suffix naming the state reached by firing the action."""
-    return f" [after: {_trace_str([*trace, action.id])}]" if trace is not None else ""
+    return f" [after: {origin}{_trace_str([*trace, action.id])}]" if trace is not None else ""
 
 
 @dataclass(frozen=True)
@@ -299,12 +305,16 @@ def step(
     trace: list[str] | None = None,
     explain: bool = True,
     plan: _Plan | None = None,
+    check_ensures: bool = True,
 ) -> TransitionResult:
     """Evaluate one transition. See module docstring for outcome semantics.
 
     ``trace`` is the action-id path that reached ``context``; when given, defect
     findings are decorated with it so a counterexample reads end-to-end. Pass
     ``None`` (the default) for a single, context-free transition.
+
+    Graph construction can pass ``check_ensures=False`` to assess the rules
+    separately on their own reachability slices.
 
     ``explain=False`` skips building the reason of a REJECTED outcome (the
     explorer discards it); outcomes and defect findings are unchanged.
@@ -454,14 +464,52 @@ def step(
     if emit_defect is not None:
         return _entered(emit_defect)
 
+    findings = []
+    if check_ensures:
+        for index in range(len(action.ensures)):
+            finding = EnsurePlan(action, index).check(context, post)
+            if finding is not None:
+                findings.append(ensure_witness(finding, action, trace))
     return TransitionResult(
         Outcome.ACCEPTED,
         post_context=post,
+        findings=findings,
         emitted=emitted,
         pre_context=context,
         entered=True,
         custom_copy=custom_copy,
     )
+
+
+class EnsurePlan:
+    def __init__(self, action: Action, index: int) -> None:
+        self.action = action
+        self.index = index
+        self.predicate = action.ensures[index]
+        self.holds = compile_ensure(self.predicate)
+
+    def check(self, pre: dict, post: dict) -> Finding | None:
+        try:
+            if self.holds(pre, post):
+                return None
+        except Exception as exc:
+            code = Code.ENSURE_EVALUATION_ERROR
+            message = f"evaluation error: {exc}"
+        else:
+            code = Code.ENSURE_VIOLATED
+            message = "violated"
+        return Finding(
+            Severity.ERROR,
+            f"action:{self.action.id}",
+            f"ensures #{self.index + 1} {message} ({_describe(self.predicate)})",
+            code,
+        )
+
+
+def ensure_witness(
+    finding: Finding, action: Action, trace: list[str] | None, *, origin: str = ""
+) -> Finding:
+    return replace(finding, message=f"{finding.message}{_after(action, trace, origin=origin)}")
 
 
 def _silently_rejected() -> TransitionResult:

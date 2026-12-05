@@ -108,7 +108,7 @@ def _action_reads(spec: Spec, action: Action) -> set[Var]:
     """
     reads: set[Var] = set()
     frozen: set[Any] = set()
-    for pred in [*action.pre, *action.post]:
+    for pred in [*action.pre, *action.post, *action.ensures]:
         _pred_vars(pred, reads)
     for effect in action.effect:
         if isinstance(effect, (Set, Add, Subtract)) and is_field_ref(effect.field):
@@ -393,6 +393,7 @@ def _action_contract(action: Action) -> dict:
         "pre": [_describe(p) for p in action.pre],
         "effect": [_effect_str(e) for e in action.effect],
         "post": [_describe(p) for p in action.post],
+        "ensures": [_describe(p) for p in action.ensures],
         "emits": [_emit_str(e) for e in action.emits],
         "tags": list(action.tags),
     }

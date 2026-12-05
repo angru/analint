@@ -17,6 +17,7 @@ from analint.loader.python_loader import (
     load_path,
     resolve_entry,
 )
+from analint.models.action import Action
 from analint.models.invariant import Invariant
 from analint.models.query import query_budget
 from analint.models.root import Query, Spec
@@ -34,7 +35,9 @@ from analint.validator.selection import SelectionError, select_checks
 from analint.validator.structural import validate_structural
 
 if TYPE_CHECKING:
+    from analint.backends.fast.check import FastRun
     from analint.validator.explorer import Exploration
+    from analint.validator.slicing import SliceAnalysis
 
 
 def build_spec(path: Path, extra: Path | None = None) -> tuple[Spec | None, list, list[LoadError]]:
@@ -323,8 +326,9 @@ def _run_checks(
 
     work = current_work.get()
     selection = select_checks(spec, checks, scenario_ids, tags)
+    rule_actions = tuple(action for action in spec.actions if action.ensures)
     fast_run = None
-    if fast and (selection.invariants or selection.queries):
+    if fast and (selection.invariants or selection.queries or rule_actions):
         from analint.backends.fast.check import FastRun
         from analint.backends.fast.native import NativeUnavailable, load
 
@@ -400,7 +404,7 @@ def _run_checks(
 
     canonical_initials: list | None = None
     canonical_error: str | None = None
-    if spec.initial is not None or selection.invariants:
+    if spec.initial is not None or selection.invariants or rule_actions:
         canonical_initials, canonical_error = build_canonical_initials(spec)
     if spec.initial is not None and canonical_initials is None:
         result.exploration_findings.append(
@@ -681,6 +685,66 @@ def _run_checks(
             ),
         )
 
+    if rule_actions:
+        from analint.validator.slicing import SliceAnalysis
+
+        rule_analysis = analysis if analysis is not None else SliceAnalysis(spec)
+        # Each (action, root set) gets the largest applicable budget. Scope the
+        # action under test, then close its slice over all needed dependencies.
+        all_rules = {id(action) for action in rule_actions}
+        canonical_actions = all_rules
+        if verification_scope is not None:
+            canonical_actions = {
+                id(a) for a in verification_scope.actions_for(verification_scope.pieces)
+            }
+            canonical_actions.update(id(scenario.action) for scenario in selection.scenarios)
+            canonical_actions.update(
+                id(step)
+                for flow in selection.flows
+                for step in flow.steps
+                if isinstance(step, Action)
+            )
+        root_runs = [
+            (
+                "canonical roots",
+                canonical_initials,
+                max_states or spec.max_states,
+                canonical_actions,
+            )
+        ]
+        for query, (initials, _), _, _ in query_runs:
+            actions = (
+                {id(a) for a in verification_scope.actions_for([f"query:{query.id}"])}
+                if verification_scope is not None
+                else all_rules
+            )
+            root_runs.append(
+                (
+                    f"query:{query.id}",
+                    initials,
+                    query_budget(query, spec.max_states, max_states),
+                    actions,
+                )
+            )
+        invariant_actions = (
+            {
+                id(a)
+                for a in verification_scope.actions_for(
+                    f"invariant:{inv.id}" for inv in selection.invariants
+                )
+            }
+            if verification_scope is not None
+            else all_rules
+        )
+        for query, initials, budget in own_roots.values():
+            root_runs.append((f"query:{query.id}", initials, budget, invariant_actions))
+
+        result.exploration_findings.extend(
+            _check_change_rules(
+                rule_actions, rule_analysis, root_runs, sliced=sliced, fast_run=fast_run
+            )
+        )
+
     if fast_run is not None:
         result.exploration_findings.extend(fast_run.warnings)
 
@@ -719,6 +783,57 @@ def _run_checks(
     )
 
     return result
+
+
+def _check_change_rules(
+    actions: tuple[Action, ...],
+    analysis: SliceAnalysis,
+    root_runs: list[tuple[str, list[dict] | None, int, set[int]]],
+    *,
+    sliced: bool,
+    fast_run: FastRun | None,
+) -> list[Finding]:
+    from analint.validator.explorer import explore_ensure
+    from analint.validator.kernel import EnsurePlan
+
+    work = current_work.get()
+    findings = []
+    for action in actions:
+        runs: dict[tuple, tuple[str, list[dict] | None, int]] = {}
+        for source, initials, budget, scope in root_runs:
+            if id(action) not in scope:
+                continue
+            key = analysis.roots_key(initials) if initials is not None else (source,)
+            if key not in runs or runs[key][2] < budget:
+                runs[key] = (source, initials, budget)
+        for index, predicate in enumerate(action.ensures):
+            plan = EnsurePlan(action, index)
+            piece = analysis.ensure_slice(action, predicate) if sliced else analysis.whole
+            reported: dict[Code, Finding] = {}
+            for source, initials, budget in runs.values():
+                if work is not None:
+                    work.phase = "change_rules"
+                    work.root_source = source
+                checked = None
+                if initials is not None and fast_run is not None:
+                    checked = fast_run.ensure(plan, analysis, piece, initials)
+                complete = checked is not None
+                if checked is None and initials is not None:
+                    checked, complete = explore_ensure(analysis, piece, initials, budget, plan)
+                for finding in checked or ():
+                    if finding.code not in reported:
+                        reported[finding.code] = replace(
+                            finding, message=f"{source}: {finding.message}"
+                        )
+                if not complete and Code.ENSURE_NOT_CHECKED not in reported:
+                    reported[Code.ENSURE_NOT_CHECKED] = Finding(
+                        Severity.WARNING,
+                        f"action:{action.id}",
+                        f"{source}: ensures #{index + 1} coverage is incomplete",
+                        Code.ENSURE_NOT_CHECKED,
+                    )
+            findings.extend(reported.values())
+    return findings
 
 
 def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> InvariantResult:

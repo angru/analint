@@ -21,6 +21,9 @@ class Action(BaseModel):
     simultaneously: every right-hand side is evaluated against the pre-state,
     and the order of the list carries no meaning.
 
+    Change rules in `ensures` check accepted edges and can read their pre-state
+    through `Old`. Violations leave the edge available to other checks.
+
     Behavioural fields. `pre`, `post`, `effect` and `emits` carry behaviour — they
     are evaluated, applied and materialised by the kernel. Event causality is
     realised through state, not through a dispatch primitive.
@@ -41,6 +44,7 @@ class Action(BaseModel):
     description: str = ""
     pre: list[Predicate] = Field(default_factory=list)
     post: list[Predicate] = Field(default_factory=list)
+    ensures: list[Predicate] = Field(default_factory=list)
     effect: list[Effect] = Field(default_factory=list)
     emits: list[type[Event] | Event] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
@@ -59,7 +63,7 @@ class Action(BaseModel):
         default=None
     )
 
-    @field_validator("emits", "pre", "post", "effect", "params", "where", mode="before")
+    @field_validator("emits", "pre", "post", "ensures", "effect", "params", "where", mode="before")
     @classmethod
     def _listify(cls, v: Any) -> Any:
         if v is None:
@@ -68,7 +72,7 @@ class Action(BaseModel):
             return [v]
         return v
 
-    @field_validator("pre", "post", "where", mode="before")
+    @field_validator("pre", "post", "ensures", "where", mode="before")
     @classmethod
     def _normalize_predicates(cls, value: Any) -> Any:
         if value is None:

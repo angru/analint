@@ -26,7 +26,7 @@ The overall verdict includes all of these stages.
 | `-t, --tag TAG` | Filter scenarios by tag; repeat for multiple tags |
 | `--strict` | Warnings fail the run |
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
-| `--max-states N` | Override canonical and query budgets with a positive integer |
+| `--max-states N` | Override canonical, query and change-rule budgets with a positive integer |
 | `--no-slice` | Use whole-model exploration instead of property slices |
 | `--fast` | Try exact symbolic exploration with the optional native BDD engine |
 | `--tlc` | Hand supported INCONCLUSIVE properties to TLC |
@@ -35,6 +35,13 @@ The overall verdict includes all of these stages.
 
 Scenario/tag filters select scenario execution; they do not turn the command
 into a scenario-only validation that skips invariants, flows or queries.
+
+Action `ensures` rules have their own reachability checks. A violation or
+evaluation error is reported under `exploration` at `action:<id>`, with the
+action path through the offending edge. Use `--fast` to try symbolic rule
+checking. Incomplete coverage reports `transition.ensure_not_checked` and
+prevents an overall PASS. TLC can decide supported state properties while
+change-rule coverage remains incomplete.
 
 ### Exact symbolic checks
 
@@ -337,6 +344,7 @@ and it never appears in a failed scenario. Verdicts and statuses are unchanged.
 | `model.` | `model.unloaded_file`, `model.orphan`, `model.canonical_initial_error` |
 | `transition.` (rejections) | `transition.pre_failed`, `transition.pre_not_applicable`, `transition.presence_rejected`, `transition.terminal_locked` |
 | `transition.` (model defects) | `transition.evaluation_error`, `transition.field_constraint`, `transition.undeclared_lifecycle_edge`, `transition.postcondition_violated` |
+| `transition.` (change rules) | `transition.ensure_violated`, `transition.ensure_evaluation_error`, `transition.ensure_not_checked` |
 | `exploration.` | `exploration.action_excluded`, `exploration.unsupported_value` |
 | `invariant.` | `invariant.violated`, `invariant.evaluation_error`, `invariant.not_checked` |
 | `scenario.` | `scenario.expected_rejection`, `scenario.not_rejected`, `scenario.then_failed`, `scenario.then_evaluation_error`, `scenario.event_not_emitted` |
@@ -361,7 +369,8 @@ analint show action redeem_code -p examples/oauth/
 
 `show [KIND] [NAME] --path PATH` always returns JSON. Without arguments it
 returns the `analint.overview/v1` model inventory. With a kind it lists ids;
-with a kind and name it returns details using `analint.show/v1`.
+with a kind and name it returns details using `analint.show/v1`. Action details
+include the declared `ensures` expressions.
 
 Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle`,
 `flow`, `scenario` and `contract`. Singular and plural kinds work for id lists,
@@ -540,7 +549,7 @@ The following table applies to **check**:
 | `1` | FAIL: findings, failed scenarios/flows/properties, or strict warnings |
 | `2` | CLI usage error, such as an invalid option or format |
 | `3` | Spec failed to load or no root spec was found |
-| `4` | INCONCLUSIVE, including an unchecked invariant preventing PASS |
+| `4` | INCONCLUSIVE, including an unchecked invariant or action change rule |
 
 For show, affects, trace and explore, a successful response means the inspection
 operation ran; inspect the returned data to interpret verification results.

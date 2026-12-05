@@ -11,6 +11,7 @@ from analint.models.entity import all_fields
 from analint.models.expr import Expr, _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
+from analint.models.old import _Old
 from analint.models.predicate import (
     Predicate,
     _And,
@@ -270,6 +271,8 @@ def bind_predicate(pred: Predicate, variable: Bound, instance: InstanceRef) -> P
 
 
 def bind_operand(operand: Any, variable: Bound, instance: InstanceRef) -> Any:
+    if isinstance(operand, _Old):
+        return _Old(bind_operand(operand.operand, variable, instance))
     if isinstance(operand, BoolValue):
         return BoolValue(bind_predicate(operand.predicate, variable, instance))
     if isinstance(operand, _If):

@@ -36,7 +36,7 @@ src/analint/
     predicate.py            ← _Eq, _Gte, _Implies … dataclasses + And/Or/Not/Implies factories
     invariant.py            ← Invariant dataclass (world-level constraint)
     initial.py              ← Initial relation over finite field domains
-    action.py               ← Action (pre / effect / post / emits / by)
+    action.py               ← Action (pre / effect / post / ensures / emits)
     effect.py               ← Set, Subtract, Add, Create, Delete effects
     lifecycle.py            ← Lifecycle with a transition mapping and terminal states
     scenario.py             ← Scenario, Expect enum
@@ -110,6 +110,13 @@ DSL predicate, boolean field or boolean literal. Traverse all three children
 for binding, structure, slices and cache identity. Applicability leaves reads
 in the arms to evaluation. Keep compiled evaluation, symbolic true/false
 masks and TLC branch-local presence guards aligned with the interpreter.
+
+`Action.ensures` checks accepted edges, with ordinary reads in the final
+post-state and `Old(expr)` reads in the pre-state. `Old` is legal only there.
+Evaluate both snapshots lazily without implicit applicability checks. Guard
+optional data with presence predicates in the appropriate snapshot. Violations
+and evaluation errors fail scenarios and flows while allowing the flow to
+continue through the accepted edge.
 
 ### Evaluation model
 
@@ -260,6 +267,15 @@ own slice for defect parity and DeadActions. Do not regress:
   (`verify_invariants`/`run_query` report the exploration each result was
   decided on via `explorations=`), so it traces the slice `check` decided on
   (`--no-slice` for the whole model).
+
+**Action change rules.** Check canonical roots and the roots of selected
+reachability checks within action scope. Close each rule's slice over its reads
+and the action's dependencies, including presence and terminal locks. Rule-only
+reads never enter query slices. Stock checks inspect each accepted edge before
+state deduplication, including self-loops. Fast searches enabled source states
+and replays the final edge through the kernel. A capped or unsupported rule
+check reports `transition.ensure_not_checked` and prevents PASS. TLC decides
+state properties and leaves any remaining change-rule coverage incomplete.
 
 **TLC backend (research/36 R6).** `check --tlc` exports each check left
 INCONCLUSIVE to TLA+ on the slice analint used and lets TLC decide it

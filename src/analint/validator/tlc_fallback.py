@@ -239,7 +239,7 @@ def _invariant_origin(
     for root, number in zip(roots, numbers, strict=True):
         ctx = root
         for aid in trace:
-            transition = step(spec, actions[aid], ctx)
+            transition = step(spec, actions[aid], ctx, check_ensures=False)
             if transition.outcome is not Outcome.ACCEPTED:
                 break
             assert transition.post_context is not None

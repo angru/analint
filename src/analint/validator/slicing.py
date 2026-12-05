@@ -473,6 +473,7 @@ class SliceAnalysis:
         # query's roots another query's exploration).
         self._legal: dict[int, tuple[dict, bool]] = {}  # root ctx -> expanded by full model
         self._roots_keys: dict[int, tuple[list, tuple]] = {}
+        self.symbolic: dict[tuple, list[tuple[Slice, Any]]] = {}
         # (roots, budget) -> [(slice, exploration)] explored in this run
         self.explored: dict[tuple, list] = {}
         self.retain_derived_graphs = True
@@ -877,7 +878,10 @@ class SliceAnalysis:
         unconstrained one whose invariants were not all proven may have run
         past a state the whole model would not expand."""
         return [
-            exp for runs in self.explored.values() for piece, exp in runs if self.is_exact(piece)
+            exp
+            for runs in (*self.explored.values(), *self.symbolic.values())
+            for piece, exp in runs
+            if self.is_exact(piece)
         ]
 
     def sliced_spec(self, piece: Slice) -> Spec:

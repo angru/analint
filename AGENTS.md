@@ -65,6 +65,7 @@ src/analint/
   backends/
     tla.py                  ← TLA+ export of a (sliced) model mirroring the kernel exactly
     tlc.py                  ← locate Java + TLC jar, run TLC, parse verdict/trace
+    fast/                   ← opt-in BDD saturation, finite circuits, native loader and replay
 
   reporter/                 ← Finding/ScenarioResult/ValidationResult, terminal + JSON output
 
@@ -265,6 +266,14 @@ bounds, lifecycle edges, pruning) needs the same change in `backends/tla.py`.
 slices, and verdicts and traces equal to full-budget analint. It skips without
 Java or a TLC jar (`ANALINT_TLC_JAR`, else Quint's Apalache jar).
 
+**Symbolic backend (`check --fast`).** Use the default sliced check as the
+reference. An invariant-clean whole graph can serve multiple checks when
+sliced root projection preserves lock behavior. Keep the symbolic circuits in
+`backends/fast/` equivalent to the kernel and rule checker. Unsupported values,
+node or time limits, and failed kernel replays fall back per check. Label only
+symbolic results with `backend: "fast"`. The wheel ships the C source and builds
+the core into a private, per-user cache on demand.
+
 ### Bounded multiplicity
 
 `Scope(EntityClass, keys=[...])` declares a fixed finite universe. Each key
@@ -342,6 +351,10 @@ nothing else. Dedup of instances is **by object identity** (`id(obj)`), never
 
 ## Key design decisions
 
+- analint has no outside users yet, so backward compatibility is not a
+  constraint. Fix inconsistent stock behavior or file an issue instead of
+  preserving it. Propose changes that make the DSL more declarative, and keep
+  its declarative semantics in every change.
 - **Effects are facts, not commands** — simultaneous semantics, RHS on pre-state, two effects on one field = structural error. Don't make them sequential. (research/07)
 - **No `BusinessRule`/`RuleType` wrappers** — preconditions are plain predicates in `pre=`, world constraints are `Invariant(...)`. Placement *is* the semantics.
 - **No pydantic for Entity/Event/predicates/effects/Invariant/Lifecycle** — metaclass conflict / unnecessary; pydantic only for `Action`, `Scenario`, `Spec`.

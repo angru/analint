@@ -179,7 +179,10 @@ class VerificationScope:
         runs = [(key, exp) for key, exp in cache.items()]
         covered = {a.id for a in self.spec.actions} if runs else set()
         if analysis is not None:
-            for (roots, budget), entries in analysis.explored.items():
+            for (roots, budget), entries in (
+                *analysis.explored.items(),
+                *analysis.symbolic.items(),
+            ):
                 for piece, exp in entries:
                     if analysis.is_exact(piece):
                         runs.append(((tuple(dict.fromkeys(roots)), budget), exp))

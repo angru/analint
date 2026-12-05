@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `analint check --fast` and `validate(..., fast=True)` opt into exact symbolic
+  verification for finite slices. The optional native core builds on first use,
+  replays witnesses through the kernel, and falls back per slice to the standard
+  checker.
+
 ## [0.4.0] — 2026-12-04
 
 ### Added

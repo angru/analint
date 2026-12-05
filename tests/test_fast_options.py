@@ -1,0 +1,394 @@
+"""Entry-point and fallback guarantees for the optional symbolic backend."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from random import Random
+from time import sleep
+
+import pytest
+from typer.testing import CliRunner
+
+from analint import (
+    Action,
+    Add,
+    AlwaysHolds,
+    And,
+    DeadActions,
+    Entity,
+    Event,
+    Field,
+    Invariant,
+    Lifecycle,
+    NoDeadEnd,
+    Reachable,
+    Set,
+    Spec,
+    Unreachable,
+)
+from analint.backends.fast.circuits import Circuits
+from analint.backends.fast.native import BDD, Unsupported, load
+from analint.cli import app
+from analint.reporter.base import Code
+from analint.validator import explorer
+from analint.validator.engine import validate, validate_spec
+from analint.validator.selection import SelectionError
+
+CLOAK = Path(__file__).parent.parent / "examples" / "cloak"
+
+
+def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("CC", str(tmp_path / "missing-compiler"))
+    requested = ["win_is_reachable"]
+    result = validate(CLOAK, fast=True, checks=requested)
+    stock = validate(CLOAK, checks=requested)
+    assert [(q.query_id, q.status, q.backend) for q in result.query_results] == [
+        (q.query_id, q.status, q.backend) for q in stock.query_results
+    ]
+    assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
+
+
+def test_fast_selection_and_incompatible_options():
+    requested = ["win_is_reachable"]
+    result = validate(CLOAK, fast=True, checks=requested)
+    assert [(q.query_id, q.status, q.backend) for q in result.query_results] == [
+        ("win_is_reachable", "PASS", "fast")
+    ]
+    with pytest.raises(SelectionError, match="incompatible"):
+        validate(CLOAK, fast=True, sliced=False)
+    for option in ("--no-slice", "--tlc", "--cache", "--explain-recovery"):
+        cli = CliRunner().invoke(app, ["check", str(CLOAK), "--fast", option])
+        assert cli.exit_code == 2
+
+
+def test_fast_respects_slice_root_deduplication_across_a_terminal_lock():
+    class Ticket(Entity):
+        phase: str = Lifecycle(
+            initial="open", transitions={"open": ["closed"]}, terminal=["closed"]
+        )
+        pages: int = Field(0, ge=0, le=1, saturate=True)
+
+    query = Reachable(
+        Ticket.pages == 1, id="written", given_any=[[Ticket()], [Ticket(phase="closed")]]
+    )
+    spec = Spec(
+        id="tickets",
+        name="Tickets",
+        actions=[Action(id="write", effect=[Add(Ticket.pages, 1)])],
+        queries=[query],
+    )
+    [result] = validate_spec(spec, fast=True).query_results
+    assert result.status == validate_spec(spec).query_results[0].status == "PASS"
+    assert result.backend == "fast"
+
+
+def test_failed_symbolic_witness_replay_uses_stock(monkeypatch):
+    from analint.backends.fast.graph import Graph
+    from analint.backends.fast.native import ReplayError
+
+    def broken_replay(*args, **kwargs):
+        raise ReplayError("injected replay failure")
+
+    monkeypatch.setattr(Graph, "_replay", broken_replay)
+    result = validate(CLOAK, fast=True, checks=["win_is_reachable"])
+    [query] = result.query_results
+    assert (query.status, query.backend) == ("PASS", None)
+    assert any(f.code is Code.FAST_REPLAY_FAILED for f in result.exploration_findings)
+
+
+def _statuses(result):
+    return {
+        **{item.invariant_id: item.status for item in result.invariant_results},
+        **{item.query_id: item.status for item in result.query_results},
+    }
+
+
+def test_fast_fallback_requires_real_firing_for_dead_actions():
+    class Parcel(Entity):
+        price: float = 0.5
+        shipped: int = Field(0, ge=0, le=5)
+        attempts: int = Field(0, ge=0, le=5)
+
+    ship = Action(
+        id="ship",
+        pre=[Parcel.attempts == 2, Parcel.shipped < 5],
+        effect=[Add(Parcel.shipped, 1)],
+    )
+    bump = Action(
+        id="bump",
+        pre=[Parcel.price < 0.7, Parcel.attempts < 5],
+        effect=[Set(Parcel.price, 1.5), Add(Parcel.attempts, 1)],
+    )
+    spec = Spec(
+        id="parcels", name="Parcels", actions=[ship, bump], queries=[DeadActions(id="dead")]
+    )
+    assert (
+        _statuses(validate_spec(spec))
+        == _statuses(validate_spec(spec, fast=True))
+        == {"dead": "FAIL"}
+    )
+
+
+@pytest.mark.parametrize("with_query", [False, True])
+def test_fast_falls_back_when_an_excluded_action_prevents_a_decision(with_query):
+    class Job(Entity):
+        value: int = Field(0, ge=0, le=2, saturate=True)
+        tries: int = 0
+        done: bool = False
+
+    class Paid(Event):
+        amount: int = 0
+
+    pay = Action(id="pay", pre=[Paid.amount == 1], effect=[Add(Job.value, 1)])
+    retry = Action(id="retry", pre=[Job.tries < 3], effect=[Add(Job.value, 1), Add(Job.tries, 1)])
+    inv = Invariant(And(Job.tries < 5, Job.done == False), id="bounded")  # noqa: E712
+    queries = [Reachable(Job.done == True, id="finishes")] if with_query else []  # noqa: E712
+    spec = Spec(id="jobs", name="Jobs", actions=[pay, retry], invariants=[inv], queries=queries)
+    expected = {"bounded": "PASS", **({"finishes": "FAIL"} if with_query else {})}
+    stock, fast = validate_spec(spec), validate_spec(spec, fast=True)
+    assert _statuses(stock) == _statuses(fast) == expected
+    assert fast.invariant_results[0].backend is None
+
+
+def test_fast_selected_unsupported_safety_proof_uses_stock(monkeypatch):
+    from analint.validator import safety
+
+    class Counter(Entity):
+        value: int = Field(0, ge=0, le=2)
+
+    spec = Spec(
+        id="count",
+        name="Count",
+        actions=[Action(id="up", pre=[Counter.value < 2], effect=[Add(Counter.value, 1)])],
+        invariants=[Invariant(Counter.value <= 2, id="bounded")],
+        queries=[AlwaysHolds(Counter.value < (1 << 1025), id="safe")],
+    )
+    stock = validate_spec(spec, checks=["safe"])
+    calls = []
+    prove_query = safety.prove_query
+
+    def record(*args, **kwargs):
+        proof = prove_query(*args, **kwargs)
+        calls.append(proof)
+        return proof
+
+    monkeypatch.setattr(safety, "prove_query", record)
+    fast = validate_spec(spec, checks=["safe"], fast=True)
+    assert len(calls) == 1 and calls[0] is not None
+    assert _statuses(fast) == _statuses(stock) == {"safe": "PASS"}
+    assert fast.selection == {
+        **stock.selection,
+        "options": {**stock.selection["options"], "fast": True},
+    }
+
+
+def test_fast_constrained_invariant_pass_keeps_its_pruning_support():
+    class Counter(Entity):
+        value: int = Field(0, ge=0, le=2)
+
+    spec = Spec(
+        id="count",
+        name="Count",
+        actions=[Action(id="up", pre=[Counter.value < 2], effect=[Add(Counter.value, 1)])],
+        invariants=[
+            Invariant(Counter.value < 1, id="stop"),
+            Invariant(Counter.value < 2, id="bounded"),
+        ],
+    )
+    stock = validate_spec(spec, checks=["bounded"])
+    fast = validate_spec(spec, fast=True, checks=["bounded"])
+    assert _statuses(stock) == _statuses(fast) == {"stop": "FAIL", "bounded": "PASS"}
+    assert stock.verdict == fast.verdict == "FAIL"
+    assert fast.selection["supporting"] == stock.selection["supporting"] == ["invariant:stop"]
+
+
+def test_symbolic_graph_survives_time_spent_in_stock(monkeypatch):
+    class Counter(Entity):
+        value: int = Field(0, ge=0, le=100)
+
+    spec = Spec(
+        id="count",
+        name="Count",
+        max_states=5,
+        actions=[Action(id="up", pre=[Counter.value < 100], effect=[Add(Counter.value, 1)])],
+        queries=[
+            AlwaysHolds(Counter.value <= 100, id="before"),
+            AlwaysHolds(Counter.value < 100.5, id="stock"),
+            AlwaysHolds(Counter.value <= 100, id="after"),
+        ],
+    )
+    run_query = explorer.run_query
+
+    def slow_stock(query, *args, **kwargs):
+        if query.id == "stock":
+            sleep(4.05)
+        return run_query(query, *args, **kwargs)
+
+    monkeypatch.setattr(explorer, "run_query", slow_stock)
+    result = validate_spec(spec, fast=True)
+    assert [(q.status, q.backend) for q in result.query_results] == [
+        ("PASS", "fast"),
+        ("INCONCLUSIVE", None),
+        ("PASS", "fast"),
+    ]
+
+
+def test_circuit_pair_loop_stops_at_the_native_limit(monkeypatch):
+    bdd = BDD(load(), 1)
+    circuits = Circuits(bdd, {}, frozenset())
+    compared = []
+
+    def compare(a, b):
+        compared.append((a, b))
+        return a == b
+
+    def ensure():
+        if len(compared) >= 20:
+            raise Unsupported("injected circuit deadline")
+
+    monkeypatch.setattr(bdd, "ensure", ensure)
+    with pytest.raises(Unsupported, match="injected circuit deadline"):
+        circuits.binary({(int, 0): 1}, {(int, i): 1 for i in range(10_000)}, compare)
+    assert len(compared) < 10_000
+
+
+def _load_native_in_child(*, umask=0o022, **env):
+    return subprocess.run(
+        [sys.executable, "-B", "-c", "from analint.backends.fast.native import load; load()"],
+        env={k: v for k, v in os.environ.items() if k != "ANALINT_FAST_CACHE_DIR"} | env,
+        umask=umask,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_native_cache_starts_with_a_group_writable_umask(tmp_path):
+    proc = _load_native_in_child(umask=0o002, HOME=str(tmp_path))
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / ".cache").stat().st_mode & 0o022 == 0
+    assert ((tmp_path / ".cache" / "analint-fast").stat().st_mode & 0o777) == 0o700
+
+
+def test_native_cache_rebuilds_an_unloadable_library(tmp_path):
+    env = {"ANALINT_FAST_CACHE_DIR": str(tmp_path / "cache")}
+    first = _load_native_in_child(**env)
+    assert first.returncode == 0, first.stderr
+    [library] = (tmp_path / "cache").glob("*.so")
+    library.chmod(0o700)
+    library.write_bytes(b"")
+    second = _load_native_in_child(**env)
+    assert second.returncode == 0, second.stderr
+    assert library.stat().st_size > 0
+    assert library.stat().st_mode & 0o777 == 0o500
+
+
+def test_fast_warns_and_falls_back_on_unresolvable_cache_path(monkeypatch):
+    monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", "~analint-no-such-user/cache")
+    result = validate(CLOAK, fast=True, checks=["win_is_reachable"])
+    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", None)]
+    assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_mixed_models_preserve_stock_decisions(seed):
+    random = Random(seed)
+
+    class Core(Entity):
+        step: int = Field(0, ge=0, le=4)
+
+    class Order(Entity):
+        tries: int = Field(0, ge=0, le=4, saturate=True)
+        done: bool = False
+        price: float = 0.5
+
+    class Paid(Event):
+        amount: int = 0
+
+    limit = random.randrange(1, 5)
+    goal = random.randrange(5)
+    guards = random.choice(
+        [[], [Order.price < 0.7], [Paid.amount == 1], [Order.price < 0.7, Paid.amount == 1]]
+    )
+    actions = [
+        Action(id="core", pre=[Core.step < limit], effect=[Add(Core.step, 1)]),
+        Action(id="retry", pre=[Order.tries < limit], effect=[Add(Order.tries, 1)]),
+        Action(id="reprice", pre=guards, effect=[Set(Order.price, 1.5), Add(Order.tries, 1)]),
+        Action(id="finish", pre=[Order.tries == goal], effect=[Set(Order.done, True)]),
+    ]
+    queries = [
+        Reachable(Core.step == goal, id="core_goal"),
+        AlwaysHolds(Core.step < limit + 0.5, id="float_literal"),
+        random.choice([Reachable, Unreachable, AlwaysHolds, NoDeadEnd])(
+            Order.done == True,  # noqa: E712
+            id="mixed",
+        ),
+        DeadActions(id="dead"),
+    ]
+    inv = Invariant(And(Order.tries <= limit, Order.done == False), id="bounded")  # noqa: E712
+    spec = Spec(
+        id="mixed",
+        name="Mixed model",
+        actions=actions,
+        invariants=[inv],
+        queries=queries,
+        max_states=random.choice([3, 5, 50]),
+    )
+    stock = _statuses(validate_spec(spec))
+    fast = validate_spec(spec, fast=True)
+    assert fast.query_results[0].backend == "fast"
+    assert fast.query_results[1].backend is None
+    for check, status in _statuses(fast).items():
+        if stock[check] != "INCONCLUSIVE":
+            assert status == stock[check]
+
+
+def test_earlier_checks_do_not_use_up_the_limit_of_later_ones():
+    class Box(Entity):
+        a: int = Field(0, ge=0, le=15)
+        b: int = Field(0, ge=0, le=15)
+        c: int = Field(0, ge=0, le=15)
+        d: int = Field(0, ge=0, le=15)
+
+    fields = [Box.a, Box.b, Box.c, Box.d]
+    actions = [Action(id=f"up_{x.field_name}", pre=[x < 15], effect=[Add(x, 1)]) for x in fields]
+    queries = []
+    for i in range(16):
+        p, q, r = 1 + i % 3, 1 + i // 3 % 3, 1 + i // 9
+        total = Box.a * p + Box.b * q + Box.c * r + Box.d
+        queries.append(AlwaysHolds(total <= 15 * (p + q + r + 1), id=f"q{i}"))
+    for order in (queries, queries[::-1]):
+        spec = Spec(id="boxes", name="Boxes", actions=actions, queries=order)
+        result = validate_spec(spec, fast=True)
+        assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "fast")] * 16
+        assert sum(q.elapsed_ms for q in result.query_results) > 10
+
+
+def test_stock_fallback_can_rely_on_actions_assessed_symbolically():
+    class A(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+
+    class B(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+        price: float = 0.5
+
+    class C(Entity):
+        v: int = Field(0, ge=0, le=3, saturate=True)
+        flag: bool = False
+
+    spec = Spec(
+        id="partial",
+        name="Partial coverage",
+        actions=[
+            Action(id="a0", pre=[A.v < 2, B.price < 0.7], effect=[Add(B.v, 1), Set(B.price, 1.5)]),
+            Action(id="a1", effect=[Add(C.v, 1), Set(C.flag, True)]),
+            Action(id="a2", effect=[Add(C.v, 1), Set(B.price, 1.5)]),
+            Action(id="a3", pre=[A.v < 2], effect=[Add(A.v, 1)]),
+        ],
+        invariants=[Invariant(And(C.v <= 3, C.v <= 3), id="bounded")],
+        max_states=40,
+    )
+    assert _statuses(validate_spec(spec)) == {"bounded": "PASS"}
+    assert _statuses(validate_spec(spec, fast=True)) == {"bounded": "PASS"}

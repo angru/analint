@@ -1,0 +1,292 @@
+"""Build and load the bundled BDD core on demand."""
+
+from __future__ import annotations
+
+import ctypes as C
+import hashlib
+import os
+import platform
+import shlex
+import stat
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterable
+from functools import cache
+from pathlib import Path
+from time import monotonic
+from typing import Any, TypeVar
+
+Ref = C.c_uint32
+Byte = C.c_uint8
+TIME_LIMIT = 4.0
+T = TypeVar("T")
+
+
+class Unsupported(Exception):
+    """The native backend cannot safely decide this check."""
+
+
+class NativeUnavailable(Unsupported):
+    """The optional C core could not be loaded."""
+
+
+class ReplayError(Unsupported):
+    """A symbolic certificate disagreed with the stock kernel."""
+
+
+class LimitReached(Unsupported):
+    """The arena cannot be reused after a native operation ran out of resources."""
+
+
+class Event(C.Structure):
+    _fields_ = [("relation", Ref), ("writes", C.POINTER(Byte)), ("top", Ref), ("width", Ref)]
+
+
+def _private_directory(directory: Path) -> Path:
+    requested = directory.absolute()
+    directory = requested.parent.resolve() / requested.name
+    uid = os.getuid()
+    for parent in reversed(directory.parents):
+        try:
+            metadata = parent.lstat()
+        except FileNotFoundError:
+            parent.mkdir(mode=0o700, exist_ok=True)
+            metadata = parent.lstat()
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_uid not in (0, uid)
+            or (metadata.st_mode & 0o022 and not metadata.st_mode & stat.S_ISVTX)
+        ):
+            raise NativeUnavailable(f"unsafe native cache ancestor: {parent}")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    metadata = directory.lstat()
+    if (
+        not stat.S_ISDIR(metadata.st_mode)
+        or metadata.st_uid != uid
+        or stat.S_IMODE(metadata.st_mode) != 0o700
+    ):
+        raise NativeUnavailable(f"native cache must be an owned mode 0700 directory: {directory}")
+    return directory
+
+
+@cache
+def _library(override: str | None, compiler: str) -> C.CDLL:
+    if sys.platform not in {"darwin", "linux"}:
+        raise NativeUnavailable(f"unsupported native platform: {sys.platform}")
+    source = Path(__file__).with_name("bdd.c")
+    try:
+        if override is not None:
+            directory = _private_directory(Path(override).expanduser())
+        else:
+            try:
+                directory = _private_directory(Path.home() / ".cache" / "analint-fast")
+            except PermissionError:
+                directory = _private_directory(
+                    Path(tempfile.gettempdir()) / f"analint-fast-{os.getuid()}"
+                )
+        identity = f"{sys.platform}/{platform.machine()}/c11-v2".encode()
+        digest = hashlib.sha256(source.read_bytes() + identity).hexdigest()
+        library = directory / f"bdd-{digest}.so"
+        try:
+            return _open_library(library)
+        except (OSError, AttributeError):
+            with tempfile.TemporaryDirectory(dir=directory) as build:
+                temporary = Path(build) / library.name
+                shared = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared", "-fPIC"]
+                subprocess.run(
+                    [
+                        *shlex.split(compiler),
+                        "-std=c11",
+                        "-O3",
+                        *shared,
+                        "-D_POSIX_C_SOURCE=200809L",
+                        str(source),
+                        "-o",
+                        str(temporary),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                temporary.chmod(0o500)
+                lib = _open_library(temporary)
+                os.replace(temporary, library)
+                return lib
+    except (OSError, AttributeError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise NativeUnavailable(f"could not build or load the native BDD core: {exc}") from exc
+
+
+def _open_library(library: Path) -> C.CDLL:
+    metadata = library.lstat()
+    if (
+        not stat.S_ISREG(metadata.st_mode)
+        or metadata.st_uid != os.getuid()
+        or (metadata.st_mode & 0o077)
+    ):
+        raise NativeUnavailable(f"unsafe native library: {library}")
+    lib = C.CDLL(str(library))
+    signatures = {
+        "init": (C.c_void_p, Ref, Ref, C.c_double),
+        "free": (None, C.c_void_p),
+        "use": (None, C.c_void_p, C.c_double),
+        "exhausted": (C.c_int,),
+        "var": (Ref, Ref),
+        "ite": (Ref, Ref, Ref, Ref),
+        "and": (Ref, Ref, Ref),
+        "cardinality": (C.c_double, Ref),
+        "decompose": (None, Ref, C.POINTER(Ref), Ref),
+        "support": (None, Ref, C.POINTER(Byte), Ref),
+        "project": (Ref, Ref, C.POINTER(Byte), Ref),
+        "close": (Ref, Ref, Ref, C.POINTER(Event), Ref, C.c_int),
+        "image": (Ref, Ref, C.POINTER(Event), Ref, Ref, Ref, C.c_int),
+        "clear": (None,),
+        "pick": (C.c_int, Ref, C.POINTER(Byte), Ref),
+    }
+    for name, (result, *args) in signatures.items():
+        function = getattr(lib, f"bdd_{name}")
+        function.restype = result
+        function.argtypes = args
+    return lib
+
+
+def load() -> C.CDLL:
+    return _library(os.getenv("ANALINT_FAST_CACHE_DIR"), os.getenv("CC", "cc"))
+
+
+class BDD:
+    def __init__(self, library: C.CDLL, bits: int, *, deadline: float | None = None) -> None:
+        self.lib = library
+        self.bits = bits
+        seconds = TIME_LIMIT if deadline is None else min(TIME_LIMIT, deadline - monotonic())
+        self.handle = library.bdd_init(bits, 65_536 if bits < 18 else 5_000_000, seconds)
+        if not self.handle:
+            raise Unsupported("could not allocate a BDD arena")
+        self.image_events = None
+
+    def __del__(self) -> None:
+        if self.handle:
+            self.lib.bdd_free(self.handle)
+
+    def activate(self) -> None:
+        self.lib.bdd_use(self.handle, TIME_LIMIT)
+        self.ensure()
+
+    def ensure(self) -> None:
+        if self.lib.bdd_exhausted():
+            raise LimitReached("native BDD node or time limit reached")
+
+    def checked(self, items: Iterable[T]) -> Iterable[T]:
+        for i, item in enumerate(items):
+            if i % 256 == 0:
+                self.ensure()
+            yield item
+
+    def var(self, level: int) -> int:
+        return self.lib.bdd_var(level)
+
+    def ite(self, test: int, yes: int, no: int) -> int:
+        return self.lib.bdd_ite(test, yes, no)
+
+    def both(self, left: int, right: int) -> int:
+        return self.lib.bdd_and(left, right)
+
+    def either(self, left: int, right: int) -> int:
+        return self.both(left ^ 1, right ^ 1) ^ 1
+
+    def all(self, refs: Iterable[int]) -> int:
+        result = 1
+        for ref in self.checked(refs):
+            result = self.both(result, ref)
+        return result
+
+    def any(self, refs: Iterable[int]) -> int:
+        result = 0
+        for ref in self.checked(refs):
+            result = self.either(result, ref)
+        return result
+
+    def cube(self, variables: tuple[int, ...], code: int) -> int:
+        return self.all(
+            bit ^ (1 - (code >> i & 1)) for i, bit in reversed(tuple(enumerate(variables)))
+        )
+
+    def support(self, *refs: int) -> set[int]:
+        mask = (Byte * self.bits)()
+        for ref in refs:
+            if ref > 1:
+                self.lib.bdd_support(ref, mask, len(mask))
+        self.ensure()
+        return {i for i, used in enumerate(mask) if used}
+
+    def events(self, relations: list[tuple[int, set[int]]]) -> Any:
+        events = []
+        for relation, writes in relations:
+            if not relation or not writes:
+                continue
+            mask = (Byte * self.bits)(*(i in writes for i in range(self.bits)))
+            events.append(Event(relation, mask, min(self.support(relation) | writes), len(mask)))
+        return (Event * len(events))(*sorted(events, key=lambda event: event.top))
+
+    def close(self, seed: int, allowed: int, events: Any, *, backward: bool = False) -> int:
+        result = self.lib.bdd_close(seed, allowed, events, len(events), int(backward))
+        self.image_events = None
+        self.ensure()
+        return result
+
+    def image(
+        self, seed: int, events: Any, *, backward: bool = False, index: int | None = None
+    ) -> int:
+        if self.image_events is not events:
+            self.lib.bdd_clear()
+            self.image_events = events
+        first, end = (0, len(events)) if index is None else (index, index + 1)
+        result = self.lib.bdd_image(seed, events, len(events), first, end, int(backward))
+        self.ensure()
+        return result
+
+    def project(self, states: int, keep: set[int]) -> int:
+        mask = (Byte * self.bits)(*(i not in keep for i in range(self.bits)))
+        self.image_events = None
+        result = self.lib.bdd_project(states, mask, len(mask))
+        self.ensure()
+        return result
+
+    def pick(self, states: int) -> tuple[int, ...]:
+        bits = (Byte * self.bits)()
+        success = self.lib.bdd_pick(states, bits, len(bits))
+        self.ensure()
+        if not success:
+            raise ReplayError("could not select a state from the witness set")
+        return tuple(bits)
+
+    def cardinality(self, states: int) -> int:
+        count = self.lib.bdd_cardinality(states)
+        self.ensure()
+        if count < 2**53:
+            return int(count)
+        # Recount large sets exactly using the same reduced diagram.
+        known = {0: (self.bits, 0), 1: (self.bits, 1)}
+        pending = [(states, None)]
+        record = (Ref * 3)()
+        steps = 0
+        while pending:
+            if steps % 256 == 0:
+                self.ensure()
+            steps += 1
+            ref, node = pending.pop()
+            if ref in known:
+                continue
+            if node is None:
+                self.lib.bdd_decompose(ref, record, len(record))
+                level, low, high = record
+                pending.extend(((ref, (level, low, high)), (low, None), (high, None)))
+            else:
+                level, low, high = node
+                known[ref] = (
+                    level,
+                    sum(known[child][1] << (known[child][0] - level - 1) for child in (low, high)),
+                )
+        self.ensure()
+        level, total = known[states]
+        return total << level

@@ -333,11 +333,17 @@ def _run_checks(
         try:
             fast_run = FastRun(load(), selected=checks is not None)
         except NativeUnavailable as exc:
+            reason = " ".join(str(exc).splitlines())
+            message = (
+                f"fast unavailable, using stock: {reason}. "
+                "Set ANALINT_FAST_CACHE_DIR to use a private, writable cache directory."
+            )
+            print(f"analint: {message}", file=sys.stderr, flush=True)
             result.exploration_findings.append(
                 Finding(
                     Severity.WARNING,
                     f"spec:{spec.id}",
-                    f"fast unavailable, using stock: {exc}",
+                    message,
                     Code.FAST_UNAVAILABLE,
                 )
             )

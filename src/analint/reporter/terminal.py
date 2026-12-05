@@ -4,6 +4,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from analint.reporter.base import (
+    Code,
     FlowResult,
     InvariantResult,
     QueryResult,
@@ -376,6 +377,8 @@ def _print_summary(result: ValidationResult, strict: bool = False) -> None:
         parts.append(f"[red]{errors} structural error{'s' if errors != 1 else ''}[/red]")
     if warnings:
         parts.append(f"[yellow]{warnings} warning{'s' if warnings != 1 else ''}[/yellow]")
+    if any(f.code == Code.FAST_UNAVAILABLE for f in result.exploration_findings):
+        parts.append("[yellow]fast unavailable, used stock[/yellow]")
     if not parts:
         parts.append("[dim]0 scenarios[/dim]")
 

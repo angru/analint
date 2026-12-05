@@ -176,22 +176,19 @@ Successor generation is incremental (`_guard_invalidation`,
 `_invariant_rechecks`). An action REJECTED in a state stays rejected in a
 successor whose transition wrote none of its guard reads (`pre`, presence
 guards, terminal lock), and a successor re-checks only the invariants that read
-what the transition wrote: the parent is legal. Any new kernel guard must be
-added to `_guard_reads`. `explore()` is a pure function of its spec, roots,
-root numbers, inert roots and budget. `check --cache` memoises it on disk by a
-canonical digest of exactly those inputs (`exploration_cache.digest`). A model
-attribute the explorer starts reading must join `_canon`; an unknown node or
-value raises `_Uncacheable`, and that exploration simply runs.
+what the transition wrote. Any new kernel guard must be added to
+`_guard_reads`. `explore()` is a pure function of its spec, roots, root
+numbers and budget. `check --cache` memoises it on disk by a canonical digest of
+exactly those inputs (`exploration_cache.digest`). A model attribute the
+explorer starts reading must join `_canon`; an unknown node or value raises
+`_Uncacheable`, and that exploration simply runs.
 `tests/test_exploration_cache.py` holds the gates: reports must equal a
 fresh run's (in process and across processes), and each digest ingredient
 has a probe. `test_skipped_guards_and_invariants_change_nothing`
 compares the result against a run that evaluates everything.
-Invariant exploration findings retain internal finding-to-state indices, including
-every origin of a coalesced evaluation error. Cache encoding preserves these
-indices. Selected reports suppress a non-blocking duplicate only if all its
-origins are roots already covered by blocking root findings. Missing provenance
-or any later state retains the diagnostic; never infer ownership from prose or
-an invariant location alone. Public Finding JSON is unchanged.
+Exploration findings retain internal finding-to-state indices (`finding_states`),
+including every origin of a coalesced evaluation error, preserved across cache
+encoding/decoding. Public Finding JSON is unchanged.
 
 **Soundness rules (research/14 §7 — do not regress):**
 - an unknown predicate node raises `UnsupportedPredicateError`, never `True`
@@ -214,8 +211,9 @@ presence guards and the terminal lock. An invariant that mentions a slice
 variable joins with all its variables. Each action is also explored in its
 own slice for defect parity and DeadActions. Do not regress:
 - a slice state is a full state (out-of-slice fields stay at root values), so
-  slice traces are real traces; roots are deduplicated by projection, and a root
-  illegal under an out-of-slice invariant is kept but **not expanded**;
+  slice traces are real traces; roots are deduplicated by projection, and
+  invariant-violating roots expand normally while failing under their own
+  invariant check;
 - an unknown AST node makes the property fall back to the whole model, never a
   smaller slice;
 - a complete exploration of a closed superset may answer a smaller slice; a
@@ -225,32 +223,24 @@ own slice for defect parity and DeadActions. Do not regress:
   it on every example, plus planted-defect probes, one per closure rule;
 - terminal-lock reads join a slice only for `NoDeadEnd` (a lock only disables;
   closing it creates dead ends);
-- invariants join a slice as pruning constraints only until proven: they are
-  first checked on unconstrained slices (a PASS there is final). A slice whose
-  mentioned invariants are all proven stays unconstrained. A FAIL found on a
-  non-exact slice is re-checked constrained. Non-exact explorations contribute
-  no findings. Trust is per canonical roots; own-root ordinary queries are
-  constrained. Explicit selected AlwaysHolds/Unreachable checks first try a clean
-  unconstrained safety proof (native or TLC). Only PASS with legal roots and no
-  transition errors discharges pruning support; all other attempts re-enter the
-  ordinary pipeline. Speculative graphs use a separate SliceAnalysis and never
-  inherit canonical trust, route findings or supply constrained witnesses;
+- invariants are pure checks, never pruning constraints or support dependencies:
+  exploration continues through invariant-violating states (recording the
+  shortest violation and shortest evaluation error per invariant per root set),
+  and invariants never pull other checks or constrain queries (`NoDeadEnd` uses
+  only the transition graph and its goal);
 - disable-only writers: a writer that only sets a *flag* (`SliceAnalysis.flags`)
   to its `off` value does not join a slice through it. A flag is constant-written,
   read only antitonically in `pre` (or by a boolean enabler) and never in
   post/RHS/payloads; a lifecycle flag only ever written `off`. NoDeadEnd slices,
-  properties reading the flag, action slices with non-antitone guard reads
-  of it, and constrained slices whose invariants read it keep those writers. Slice identity (cache key, superset reuse) includes the
-  action set;
+  properties reading the flag and action slices with non-antitone guard reads
+  of it keep those writers. Slice identity (cache key, superset reuse) includes
+  the action set;
 - local boolean enablers whose roots all start off may use a complete narrow
   firing proof only when their guard/effect inputs are the flag alone and no
-  postcondition, emitted event or invariant reads can add a later defect. Both
-  off/on states have been checked; terminal locks only reject. Unsuccessful or
-  capped probes widen. Never use an initial firing alone to skip an action's
-  later state-dependent defects;
-- the one documented divergence: the whole model counts a state that breaks an
-  invariant *outside* the slice as a `NoDeadEnd` dead end, and the slice does
-  not. That violation still fails the run in its own invariant's slice;
+  postcondition or emitted event reads can add a later defect. Both off/on states
+  have been checked; terminal locks only reject. Unsuccessful or capped probes
+  widen. Never use an initial firing alone to skip an action's later
+  state-dependent defects;
 - `explore` remains whole-model; `trace` replays `check`'s pipeline
   (`verify_invariants`/`run_query` report the exploration each result was
   decided on via `explorations=`), so it traces the slice `check` decided on
@@ -261,18 +251,18 @@ INCONCLUSIVE to TLA+ on the slice analint used and lets TLC decide it
 (`backend: "tlc"`). The export must mirror the kernel exactly; anything it
 cannot mirror raises `ExportError`, and the check stays INCONCLUSIVE. Do
 not approximate. A kernel change (guards, presence, terminal lock, effects,
-bounds, lifecycle edges, pruning) needs the same change in `backends/tla.py`.
+bounds, lifecycle edges) needs the same change in `backends/tla.py`.
 `tests/test_tlc_backend.py` gates it: equal state counts on examples and
 slices, and verdicts and traces equal to full-budget analint. It skips without
 Java or a TLC jar (`ANALINT_TLC_JAR`, else Quint's Apalache jar).
 
 **Symbolic backend (`check --fast`).** Use the default sliced check as the
-reference. An invariant-clean whole graph can serve multiple checks when
-sliced root projection preserves lock behavior. Keep the symbolic circuits in
-`backends/fast/` equivalent to the kernel and rule checker. Unsupported values,
-node or time limits, and failed kernel replays fall back per check. Label only
-symbolic results with `backend: "fast"`. The wheel ships the C source and builds
-the core into a private, per-user cache on demand.
+reference. An unfiltered check shares a whole-model BDD graph (`_whole_graph`)
+when complete, non-vacuous and error-free on canonical roots. Keep the symbolic
+circuits in `backends/fast/` equivalent to the kernel and rule checker.
+Unsupported values, node or time limits, and failed kernel replays fall back per
+check. Label only symbolic results with `backend: "fast"`. The wheel ships the C
+source and builds the core into a private, per-user cache on demand.
 
 ### Bounded multiplicity
 

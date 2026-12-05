@@ -281,7 +281,7 @@ def test_unknown_nodes_fail_closed_instead_of_becoming_constants(node):
         with pytest.raises(TypeError, match="unsupported"):
             run()
     analysis = SliceAnalysis(spec)
-    assert analysis.predicate_slice(predicate, canonical=True) is analysis.whole
+    assert analysis.predicate_slice(predicate) is analysis.whole
     with pytest.raises(_Uncacheable):
         _canon(node, {})
     with pytest.raises(_Unsliceable):
@@ -338,7 +338,7 @@ def test_foreign_plain_operands_are_not_literals(operand, tmp_path, monkeypatch)
             with pytest.raises(TypeError, match="unsupported operand"):
                 run()
         analysis = SliceAnalysis(spec)
-        assert analysis.predicate_slice(predicate, canonical=True) is analysis.whole
+        assert analysis.predicate_slice(predicate) is analysis.whole
 
 
 def test_plain_operands_in_effects_and_nested_aggregates_are_invalid():

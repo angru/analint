@@ -91,7 +91,7 @@ def derive(
     Keep postconditions and payloads together with all of their inputs. Keep
     lifecycle fields on retained targets and whole slots for Create/Delete so
     the concrete kernel can enforce initialization and field constraints.
-    Invariants are never used for pruning in this proof.
+    Invariants are independent checks, not transition constraints.
     """
     if exact.vars is None or not exact.vars or not analysis.sliceable:
         return None
@@ -212,7 +212,7 @@ def derive(
                     )
             actions.append(action.model_copy(update={"pre": pre, "effect": effects}))
         dropped.extend(
-            {"location": f"invariant:{inv.id}", "reason": "pruning disabled"}
+            {"location": f"invariant:{inv.id}", "reason": "not a transition constraint"}
             for inv in spec.invariants
         )
     except _Unsliceable:

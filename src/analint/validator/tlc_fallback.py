@@ -27,56 +27,64 @@ from analint.reporter.base import (
 )
 from analint.validator.exploration_work import current_work
 from analint.validator.explorer import (
-    Exploration,
-    _eval_reachable,
-    _invalid_root_finding,
     render_state,
     resolve_query_initials,
     state_key,
 )
+from analint.validator.kernel import Outcome, step
 from analint.validator.slicing import Slice, SliceAnalysis
-from analint.validator.state_checks import check_invariants
+from analint.validator.state_checks import InvariantPlan
+
+
+def _available(spec: Spec, result: ValidationResult) -> bool:
+    try:
+        find_tlc()
+    except TlcUnavailable as exc:
+        finding = Finding(
+            Severity.WARNING, f"spec:{spec.id}", f"--tlc: {exc}", Code.TLC_UNAVAILABLE
+        )
+        if finding not in result.exploration_findings:
+            result.exploration_findings.append(finding)
+        return False
+    return True
+
+
+def decide_invariants_with_tlc(
+    spec: Spec,
+    result: ValidationResult,
+    results: list[InvariantResult],
+    analysis: SliceAnalysis | None,
+    initials: list[dict],
+    *,
+    timeout: float | None = None,
+    selected: bool = False,
+) -> None:
+    undecided = [r for r in results if r.status == QueryStatus.INCONCLUSIVE]
+    if not undecided or not _available(spec, result):
+        return
+    invariants = {inv.id: inv for inv in spec.invariants}
+    for res in undecided:
+        inv = invariants[res.invariant_id]
+        piece = analysis.invariant_slice(inv) if analysis is not None else None
+        defect_actions = None
+        if selected:
+            planner = analysis if analysis is not None else SliceAnalysis(spec)
+            defect_actions = {a.id for a in planner.invariant_slice(inv).actions}
+        _decide_invariant(spec, res, inv, piece, analysis, initials, timeout, defect_actions)
+        _record_exact_backend(res, timeout)
 
 
 def decide_with_tlc(
     spec: Spec,
     result: ValidationResult,
     analysis: SliceAnalysis | None,
-    canonical_initials: list[dict] | None,
     *,
     timeout: float | None = None,
     defect_actions: dict[str, set[str]] | None = None,
 ) -> None:
-    undecided_invariants = [r for r in result.invariant_results if r.status == "INCONCLUSIVE"]
-    undecided_queries = [r for r in result.query_results if r.status == "INCONCLUSIVE"]
-    if not undecided_invariants and not undecided_queries:
+    undecided_queries = [r for r in result.query_results if r.status == QueryStatus.INCONCLUSIVE]
+    if not undecided_queries or not _available(spec, result):
         return
-    try:
-        find_tlc()
-    except TlcUnavailable as exc:
-        result.exploration_findings.append(
-            Finding(Severity.WARNING, f"spec:{spec.id}", f"--tlc: {exc}", Code.TLC_UNAVAILABLE)
-        )
-        return
-
-    invariants = {inv.id: inv for inv in spec.invariants}
-    for res in undecided_invariants:
-        inv = invariants.get(res.invariant_id)
-        if inv is None or canonical_initials is None:
-            continue
-        piece = analysis.invariant_slice(inv) if analysis is not None else None
-        _decide_invariant(
-            spec,
-            res,
-            inv,
-            piece,
-            analysis,
-            canonical_initials,
-            timeout,
-            defect_actions.get(f"invariant:{inv.id}") if defect_actions is not None else None,
-        )
-        _record_exact_backend(res, timeout)
-
     queries = {q.id: q for q in spec.queries}
     for res in undecided_queries:
         query = queries.get(res.query_id)
@@ -95,8 +103,7 @@ def decide_with_tlc(
             continue
         piece = None
         if analysis is not None:
-            canonical = not (query.given or query.given_any or query.initial is not None)
-            piece = analysis.predicate_slice(query.predicate, canonical=canonical)
+            piece = analysis.predicate_slice(query.predicate)
         _decide_query(
             spec,
             res,
@@ -138,12 +145,11 @@ def _exported(
 ) -> TlaExport:
     if analysis is None or piece is None or piece.vars is None:
         return export_tla(spec, initials, target=target, defect_actions=defect_actions)
-    roots, _, inert = analysis.project_roots(piece, initials)
+    roots, _ = analysis.project_roots(piece, initials)
     return export_tla(
         analysis.sliced_spec(piece),
         roots,
         target=target,
-        inert=inert,
         defect_actions=defect_actions,
     )
 
@@ -213,6 +219,37 @@ def _note(outcome: TlcResult) -> Finding:
     )
 
 
+def _invariant_origin(
+    spec: Spec,
+    inv: Invariant,
+    piece: Slice | None,
+    analysis: SliceAnalysis | None,
+    initials: list[dict],
+    trace: list[str],
+) -> str:
+    if len(initials) <= 1:
+        return ""
+    roots, numbers = (
+        analysis.project_roots(piece, initials)
+        if analysis is not None and piece is not None and piece.vars is not None
+        else (initials, range(1, len(initials) + 1))
+    )
+    actions = {action.id: action for action in spec.actions}
+    plan = InvariantPlan(inv)
+    for root, number in zip(roots, numbers, strict=True):
+        ctx = root
+        for aid in trace:
+            transition = step(spec, actions[aid], ctx)
+            if transition.outcome is not Outcome.ACCEPTED:
+                break
+            assert transition.post_context is not None
+            ctx = transition.post_context
+        else:
+            if plan.is_applicable(ctx) and not plan.holds(ctx):
+                return f"init #{number} ⊢ "
+    return ""
+
+
 def _decide_invariant(
     spec: Spec,
     res: InvariantResult,
@@ -242,12 +279,13 @@ def _decide_invariant(
     if outcome.status == "violation":
         res.status = QueryStatus.FAIL
         res.trace = outcome.trace
+        origin = _invariant_origin(spec, inv, piece, analysis, initials, outcome.trace)
         res.findings = [
             Finding(
                 Severity.ERROR,
                 loc,
                 f"invariant '{res.label}' is violated (TLC): "
-                f"{' → '.join(outcome.trace) or '(initial state)'}",
+                f"{origin}{' → '.join(outcome.trace) or '(initial state)'}",
                 Code.INVARIANT_VIOLATED,
             ),
             _note(outcome),
@@ -300,17 +338,6 @@ def _decide_query(
             spec, res, query, piece, analysis, initials, timeout, defect_actions
         )
         return
-    if isinstance(query, Reachable):
-        roots, numbers, inert = _reachable_roots(spec, piece, analysis, initials)
-        if inert:
-            local = _inert_reachable(query, res.query_id, roots[0], numbers[0])
-            res.status = local.status
-            res.states_explored = local.states_explored
-            res.trace = local.trace
-            res.witness_key = local.witness_key
-            res.findings = local.findings
-            res.backend = None
-            return
     loc = f"query:{res.query_id}"
     kind = "always" if isinstance(query, AlwaysHolds) else "never"
     outcome = _run(
@@ -356,27 +383,6 @@ def _decide_query(
     res.findings = [finding, _note(outcome)]
 
 
-def _reachable_roots(
-    spec: Spec,
-    piece: Slice | None,
-    analysis: SliceAnalysis | None,
-    initials: list[dict],
-) -> tuple[list[dict], list[int], frozenset[int]]:
-    if analysis is not None:
-        return analysis.project_roots(piece or analysis.whole, initials)
-    inert = frozenset(i for i, ctx in enumerate(initials) if check_invariants(spec, ctx, "initial"))
-    return initials, list(range(1, len(initials) + 1)), inert
-
-
-def _inert_reachable(query: Reachable, qid: str, root: dict, number: int) -> QueryResult:
-    """An inert root has no successors; apply the native query/error contract."""
-    exp = Exploration()
-    key = state_key(root)
-    exp.invalid_roots.add(exp.add_state(key, -1, -1))
-    exp.roots[key] = number
-    return _eval_reachable(query, qid, exp, True)
-
-
 def _decide_reachable_roots(
     spec: Spec,
     res: QueryResult,
@@ -394,32 +400,22 @@ def _decide_reachable_roots(
     proves the other roots. An undecided run leaves the query inconclusive unless
     an earlier root already refuted it.
     """
-    roots, numbers, inert = _reachable_roots(spec, piece, analysis, initials)
+    roots, numbers = (
+        analysis.project_roots(piece or analysis.whole, initials)
+        if analysis is not None
+        else (initials, list(range(1, len(initials) + 1)))
+    )
     seen = set()
     outcomes = []
-    invalid_failure = None
-    legal_failure = None
-    invalid_numbers: set[int] = set()
+    failure = None
     added_findings_start = len(res.findings)
     loc = f"query:{res.query_id}"
     text = query.label or res.query_id
-    for pos, (root, number) in enumerate(zip(roots, numbers, strict=True)):
+    for root, number in zip(roots, numbers, strict=True):
         key = state_key(root)
         if key in seen:
             continue
         seen.add(key)
-        if pos in inert:
-            local = _inert_reachable(query, res.query_id, root, number)
-            res.findings.extend(
-                finding
-                for finding in local.findings
-                if finding.code not in {Code.QUERY_INVALID_ROOT, Code.INITIAL_STATE}
-            )
-            outcomes.append((number, root, None))  # assessed locally, never a TLC run
-            invalid_numbers.add(number)
-            if invalid_failure is None:
-                invalid_failure = outcomes[-1]
-            continue  # still check legal roots for missing paths and backend defects
         outcome = _run(
             spec,
             piece,
@@ -432,33 +428,26 @@ def _decide_reachable_roots(
             defect_actions,
         )
         if outcome is None:
-            if invalid_failure is not None:
-                break  # keep the known FAIL and the new backend/defect diagnostic
             return
         outcomes.append((number, root, outcome))
         if outcome.status == "ok":
-            legal_failure = outcomes[-1]
+            failure = outcomes[-1]
             break
 
-    decisive = legal_failure or invalid_failure or outcomes[-1]
-    number, root, last = decisive
-    found = last is not None and last.status == "violation"
-    representative_number, representative_root, representative = outcomes[0]
+    number, root, last = failure or outcomes[-1]
+    found = last.status == "violation"
+    representative_number, _, representative = outcomes[0]
     if found:
-        number, root = representative_number, representative_root
-    res.backend = "tlc" if any(outcome is not None for _, _, outcome in outcomes) else None
+        number = representative_number
+    res.backend = "tlc"
     res.status = QueryStatus.PASS if found else QueryStatus.FAIL
-    res.states_explored = sum(
-        (outcome.distinct_states or 0) if outcome is not None else 1 for _, _, outcome in outcomes
-    )
-    res.trace = representative.trace if found and representative is not None else None
-    if res.backend is None:
-        res.witness_key = state_key(root)
+    res.states_explored = sum(outcome.distinct_states or 0 for _, _, outcome in outcomes)
+    res.trace = representative.trace if found else None
     message = (
         f"'{text}' reachable from all {len(outcomes)} initial states (TLC); "
         f"representative witness from init #{number}: "
         f"{' → '.join(representative.trace) or '(initial state)'}"
-        if found and representative is not None
+        if found
         else f"'{text}' is not reachable from init #{number} (TLC)"
     )
     rendered = ", ".join(f"{k}={v}" for k, v in render_state(root).items())
@@ -468,10 +457,8 @@ def _decide_reachable_roots(
             loc,
             message,
             Code.WITNESS if found else Code.NOT_REACHABLE,
-        )
-        if number not in invalid_numbers
-        else _invalid_root_finding(res.query_id, number),
+        ),
         Finding(Severity.INFO, loc, f"init #{number}: {rendered}", Code.INITIAL_STATE),
         *res.findings[added_findings_start:],
-        *[_note(outcome) for _, _, outcome in outcomes if outcome is not None],
+        *[_note(outcome) for _, _, outcome in outcomes],
     ]

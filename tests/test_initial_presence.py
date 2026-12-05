@@ -150,9 +150,9 @@ def test_initial_policy_joins_the_cache_digest_even_with_identical_explicit_root
     spec = Spec(id="s", name="S", scopes=[slots])
     root, error = build_initial(spec, [Absent(slots["a"])])
     assert error is None
-    first = digest(spec, [root], 100, None, frozenset())[0]
+    first = digest(spec, [root], 100, None)[0]
     slots.initially_present = True
-    assert digest(spec, [root], 100, None, frozenset())[0] != first
+    assert digest(spec, [root], 100, None)[0] != first
 
 
 @pytest.mark.parametrize("sliced", [False, True])

@@ -66,10 +66,14 @@ class ExplorationWork:
                 if isinstance(check, QueryResult):
                     name = f"query:{check.query_id}"
                     query = queries[check.query_id]
-                    source, limit = root_source(query), query_budget(query, spec.max_states, budget)
                 else:
                     name = f"invariant:{check.invariant_id}"
-                    source, limit = "canonical", budget or spec.max_states
+                    query = queries.get(check.root_query_id) if check.root_query_id else None
+                source, limit = (
+                    (root_source(query), query_budget(query, spec.max_states, budget))
+                    if query is not None
+                    else ("canonical", budget or spec.max_states)
+                )
                 properties[name] = {
                     "root_source": source,
                     "budget": limit,

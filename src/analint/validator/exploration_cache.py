@@ -1,7 +1,7 @@
 """On-disk memo of explorations (``check --cache``).
 
 ``explore()`` is a pure function of the (sliced) spec it runs, its roots, root
-numbers, inert roots and budget. The store keys an exploration by a canonical
+numbers and budget. The store keys an exploration by a canonical
 digest of exactly those inputs plus the engine's own source, and keeps the
 graph in a portable form: slot value tuples, not this process's interned
 codes. A hit therefore returns the graph, findings and fired actions a fresh
@@ -46,7 +46,7 @@ from analint.validator import explorer
 from analint.validator.exploration_work import current_work
 from analint.validator.explorer import Exploration
 
-FORMAT = 4
+FORMAT = 5
 # Only these dataclass schemas have been audited for semantic cache inputs.
 # A future node (including a dataclass) must opt in, never inherit acceptance.
 _CANON_DATACLASSES = {
@@ -234,7 +234,6 @@ def digest(
     initials: list[dict],
     max_states: int,
     root_numbers: list[int] | None,
-    inert: frozenset[int],
     *,
     projection: frozenset | None = None,
 ) -> tuple[str, dict[str, type]]:
@@ -248,7 +247,6 @@ def digest(
         sys.byteorder,
         max_states,
         root_numbers,
-        sorted(inert),
         sorted(_name(e) for e in spec.entities),
         [_canon(a, classes) for a in spec.actions],
         [_canon(i, classes) for i in spec.invariants],
@@ -332,7 +330,6 @@ def encode(exp: Exploration) -> dict:
         "edges": [_b64(exp.edge_src), _b64(exp.edge_action), _b64(exp.edge_dst)],
         "actions": exp.action_ids,
         "roots": [[exp.index[key], number] for key, number in exp.roots.items()],
-        "invalid_roots": sorted(exp.invalid_roots),
         "fired": sorted(exp.fired),
         "findings": [[f.severity.value, f.location, f.message, f.code.value] for f in exp.findings],
         "finding_states": [[index, sorted(states)] for index, states in exp.finding_states.items()],
@@ -409,10 +406,16 @@ def decode(
     exp.edge_src, exp.edge_action, exp.edge_dst = (_unb64("i", e) for e in data["edges"])
     for action_id in data["actions"]:
         exp.action_code(action_id)
-    exp.roots = {exp.keys[index]: number for index, number in data["roots"]}
-    exp.invalid_roots = set(data["invalid_roots"])
-    if not exp.invalid_roots <= {exp.index[key] for key in exp.roots}:
-        raise ValueError("inconsistent stored invalid-root provenance")
+    roots_data = data["roots"]
+    if any(
+        not isinstance(index, int)
+        or not 0 <= index < len(exp.keys)
+        or not isinstance(number, int)
+        or number < 1
+        for index, number in roots_data
+    ):
+        raise ValueError("inconsistent stored exploration roots")
+    exp.roots = {exp.keys[index]: number for index, number in roots_data}
     exp.fired = set(data["fired"])
     exp.findings = [
         Finding(Severity(s), loc, msg, Code(code)) for s, loc, msg, code in data["findings"]
@@ -450,13 +453,12 @@ class _Store:
         initials: list[dict],
         max_states: int,
         root_numbers: list[int] | None,
-        inert: frozenset[int],
         **options: Any,
     ) -> Exploration:
         try:
-            key, classes = digest(spec, initials, max_states, root_numbers, inert, **options)
+            key, classes = digest(spec, initials, max_states, root_numbers, **options)
         except _Uncacheable:
-            return run(spec, initials, max_states, root_numbers, inert, **options)
+            return run(spec, initials, max_states, root_numbers, **options)
         path = self.directory / f"{key}.json.z"
         try:
             data = json.loads(zlib.decompress(path.read_bytes()))
@@ -476,7 +478,7 @@ class _Store:
                 os.utime(path)  # recently used: pruned last
             return exp
         self.misses += 1
-        exp = run(spec, initials, max_states, root_numbers, inert, **options)
+        exp = run(spec, initials, max_states, root_numbers, **options)
         try:
             blob = zlib.compress(json.dumps(encode(exp), separators=(",", ":")).encode(), 6)
         except _Uncacheable:

@@ -179,7 +179,7 @@ def test_aggregate_over_created_slots_pulls_create_in():
     assert _sliced_vs_whole(spec, query=query) == ("FAIL", "FAIL")
 
 
-def test_mixed_invariant_prunes_like_the_whole_model():
+def test_mixed_invariant_does_not_prune_or_join_the_slice():
     class A(Entity):
         x: int = Field(0, ge=0, le=3)
 
@@ -188,7 +188,6 @@ def test_mixed_invariant_prunes_like_the_whole_model():
 
     inc_x = Action(id="inc_x", pre=[A.x < 3], effect=[Add(A.x, 1)])
     inc_y = Action(id="inc_y", pre=[B.y < 3], effect=[Add(B.y, 1)])
-    # J prunes states where x outruns y; reaching x == 3 needs y to lead
     spec = Spec(
         id="s",
         name="s",
@@ -198,10 +197,10 @@ def test_mixed_invariant_prunes_like_the_whole_model():
     )
     query = NoDeadEnd(A.x == 3, id="x_can_reach_3")
     whole, sliced = _sliced_vs_whole(spec, query=query)
-    assert whole == sliced
+    assert whole == sliced == "PASS"
 
 
-def test_root_illegal_outside_the_slice_is_not_expanded():
+def test_root_violating_invariant_outside_the_slice_is_still_expanded():
     class Flag(Entity):
         start: bool = False
         on: bool = False
@@ -210,8 +209,6 @@ def test_root_illegal_outside_the_slice_is_not_expanded():
         bad: bool = False
 
     switch_on = Action(id="switch_on", pre=[Flag.start], effect=[Set(Flag.on, True)])
-    # two roots: (start=F, bad=F) is legal; (start=T, bad=T) breaks `other_ok`,
-    # an invariant outside Flag.on's slice — the whole model never expands it
     roots = Initial(vary=[Flag.start, Other.bad], where=[Flag.start == Other.bad])
     spec = Spec(
         id="s",
@@ -222,7 +219,11 @@ def test_root_illegal_outside_the_slice_is_not_expanded():
         initial=roots,
     )
     query = Reachable(Flag.on, id="can_switch_on")
+    # Root (start=F, bad=F) still cannot reach Flag.on, so Reachable fails on both.
     assert _sliced_vs_whole(spec, query=query) == ("FAIL", "FAIL")
+    assert _sliced_vs_whole(
+        spec, query=Reachable(Flag.on, id="only_bad", given=[Flag(start=True), Other(bad=True)])
+    ) == ("PASS", "PASS")
 
 
 def test_independent_lifecycle_is_checked_on_its_own_slice():
@@ -252,9 +253,7 @@ def test_independent_lifecycle_is_checked_on_its_own_slice():
 
 
 def test_out_of_slice_violation_is_reported_by_its_own_invariant():
-    # The documented divergence (slicing module docstring): the whole model
-    # counts a state that breaks an unrelated invariant as a NoDeadEnd dead end;
-    # the slice does not. The violation itself still fails the run.
+    # Out-of-slice invariant violations do not prune NoDeadEnd in either mode.
     class A(Entity):
         x: int = Field(0, ge=0, le=2)
 
@@ -271,7 +270,7 @@ def test_out_of_slice_violation_is_reported_by_its_own_invariant():
         invariants=[Invariant(Not(B.broken), id="b_intact")],
     )
     query = NoDeadEnd(A.x == 2, id="x_reaches_2")
-    assert _sliced_vs_whole(spec, query=query) == ("FAIL", "PASS")
+    assert _sliced_vs_whole(spec, query=query) == ("PASS", "PASS")
     assert _sliced_vs_whole(spec) == ("FAIL", "FAIL")  # b_intact fails either way
 
 
@@ -389,17 +388,15 @@ def _run_both(tmp_path, invariant: str):
     return validate(entry), validate(entry, sliced=False)
 
 
-def test_a_failing_invariant_keeps_constraining_the_slices(tmp_path):
-    # j prunes at x == 2, so x == 3 is unreachable in the whole model; an
-    # unconstrained slice would walk past the violation and call it reachable.
+def test_a_failing_invariant_does_not_constrain_queries(tmp_path):
+    # j fails at x == 2, but exploration continues so x == 3 is still reachable.
     sliced, whole = _run_both(tmp_path, "A.x <= 1")
-    assert [q.status for q in whole.query_results] == ["FAIL"]
+    assert [q.status for q in whole.query_results] == ["PASS"]
     assert _shape(sliced) == _shape(whole)
+    assert sliced.query_results[0].slice["actions"] == 1
 
 
-def test_a_proven_mixed_invariant_does_not_glue_independent_processes(tmp_path):
-    # j mentions A and B but always holds: once proven it prunes nothing, so
-    # the query's slice stays with A's action alone.
+def test_a_mixed_invariant_does_not_glue_independent_processes(tmp_path):
     sliced, whole = _run_both(tmp_path, "Implies(A.x == 3, B.y >= 0)")
     assert _shape(sliced) == _shape(whole)
     assert sliced.query_results[0].slice["actions"] == 1
@@ -449,7 +446,7 @@ def test_disable_only_writer_stays_out_of_the_other_process_slice():
     spec.invariants = [Invariant(a_x <= 2, id="x_bounded")]
     analysis = SliceAnalysis(spec)
     assert len(analysis.flags) == 1  # the code
-    piece = analysis.invariant_slice(spec.invariants[0], unconstrained=True)
+    piece = analysis.invariant_slice(spec.invariants[0])
     assert sorted(a.id for a in piece.actions) == ["a_spend", "issue"]
     assert _sliced_vs_whole(spec, query=Reachable(a_x == 2, id="x_reaches_2")) == ("PASS", "PASS")
 
@@ -478,14 +475,16 @@ def test_no_dead_end_keeps_disablers():
     assert _sliced_vs_whole(spec, query=NoDeadEnd(a_x == 1, id="a_can_count")) == ("FAIL", "FAIL")
 
 
-def test_a_constrained_slice_keeps_disablers_of_a_flag_an_invariant_reads():
+def test_an_invariant_reading_a_flag_keeps_its_own_disablers_without_coupling_queries():
     spec = _code_spec(code_default=False)
     session, a = spec.entities[0], spec.entities[1]
     spec.invariants = [Invariant(Implies(a.x == 2, Not(session.code)), id="j")]
     analysis = SliceAnalysis(spec)
     assert len(analysis.flags) == 1  # an invariant may read it
-    piece = analysis.predicate_slice(a.x == 1, canonical=False)  # constrained
-    assert "b_spend" in {act.id for act in piece.actions}
+    query_piece = analysis.predicate_slice(a.x == 1)
+    assert "b_spend" not in {act.id for act in query_piece.actions}
+    inv_piece = analysis.invariant_slice(spec.invariants[0])
+    assert "b_spend" in {act.id for act in inv_piece.actions}
 
 
 @pytest.mark.parametrize(
@@ -501,8 +500,8 @@ def test_a_constrained_slice_keeps_disablers_of_a_flag_an_invariant_reads():
         ("two_local", "PASS", None, None),
         ("mixed_flags", "PASS", None, None),
         ("restricting_dead_end", "FAIL", "query.dead_end", ["restrict"]),
-        ("invalid_state", "FAIL", "query.invalid_state", ["restrict"]),
-        ("invalid_successor", "FAIL", "query.invalid_state", ["advance", "poison"]),
+        ("invalid_state", "PASS", None, None),
+        ("invalid_successor", "FAIL", "query.dead_end", ["advance", "poison"]),
         ("irreversible", "FAIL", "query.dead_end", ["advance", "poison"]),
         ("budget", "INCONCLUSIVE", "check.budget_exhausted", None),
     ],
@@ -589,9 +588,9 @@ def test_no_dead_end_reversible_disablers(monkeypatch, mode, status, finding, tr
     analysis = SliceAnalysis(spec)
     roots, error = build_canonical_initials(spec)
     assert roots is not None, error
-    full = analysis.predicate_slice(query.goal, locks=True, canonical=True)
-    candidate = analysis.recoverability_slice(query.goal, full, roots, canonical=True)
-    reduced_pass = mode in {"local", "restricting_true", "two_local"}
+    full = analysis.predicate_slice(query.goal, locks=True)
+    candidate = analysis.recoverability_slice(query.goal, full, roots)
+    reduced_pass = mode in {"local", "restricting_true", "two_local", "invalid_state"}
     assert (candidate is not None) == (
         reduced_pass or mode in {"irreversible", "invalid_successor", "budget"}
     )
@@ -599,7 +598,7 @@ def test_no_dead_end_reversible_disablers(monkeypatch, mode, status, finding, tr
     decided = {}
     if reduced_pass:
         # Seed the same graph a property without lock dependencies would use.
-        free = analysis.predicate_slice(query.goal, canonical=True)
+        free = analysis.predicate_slice(query.goal)
         shared, _ = explore_slice(analysis, free, roots, spec.max_states, {})
     actual = run_query(query, spec, {}, analysis=analysis, explorations=decided)
     reference = SliceAnalysis(spec)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from types import ModuleType
@@ -17,9 +17,17 @@ from analint.loader.python_loader import (
     load_path,
     resolve_entry,
 )
+from analint.models.invariant import Invariant
 from analint.models.query import query_budget
-from analint.models.root import Spec
-from analint.reporter.base import Code, Finding, Severity, ValidationResult
+from analint.models.root import Query, Spec
+from analint.reporter.base import (
+    Code,
+    Finding,
+    InvariantResult,
+    QueryStatus,
+    Severity,
+    ValidationResult,
+)
 from analint.validator.exploration_work import current_work, measure_work
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import SelectionError, select_checks
@@ -27,7 +35,6 @@ from analint.validator.structural import validate_structural
 
 if TYPE_CHECKING:
     from analint.validator.explorer import Exploration
-    from analint.validator.safety import SafetyProof
 
 
 def build_spec(path: Path, extra: Path | None = None) -> tuple[Spec | None, list, list[LoadError]]:
@@ -159,8 +166,8 @@ def validate(
 ) -> ValidationResult:
     """``checks`` selects flow/query/invariant ids (or KIND:ID). None retains
     the full check; [] or unknown/ambiguous ids raise SelectionError. Selection
-    never changes model behavior. Explicit selections prove dependency-related
-    canonical invariants and limit sliced action coverage to their dependencies.
+    never changes model behavior. Explicit selections prove the requested
+    invariants and limit sliced action coverage to the selected dependencies.
 
     ``max_states`` overrides every exploration budget for this run — the
     spec's canonical one and each query's — without mutating the model.
@@ -332,46 +339,6 @@ def _run_checks(
                     Code.FAST_UNAVAILABLE,
                 )
             )
-    safety_proofs: dict[str, SafetyProof] = {}
-    probe_ms: dict[str, float] = {}
-    derived_attempts = {}
-    if checks is not None and sliced and selection.queries:
-        from analint.validator.safety import prove_query
-        from analint.validator.slicing import SliceAnalysis
-
-        # Speculative graphs must not acquire canonical trust or contribute
-        # diagnostics. Share only their own roots/budget cache across attempts.
-        probe_analysis = SliceAnalysis(spec, explain_slice=explain_slice)
-        probe_analysis.retain_derived_graphs = decided is not None
-        for query in selection.queries:
-            started = perf_counter()
-            if work is not None:
-                work.query_phase(query)
-            if fast_run is None:
-                proof = prove_query(
-                    query,
-                    spec,
-                    probe_analysis,
-                    max_states=max_states,
-                    tlc=tlc,
-                    tlc_timeout=tlc_timeout,
-                )
-            else:
-                from analint.backends.fast.check import prove_safety
-
-                proof = prove_safety(fast_run, query, spec, probe_analysis, max_states)
-            probe_ms[query.id] = (perf_counter() - started) * 1000
-            if proof is not None:
-                if probe_analysis.reasons is not None:
-                    proof.result.slice_dependencies = probe_analysis.reasons[id(query)].report()
-                if work is not None:
-                    work.link(f"query:{query.id}", proof.exploration)
-                safety_proofs[query.id] = proof
-        derived_attempts = probe_analysis.derived_attempts
-        del probe_analysis
-        if decided is None:
-            for proof in safety_proofs.values():
-                proof.exploration.release_graph()
     verification_scope = None
     if checks is not None:
         from analint.validator.verification_scope import VerificationScope
@@ -380,7 +347,6 @@ def _run_checks(
             spec,
             selection,
             sliced=sliced,
-            discharged={f"query:{name}": proof.piece for name, proof in safety_proofs.items()},
         )
     result.selection = selection.scope
     if result.selection is not None:
@@ -426,8 +392,10 @@ def _run_checks(
     from analint.validator.explorer import (
         ExplorationStorage,
         build_canonical_initials,
+        cover_actions,
         resolve_query_initials,
         run_query,
+        verify_invariants,
     )
 
     canonical_initials: list | None = None
@@ -452,58 +420,98 @@ def _run_checks(
 
         analysis = SliceAnalysis(spec, explain_slice=explain_slice)
         analysis.retain_derived_graphs = decided is not None
-        analysis.derived_attempts = derived_attempts
     explorations = ExplorationStorage(analysis)
     canonical_group = explorations.register(canonical_initials, max_states or spec.max_states)
     query_runs = []
-    for query in selection.queries:
+    own_roots = {}
+    canonical_key = (
+        frozenset(canonical_group[0])
+        if canonical_group is not None and selection.invariants
+        else None
+    )
+    selected_queries = {id(query) for query in selection.queries}
+    for query in spec.queries if selection.invariants else selection.queries:
         started = perf_counter()
+        own = bool(query.given or query.given_any or query.initial is not None)
+        selected = id(query) in selected_queries
+        if not selected and not own:
+            continue
         initial_state = (
-            (safety_proofs[query.id].initials, None)
-            if query.id in safety_proofs
+            (canonical_initials, canonical_error)
+            if not own and canonical_initials is not None
             else resolve_query_initials(query, spec, intern=False)
         )
-        group = (
-            None
-            if query.id in safety_proofs
-            else explorations.plan_query(
-                query, initial_state[0], query_budget(query, spec.max_states, max_states)
-            )
+        initials, _ = initial_state
+        budget = query_budget(query, spec.max_states, max_states)
+        group = explorations.plan_query(query, initials, budget) if selected else None
+        if selected:
+            query_runs.append((query, initial_state, group, (perf_counter() - started) * 1000))
+        if own and initials is not None and spec.invariants:
+            root_key = frozenset(explorations.group(initials, budget)[0])
+            if root_key != canonical_key:
+                previous = own_roots.get(root_key)
+                if previous is None or budget > previous[2]:
+                    own_roots[root_key] = (query, initials, budget)
+
+    invariant_locations = {f"invariant:{inv.id}" for inv in selection.invariants}
+    invariant_codes = (Code.INVARIANT_VIOLATED, Code.INVARIANT_EVALUATION_ERROR)
+    incidental = []
+
+    def check_invariant_roots(
+        initials: list[dict] | None,
+        budget: int,
+        targets: list[Invariant],
+        graphs: dict[str, Exploration] | None,
+        *,
+        canonical: bool = False,
+    ) -> list[InvariantResult]:
+        checked, _ = verify_invariants(
+            spec,
+            initials,
+            build_error=canonical_error if canonical else None,
+            invariants=targets,
+            max_states=budget,
+            cache=explorations,
+            analysis=analysis,
+            explorations=graphs,
+            all_actions=canonical and verification_scope is None,
+            fast_run=fast_run,
+            own_roots=not canonical,
         )
-        query_runs.append((query, initial_state, group, (perf_counter() - started) * 1000))
+        if tlc and initials is not None:
+            from analint.validator.tlc_fallback import decide_invariants_with_tlc
+
+            decide_invariants_with_tlc(
+                spec,
+                result,
+                checked,
+                analysis,
+                initials,
+                timeout=tlc_timeout,
+                selected=verification_scope is not None,
+            )
+        return checked
 
     if selection.invariants:
-        from analint.validator.explorer import (
-            _retain_exact_statistics,
-            cover_actions,
-            verify_invariants,
-        )
+        from analint.validator.explorer import _retain_exact_statistics
 
         if work is not None:
             work.phase = "canonical_invariants_and_coverage"
             work.root_source = "canonical"
-        while True:
-            native_graphs = decided if decided is not None or work is None else {}
-            result.invariant_results, _ = verify_invariants(
-                spec,
-                canonical_initials,
-                build_error=canonical_error,
-                invariants=selection.invariants,
-                max_states=max_states or spec.max_states,
-                cache=explorations,
-                analysis=analysis,
-                explorations=native_graphs,
-                all_actions=verification_scope is None,
-                fast_run=fast_run,
-            )
-            if work is not None and native_graphs is not None:
-                for checked in result.invariant_results:
-                    work.link(
-                        f"invariant:{checked.invariant_id}", native_graphs.get(checked.invariant_id)
-                    )
-            del native_graphs
-            if verification_scope is None or not verification_scope.refine(analysis):
-                break
+        native_graphs = decided if decided is not None or work is None else {}
+        result.invariant_results = check_invariant_roots(
+            canonical_initials,
+            max_states or spec.max_states,
+            selection.invariants,
+            native_graphs,
+            canonical=True,
+        )
+        if work is not None and native_graphs is not None:
+            for checked in result.invariant_results:
+                work.link(
+                    f"invariant:{checked.invariant_id}", native_graphs.get(checked.invariant_id)
+                )
+        del native_graphs
         if verification_scope is not None:
             verification_scope.register(
                 canonical_initials,
@@ -517,7 +525,6 @@ def _run_checks(
                     canonical_initials,
                     max_states or spec.max_states,
                     explorations,
-                    canonical=True,
                     actions=verification_scope.actions_for(
                         f"invariant:{inv.id}" for inv in selection.invariants
                     ),
@@ -529,73 +536,110 @@ def _run_checks(
                         _retain_exact_statistics(
                             checked,
                             analysis,
-                            analysis.invariant_slice(inv, unconstrained=True),
+                            analysis.invariant_slice(inv),
                             canonical_initials,
                             max_states or spec.max_states,
                         )
 
+    # Keep an already planned query graph alive until the invariant pass over
+    # these roots. For multiple query budgets, use the largest search allowance.
+    pending_roots = {
+        explorations.register(initials, budget): (query, initials, budget)
+        for query, initials, budget in own_roots.values()
+    }
+    last_query = {
+        group: i for i, (_, _, group, _) in enumerate(query_runs) if group in pending_roots
+    }
+
+    def check_own_roots(query: Query, initials: list[dict], budget: int) -> None:
+        from analint.validator.derived_proof import root_source
+
+        targets = spec.invariants if verification_scope is not None else selection.invariants
+        graphs = {} if decided is not None or work is not None else None
+        if work is not None:
+            work.query_phase(query)
+        if verification_scope is not None and invariant_locations:
+            verification_scope.register(initials, sorted(invariant_locations))
+        checked = check_invariant_roots(initials, budget, targets, graphs)
+        by_id = {item.invariant_id: item for item in checked}
+        source = f"query:{query.id} ({root_source(query)})"
+        for item in checked:
+            item.root_query_id = query.id
+            item.findings = [replace(f, message=f"{source}: {f.message}") for f in item.findings]
+            if f"invariant:{item.invariant_id}" not in invariant_locations:
+                incidental.extend(f for f in item.findings if f.code in invariant_codes)
+        for i, previous in enumerate(result.invariant_results):
+            item = by_id[previous.invariant_id]
+            combined = _combine_invariant_roots(previous, item)
+            result.invariant_results[i] = combined
+            if combined is not item or graphs is None:
+                continue
+            graph = graphs.get(item.invariant_id)
+            if decided is not None:
+                if graph is None:
+                    decided.pop(item.invariant_id, None)
+                else:
+                    decided[item.invariant_id] = graph
+            if work is not None:
+                work.link(f"invariant:{item.invariant_id}", graph)
+
     explorations.finish(canonical_group, decided)
 
     if query_runs:
-        for query, initial_state, group, setup_ms in query_runs:
+        for i, (query, initial_state, group, setup_ms) in enumerate(query_runs):
             if verification_scope is not None:
                 initials, _ = initial_state
                 verification_scope.register(
                     initials,
                     [f"query:{query.id}"],
                 )
-            proof = safety_proofs.get(query.id)
-            if proof is not None:
-                assert verification_scope is not None
-                query_result = proof.result
-                verification_scope.safety_coverage.extend(
-                    (proof.piece, graph) for graph in (proof.exploration, *proof.projected_coverage)
-                )
-                if decided is not None:
-                    decided[query.id] = proof.exploration
-            else:
-                if work is not None:
-                    work.query_phase(query)
-                native_graphs = decided if decided is not None or work is None else {}
-                actions = (
-                    verification_scope.actions_for([f"query:{query.id}"])
-                    if verification_scope is not None
-                    else None
-                )
-                query_result = None
-                if fast_run is not None and analysis is not None and initial_state[0] is not None:
-                    from analint.backends.fast.check import run_query_fast
-
-                    started = perf_counter()
-                    query_result = run_query_fast(
-                        fast_run,
-                        query,
-                        analysis,
-                        initial_state[0],
-                        query_budget(query, spec.max_states, max_states),
-                        explorations,
-                        actions,
-                    )
-                    setup_ms += (perf_counter() - started) * 1000
-                if query_result is None:
-                    query_result = run_query(
-                        query,
-                        spec,
-                        explorations,
-                        max_states=max_states,
-                        analysis=analysis,
-                        explorations=native_graphs,
-                        initial_state=initial_state,
-                        coverage_actions=actions,
-                    )
-                if work is not None and native_graphs is not None:
-                    work.link(f"query:{query.id}", native_graphs.get(query.id))
-                del native_graphs
-            query_result.elapsed_ms = (
-                (query_result.elapsed_ms or 0.0) + probe_ms.get(query.id, 0.0) + setup_ms
+            if work is not None:
+                work.query_phase(query)
+            native_graphs = decided if decided is not None or work is None else {}
+            actions = (
+                verification_scope.actions_for([f"query:{query.id}"])
+                if verification_scope is not None
+                else None
             )
+            query_result = None
+            if fast_run is not None and analysis is not None and initial_state[0] is not None:
+                from analint.backends.fast.check import run_query_fast
+
+                started = perf_counter()
+                query_result = run_query_fast(
+                    fast_run,
+                    query,
+                    analysis,
+                    initial_state[0],
+                    query_budget(query, spec.max_states, max_states),
+                    explorations,
+                    actions,
+                )
+                setup_ms += (perf_counter() - started) * 1000
+            if query_result is None:
+                query_result = run_query(
+                    query,
+                    spec,
+                    explorations,
+                    max_states=max_states,
+                    analysis=analysis,
+                    explorations=native_graphs,
+                    initial_state=initial_state,
+                    coverage_actions=actions,
+                )
+            if work is not None and native_graphs is not None:
+                work.link(f"query:{query.id}", native_graphs.get(query.id))
+            del native_graphs
+            query_result.elapsed_ms = (query_result.elapsed_ms or 0.0) + setup_ms
             result.query_results.append(query_result)
+            if group in pending_roots and last_query[group] == i:
+                check_own_roots(*pending_roots.pop(group))
+                explorations.finish(group, decided)
             explorations.finish(group, decided)
+
+    for group, plan in pending_roots.items():
+        check_own_roots(*plan)
+        explorations.finish(group, decided)
 
     if explain_slice:
         for prop, checked in [
@@ -626,7 +670,6 @@ def _run_checks(
             spec,
             result,
             analysis,
-            canonical_initials,
             timeout=tlc_timeout,
             defect_actions=(
                 {
@@ -642,26 +685,63 @@ def _run_checks(
         result.exploration_findings.extend(fast_run.warnings)
 
     if verification_scope is not None:
-        verification_scope.collect(result, explorations, analysis)
-        return result
-
-    used = analysis.explorations() if analysis is not None else []
-    # Surface the transition defects every exploration found — a broken action
-    # must fail the run, not hide behind a green invariant.
-    for exp in [*explorations.values(), *used]:
-        _merge_exploration_findings(exp)
-        if result.selection is not None:
-            result.selection["excluded_actions"].update(exp.excluded)
-
-    # A backend-discovered transition defect is a hard model failure even if
-    # TLC stopped before deciding the requested predicate. Explicit selections
-    # already collect these through VerificationScope above.
-    for check in [*result.query_results, *result.invariant_results]:
-        result.exploration_findings.extend(
-            f for f in check.findings if f.code == Code.TLC_TRANSITION_DEFECT
+        verification_scope.collect(
+            result,
+            explorations,
+            analysis,
+            checked_invariant_roots=[initials for _, initials, _ in own_roots.values()],
         )
+        result.model_findings.extend(incidental)
+    else:
+        used = analysis.explorations() if analysis is not None else []
+        # Surface the transition defects every exploration found — a broken action
+        # must fail the run, not hide behind a green invariant.
+        for exp in [*explorations.values(), *used]:
+            _merge_exploration_findings(exp)
+            if result.selection is not None:
+                result.selection["excluded_actions"].update(exp.excluded)
+
+        # A backend-discovered transition defect is a hard model failure even if
+        # TLC stopped before deciding the requested predicate. Explicit selections
+        # already collect these through VerificationScope above.
+        for check in [*result.query_results, *result.invariant_results]:
+            result.exploration_findings.extend(
+                f for f in check.findings if f.code == Code.TLC_TRANSITION_DEFECT
+            )
+
+    result.exploration_findings = [
+        f
+        for f in result.exploration_findings
+        if f.code not in invariant_codes or f.location not in invariant_locations
+    ]
+    result.exploration_findings.extend(
+        f for ir in result.invariant_results for f in ir.findings if f.code in invariant_codes
+    )
 
     return result
+
+
+def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> InvariantResult:
+    priority: dict[str, int] = {
+        QueryStatus.PASS: 0,
+        QueryStatus.NOT_CHECKED: 1,  # a query's roots can't stand in for the canonical ones
+        QueryStatus.INCONCLUSIVE: 2,
+        QueryStatus.FAIL: 3,
+    }
+
+    # Keep the canonical witness when it already failed. The remaining root
+    # sets each contribute their own findings, even when their traces are shorter.
+    primary, secondary = (
+        (other, first) if priority[other.status] > priority[first.status] else (first, other)
+    )
+    primary.elapsed_ms = (first.elapsed_ms or 0.0) + (other.elapsed_ms or 0.0)
+    primary.findings.extend(
+        f
+        for f in secondary.findings
+        if f.severity is Severity.ERROR
+        or (primary.status == QueryStatus.INCONCLUSIVE and secondary.status == primary.status)
+    )
+    return primary
 
 
 def _unloaded_file_warnings(path: Path, modules: list) -> list[Finding]:

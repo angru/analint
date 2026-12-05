@@ -130,7 +130,7 @@ def trace_query(
     (schema-aligned with the artifact's node ids). A passing property with no
     example returns ``witness: None`` and an explanatory message — not an error.
     The property is decided exactly as ``check`` decides it (budgets, slices
-    and the invariant trust a query slice relies on; ``sliced=False`` for the
+    and root sets; ``sliced=False`` for the
     whole model), so a witness/counterexample found on a slice is traceable
     even when the whole model exceeds the budget; fields outside the slice
     (listed under ``slice``) then keep their initial values. Query payloads
@@ -211,11 +211,7 @@ def trace_query(
     if result.backend == "tlc":
         # TLC supplies action ids, not Python state keys. Preserve its witness;
         # never substitute a rerun at a different budget or invent snapshots.
-        root_notes = "\n".join(
-            f.message
-            for f in result.findings
-            if f.code in (Code.INITIAL_STATE, Code.QUERY_INVALID_ROOT)
-        )
+        root_notes = "\n".join(f.message for f in result.findings if f.code == Code.INITIAL_STATE)
         return {
             "schema": "analint.trace/v1",
             source_kind: query_id,
@@ -254,16 +250,6 @@ def trace_query(
         }
     trace = _build_trace(query_id, result.status, result.witness_key, exp, source_kind=source_kind)
     trace.update(metadata)
-    invalid_state = next(
-        (
-            f
-            for f in result.findings
-            if f.code in (Code.QUERY_INVALID_ROOT, Code.QUERY_INVALID_STATE)
-        ),
-        None,
-    )
-    if invalid_state is not None:
-        trace["message"] = invalid_state.message
     if getattr(result, "slice", None):
         trace["slice"] = result.slice
     return trace

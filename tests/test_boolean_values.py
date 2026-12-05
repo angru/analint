@@ -194,7 +194,7 @@ def test_slicing_cache_and_reference_closure_preserve_hidden_reads(tmp_path, mon
     for sliced in (False, True):
         assert validate_spec(spec, sliced=sliced).verdict == ("FAIL" if defect else "PASS")
     roots, _ = build_canonical_initials(spec)
-    before = digest(spec, roots, 100, None, frozenset())[0]
+    before = digest(spec, roots, 100, None)[0]
     with use_store(tmp_path):
         cold = explore(spec, roots, 100)
         with monkeypatch.context() as patch:
@@ -208,7 +208,7 @@ def test_slicing_cache_and_reference_closure_preserve_hidden_reads(tmp_path, mon
     assert list(cold.edges) == list(warm.edges)
     assert len(cold.states) == 3
     spec.actions[0].effect[0].value.predicate = Not(source.ready)
-    assert digest(spec, roots, 100, None, frozenset())[0] != before
+    assert digest(spec, roots, 100, None)[0] != before
 
 
 def test_duplicate_targets_and_field_constraints_remain_errors():

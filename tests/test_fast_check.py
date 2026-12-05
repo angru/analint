@@ -60,12 +60,12 @@ from analint import (
     Unreachable,
 )
 from analint.cli import app
-from analint.reporter.base import Code, Severity, ValidationResult
+from analint.reporter.base import Code, InvariantResult, Severity, ValidationResult
 from analint.validator.engine import validate, validate_spec
 from analint.validator.explorer import build_canonical_initials, resolve_query_initials
 from analint.validator.kernel import Outcome, step
 from analint.validator.rule_checker import evaluate
-from analint.validator.state_checks import check_invariants, invariant_is_applicable
+from analint.validator.state_checks import invariant_is_applicable
 
 ORACLE = os.environ.get("ANALINT_FAST_ORACLE") == "1"
 BUDGET = 20_000
@@ -330,10 +330,10 @@ def test_connectives_short_circuit_errors_but_quantifiers_do_not():
     assert statuses(run_fast(spec)) == {"or": "PASS", "exists_guarded": "PASS", "exists": "FAIL"}
 
 
-# ── illegal states and roots ─────────────────────────────────────────────────
+# ── invariant-violating states and roots ───────────────────────────────────────
 
 
-def test_an_illegal_state_is_seen_by_queries_but_never_left():
+def test_an_invariant_violation_does_not_prune_queries():
     up = Action(id="up", pre=[Box.n < 3], effect=[Add(Box.n, 1)])
     spec = model(
         up,
@@ -343,17 +343,17 @@ def test_an_illegal_state_is_seen_by_queries_but_never_left():
             Reachable(Box.n == 3, id="beyond"),
             Unreachable(Box.n == 2, id="forbidden"),
             AlwaysHolds(Box.n < 3, id="always"),
-            NoDeadEnd(Box.n == 2, id="goal_is_illegal"),
+            NoDeadEnd(Box.n == 3, id="goal_beyond_violation"),
             NoDeadEnd(Box.n == 1, id="stuck"),
         ],
     )
     result = run_fast(spec)
     assert statuses(result) == {
         "at": "PASS",
-        "beyond": "FAIL",
+        "beyond": "PASS",
         "forbidden": "FAIL",
-        "always": "PASS",
-        "goal_is_illegal": "PASS",
+        "always": "FAIL",
+        "goal_beyond_violation": "PASS",
         "stuck": "FAIL",
         "inv": "FAIL",
     }
@@ -374,7 +374,7 @@ def test_reachable_means_from_every_root_and_unreachable_from_none():
     assert statuses(run_fast(spec)) == {"some": "FAIL", "all": "PASS", "none": "FAIL"}
 
 
-def test_an_illegal_root_cannot_witness_reachability_but_breaks_safety():
+def test_a_violating_root_still_answers_queries():
     spec = model(
         Action(id="noop"),
         invariants=[Invariant(Box.n == 0, id="inv")],
@@ -383,12 +383,10 @@ def test_an_illegal_root_cannot_witness_reachability_but_breaks_safety():
             Unreachable(Box.n == 1, id="unreach", given=[Box(n=1)]),
         ],
     )
-    assert statuses(run_fast(spec)) == {"reach": "FAIL", "unreach": "FAIL", "inv": "PASS"}
+    assert statuses(run_fast(spec)) == {"reach": "PASS", "unreach": "FAIL", "inv": "FAIL"}
 
 
-def test_default_stock_ignores_illegality_outside_the_property_slice():
-    """Stock contradicts itself here: `--no-slice` FAILs both queries. The contract
-    promises the stock verdict, so fast owes the default one (see QUESTIONS.md)."""
+def test_both_stock_modes_ignore_unrelated_invariant_violations():
     spec = model(
         Action(id="finish", effect=[Set(Box.flag, True)]),
         Action(id="reset", effect=[Set(Box.flag, False)]),
@@ -399,9 +397,11 @@ def test_default_stock_ignores_illegality_outside_the_property_slice():
             Reachable(Box.flag == True, id="reach", given_any=[[Free(n=1)], [Free(n=2)]]),  # noqa: E712
         ],
     )
-    assert statuses(validate_spec(spec, sliced=False)) == dict.fromkeys(
-        ["recover", "reach", "inv"], "FAIL"
-    )
+    assert statuses(validate_spec(spec, sliced=False)) == {
+        "recover": "PASS",
+        "reach": "PASS",
+        "inv": "FAIL",
+    }
     result = run_fast(spec)
     assert statuses(result) == {"recover": "PASS", "reach": "PASS", "inv": "FAIL"}
     assert result.verdict == "FAIL"
@@ -640,15 +640,16 @@ def can_reach(spec: Spec, goal: Any, state: dict) -> bool:
 
 
 def replay(spec: Spec, roots: list[dict], checked: Any, reproduces: Any) -> None:
-    """The trace runs through the kernel, over legal states, to what it claims."""
-    text = " ".join(f.message for f in checked.findings)
+    """The trace runs through the kernel to what it claims."""
+    findings = checked.findings[:1] if isinstance(checked, InvariantResult) else checked.findings
+    text = " ".join(f.message for f in findings)
     if named := re.search(r"init #(\d+)", text):
         roots = [roots[int(named[1]) - 1]]
     actions = {action.id: action for action in spec.actions}
     for state in roots:
         for name in checked.trace:
             result = step(spec, actions[name], state)
-            if check_invariants(spec, state, "") or result.outcome is not Outcome.ACCEPTED:
+            if result.outcome is not Outcome.ACCEPTED:
                 break
             assert result.post_context is not None
             state = result.post_context
@@ -663,10 +664,14 @@ def check_traces(spec: Spec, result: ValidationResult, expected: ValidationResul
     pairs = zip(spec.invariants, result.invariant_results, expected.invariant_results, strict=True)
     for inv, got, want in pairs:
         if got.status == "FAIL" and want.trace is not None:
-            assert got.trace is not None and canonical is not None
+            roots = canonical
+            if got.root_query_id is not None:
+                query = next(q for q in spec.queries if q.id == got.root_query_id)
+                roots, _ = resolve_query_initials(query, spec)
+            assert got.trace is not None and roots is not None
             replay(
                 spec,
-                canonical,
+                roots,
                 got,
                 lambda s, i=inv: invariant_is_applicable(i, s) and not evaluate(i.expression, s),
             )

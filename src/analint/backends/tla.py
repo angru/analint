@@ -12,8 +12,8 @@ The generated module is the analint transition system, not a paraphrase of it:
 - a transition analint would report as a *defect* (a hard ``Field`` bound, an
   undeclared lifecycle edge, a false ``post`` or invalid emitted payload) is not a transition here either,
   and ``NoDefect_<action>`` invariants report it;
-- the slice's invariants are TLC's ``CONSTRAINT``: a state breaking one is kept
-  and checked but not expanded — analint's pruning — and so are inert roots;
+- invariants are pure checks, never ``CONSTRAINT``s: exploration continues
+  through invariant violations;
 - the property under check is the ``Target`` invariant.
 
 What TLA+ cannot mirror is refused (``ExportError``) rather than approximated:
@@ -747,7 +747,7 @@ def _action_defs(model: _Model, action: Action, name: str) -> tuple[list[str], s
         body.append(f"UNCHANGED <<{', '.join(unchanged)}>>")
     defs.append(f"{name} == " + " /\\ ".join(body))
     defect = f"NoDefect_{name}"
-    defs.append(f"{defect} == Legal => ({name}_enabled => {name}_ok)")
+    defs.append(f"{defect} == {name}_enabled => {name}_ok")
     return defs, defect
 
 
@@ -766,14 +766,13 @@ def export_tla(
     roots: list[dict],
     *,
     target: Target,
-    inert: frozenset[int] = frozenset(),
     module_name: str = "analint_export",
     defect_actions: set[str] | None = None,
 ) -> TlaExport:
     """The TLA+ module and TLC configuration of ``spec`` explored from ``roots``
     (analint contexts), checking ``target``. Raises ``ExportError`` for what
     cannot be mirrored exactly. ``defect_actions`` restricts defect assertions,
-    never Next or Legal; all actions retain the kernel's acceptance guard.
+    never Next; all actions retain the kernel's acceptance guard.
     None checks every action (the full-check default)."""
     if not roots:
         raise ExportError("no initial state")
@@ -790,11 +789,6 @@ def export_tla(
     lines.append(f"Roots == {{{', '.join(dict.fromkeys(root_states))}}}")
     assign = " /\\ ".join(f"{model.var[k]} = r[{i}]" for i, k in enumerate(model.keys, start=1))
     lines.append(f"Init == \\E r \\in Roots: {assign}")
-    inert_states = sorted({root_states[i] for i in inert})
-    legal = [_guarded(model, rec, inv.expression) for inv in spec.invariants]
-    if inert_states:
-        legal.append(f"~(vars \\in {{{', '.join(inert_states)}}})")
-    lines.append(f"Legal == {' /\\ '.join(legal) or 'TRUE'}")
 
     names: dict[str, str] = {}
     defects: list[str] = []
@@ -821,7 +815,7 @@ def export_tla(
     lines.append(f"Target == {body}")
     lines.append("====")
 
-    config = ["INIT Init", "NEXT Next", "CONSTRAINT Legal", "INVARIANT Target"]
+    config = ["INIT Init", "NEXT Next", "INVARIANT Target"]
     config += [f"INVARIANT {d}" for d in defects]
     config.append("CHECK_DEADLOCK FALSE")
     return TlaExport(module_name, "\n".join(lines) + "\n", "\n".join(config) + "\n", names)

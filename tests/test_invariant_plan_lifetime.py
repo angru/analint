@@ -184,7 +184,7 @@ def test_plans_are_reused_within_exploration_without_mutating_declarations(monke
     assert len(compiled) == 1
     limit.expression.predicate.right = 1
     result = explore(spec, roots, 10)
-    assert len(result.states) == 3  # the illegal successor is retained, not expanded
+    assert len(result.states) == 4  # continues through invariant violations
     assert len(result.findings) == 1
     assert len(compiled) == 2
     assert vars(limit).keys() == attributes.keys()

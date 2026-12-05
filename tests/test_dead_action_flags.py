@@ -54,13 +54,13 @@ def test_action_slice_retains_enabling_writer_without_disabling_property_optimiz
     spec, starts, ends, trade = _model()
     analysis = SliceAnalysis(spec)
     assert analysis.flags
-    piece = analysis.action_slice(ends, canonical=True)
+    piece = analysis.action_slice(ends)
     assert {a.id for a in piece.actions} == {starts.id, ends.id}
     # The guard of trade already holds when the flag is on: its property slice
     # can still omit the writer that only disables it.
-    trade_slice = analysis.action_slice(trade, canonical=True)
+    trade_slice = analysis.action_slice(trade)
     assert starts.id not in {a.id for a in trade_slice.actions}
-    property_slice = analysis.predicate_slice(trade.effect[0].field == 3, canonical=True)
+    property_slice = analysis.predicate_slice(trade.effect[0].field == 3)
     assert starts.id not in {a.id for a in property_slice.actions}
 
 
@@ -164,12 +164,12 @@ def test_only_local_enablers_qualify_for_narrow_defect_coverage(late_defect):
     spec, arm, reset = _coupled_enabler(late_defect=late_defect)
     analysis = SliceAnalysis(spec)
     initials, _ = build_canonical_initials(spec)
-    narrow = analysis.local_enabler_slice(arm, initials, canonical=True)
+    narrow = analysis.local_enabler_slice(arm, initials)
     if late_defect:
         assert narrow is None
     else:
         assert {a.id for a in narrow.actions} == {arm.id}
-        assert reset.id in {a.id for a in analysis.action_slice(arm, canonical=True).actions}
+        assert reset.id in {a.id for a in analysis.action_slice(arm).actions}
 
 
 @pytest.mark.parametrize("late_defect", [False, True])
@@ -192,8 +192,8 @@ def test_capped_local_enabler_probe_widens_even_after_firing():
     spec, arm, _ = _coupled_enabler()
     analysis = SliceAnalysis(spec)
     initials, _ = build_canonical_initials(spec)
-    wide = analysis.action_slice(arm, canonical=True)
-    covered = cover_actions(analysis, initials, 2, {}, canonical=True)
+    wide = analysis.action_slice(arm)
+    covered = cover_actions(analysis, initials, 2, {})
     assert covered[id(arm)].capped
     assert any(
         piece.key == wide.key and graph is covered[id(arm)]
@@ -223,5 +223,5 @@ def test_local_terminal_lock_only_rejects_and_does_not_hide_defects():
     spec = Spec(id="locked", name="Locked", actions=[arm, close], queries=[DeadActions(id="dead")])
     analysis = SliceAnalysis(spec)
     initials, _ = build_canonical_initials(spec)
-    assert analysis.local_enabler_slice(arm, initials, canonical=True) is not None
+    assert analysis.local_enabler_slice(arm, initials) is not None
     assert validate_spec(spec).verdict == validate_spec(spec, sliced=False).verdict == "PASS"

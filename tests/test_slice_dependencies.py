@@ -65,26 +65,22 @@ def test_contract_inclusion_paths_preserve_the_check(coupling, budget):
     for result in (plain, explained):
         result["queries"][0].pop("elapsed_ms")
     assert plain == explained
-    assert report["mode"] == "constrained"
+    assert report["mode"] == "slice"
     expected = {
         "field:Orders.count": ("property", "property_reads"),
         "action:order": ("field:Orders.count", "writer_of_field"),
     }
     if coupling == "guard":
         expected["field:Payments.count"] = ("action:order", "action_reads")
-    if coupling == "invariant":
-        expected["invariant:funded"] = ("field:Orders.count", "pruning_invariant")
-        expected["field:Payments.count"] = ("invariant:funded", "invariant_reads")
-    if coupling != "independent":
         expected["action:pay"] = ("field:Payments.count", "writer_of_field")
     assert parents(report) == expected
 
 
-def test_selected_safety_proof_keeps_its_own_unconstrained_reasons():
+def test_selected_safety_proof_keeps_its_own_slice_reasons():
     result = validate_spec(contracts("invariant"), checks=["safe"], explain_slice=True)
     check = result.query_results[0]
     assert check.status == "PASS"
-    assert check.slice_dependencies["mode"] == "unconstrained"
+    assert check.slice_dependencies["mode"] == "slice"
     assert set(parents(check.slice_dependencies)) == {"field:Orders.count", "action:order"}
 
 

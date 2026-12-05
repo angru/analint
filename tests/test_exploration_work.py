@@ -60,9 +60,12 @@ def test_shared_graph_is_charged_once_and_disk_hits_cost_no_new_search(
         assert capped["roots"] == capped["budget"] == 1
         assert capped["root_source"] == "given"
         properties = work["properties"]
-        for name in ("invariant:bounded", "query:done", "query:safe"):
+        for name in ("query:done", "query:safe"):
             assert properties[name]["native_graph_id"] == full["id"]
         assert properties["query:offset"]["native_graph_id"] == capped["id"]
+        assert properties["invariant:bounded"]["native_graph_id"] == capped["id"]
+        assert properties["invariant:bounded"]["root_source"] == "given"
+        assert result.invariant_results[0].status == "INCONCLUSIVE"
 
 
 def test_projected_and_discarded_searches_are_counted_at_build_time(monkeypatch):

@@ -155,7 +155,7 @@ def test_generated_models_agree_across_native_paths(seed, tmp_path, monkeypatch)
 
     # Prove that the comparison actually exercises a smaller slice.
     analysis = SliceAnalysis(spec)
-    selected = analysis.predicate_slice(spec.queries[0].predicate, canonical=True)
+    selected = analysis.predicate_slice(spec.queries[0].predicate)
     assert len(selected.actions) < len(spec.actions)
     roots, error = build_canonical_initials(spec)
     assert roots is not None, error

@@ -29,7 +29,7 @@ from analint.validator.slicing import (
     _operand_vars,
     _pred_vars,
 )
-from analint.validator.state_checks import check_invariants, invariant_is_applicable
+from analint.validator.state_checks import invariant_is_applicable
 from analint.validator.structural import _collect_field_refs
 
 from .circuits import (
@@ -264,7 +264,6 @@ class Graph:
         spec: Spec,
         roots: list[dict],
         numbers: list[int],
-        inert: frozenset[int],
         variables: frozenset[Var] | None = None,
     ) -> None:
         deadline = monotonic() + TIME_LIMIT
@@ -357,26 +356,12 @@ class Graph:
             self.future[var] = tuple(bdd.var(2 * bit + 1) for bit in levels)
             self.fields[var] = {value: bdd.cube(current, i) for i, value in enumerate(values)}
         self.circuits = Circuits(bdd, self.fields, self.present_keys)
-        self.legal = bdd.all(
-            bdd.any((applies ^ 1, yes))
-            for applies, yes, _ in (self.invariant(inv) for inv in spec.invariants)
-        )
         self.transitions = [self._compile(rule) for rule in rules]
-        self.raw_events = self._events()
+        self.events = self._events()
         self.root_codes = [self.encode(root) for root in roots]
         self.root_set = bdd.any(self.root_codes)
-        self.good_roots = bdd.both(
-            self.legal, bdd.any(code for i, code in enumerate(self.root_codes) if i not in inert)
-        )
-        self.events = self.raw_events
-        self.reached = self._reach(bool(inert), constrained=len(spec.scopes) >= 3)
-        self.sources = bdd.both(self.reached, self.legal)
-        # Slice-external illegal roots are retained and cannot emit edges. If
-        # independently reached from a legal root, stock still treats them as inert.
-        self.inert = bdd.any(self.root_codes[i] for i in inert)
-        if self.inert:
-            self.sources = bdd.both(self.sources, self.inert ^ 1)
-        if any(bdd.both(self.sources, rule.overflow) for rule in self.transitions):
+        self.reached = bdd.close(self.root_set, 1, self.events)
+        if any(bdd.both(self.reached, rule.overflow) for rule in self.transitions):
             raise Unsupported("reachable value lies outside the inferred encoding")
         bdd.ensure()
 
@@ -516,14 +501,14 @@ class Graph:
         bdd.ensure()
         return Transition(action, entered, defects, overflow, gate, parts)
 
-    def _events(self, source: int = 1, keep: set[Var] | None = None) -> Any:
+    def _events(self, keep: set[Var] | None = None) -> Any:
         bdd = self.bdd
         relations = []
         names = {}
         for rule in bdd.checked(self.transitions):
             parts = [part for var, part in rule.parts.items() if keep is None or var in keep]
             if parts:
-                relation = bdd.all((source, rule.gate, *(part for part, _ in parts)))
+                relation = bdd.all((rule.gate, *(part for part, _ in parts)))
                 writes = set().union(*(bits for _, bits in parts))
                 if relation:
                     names[(relation, frozenset(writes))] = rule.action
@@ -536,21 +521,6 @@ class Graph:
             ]
         return events
 
-    def _reach(self, has_inert: bool, *, constrained: bool) -> int:
-        bdd = self.bdd
-        if not has_inert and (self.legal == 1 or not constrained):
-            reached = bdd.close(self.root_set, 1, self.raw_events)
-            if not bdd.both(reached, self.legal ^ 1):
-                return reached
-        inert = bdd.both(self.root_set, self.good_roots ^ 1)
-        allowed = bdd.both(self.legal, inert ^ 1)
-        closed = bdd.close(self.good_roots, allowed, self.raw_events)
-        outside = bdd.both(bdd.image(closed, self.raw_events), allowed ^ 1)
-        reached = bdd.any((self.root_set, closed, outside))
-        if bdd.both(reached, allowed ^ 1):
-            self.events = self._events(allowed)
-        return reached
-
     def encode(self, ctx: dict) -> int:
         return self.bdd.all(
             self.fields[var].get(_root_atom(ctx, var), 0) for var in reversed(self.fields)
@@ -558,7 +528,7 @@ class Graph:
 
     def back(self, goal: int, support: tuple[int, ...], *, project: bool) -> tuple[int, int]:
         bdd = self.bdd
-        if project and self.events is self.raw_events:
+        if project:
             owners = {bit: var for var, bits in self.levels.items() for bit in bits}
             keep = {owners[bit] for bit in bdd.support(*support)}
             dependencies = [
@@ -605,8 +575,6 @@ class Graph:
             seen = bdd.either(seen, next_layer)
         point = self._cube(bdd.pick(end))
         destination = point
-        # Build the same action ordering as the event array, including its
-        # source legality mask when the graph is constrained.
         actions = self.event_actions
         path = []
         for layer in reversed(layers[:-1]):
@@ -646,8 +614,6 @@ class Graph:
         trace = []
         for action in path:
             self.bdd.ensure()
-            if check_invariants(self.spec, ctx, "witness"):
-                raise ReplayError("symbolic path expands an invariant violation")
             transition = self.replay_step(action, ctx)
             if transition.outcome is not Outcome.ACCEPTED or transition.post_context is None:
                 raise ReplayError(f"kernel rejected symbolic action {action.id}")

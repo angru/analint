@@ -14,7 +14,7 @@ analint check . --format json --compact
 analint check . --strict
 ```
 
-Checks loading and structure, scenarios, flows, canonical invariants and queries.
+Checks loading and structure, scenarios, flows, invariants and queries.
 The overall verdict includes all of these stages.
 
 | Option | Meaning |
@@ -73,7 +73,7 @@ analint check benchmarks/shared_checks.py --check checkout --check can_ship --ma
 ```
 
 Without `--check`, the existing full-check behavior remains. With it, only the
-named flows/properties and their supporting checks run; add `--scenario`/`--tag`
+named flows and properties run; add `--scenario`/`--tag`
 to include matching scenarios.
 Scenario ids and tags intersect as before. Unknown ids/tags, ambiguous check ids,
 and filters matching no scenarios fail as usage errors (exit 2). Bare check ids
@@ -84,33 +84,19 @@ Structural validation always covers the whole model, including unselected
 behavior. Flows keep their own `given`; queries keep their declared roots or the
 canonical initial relation. No selection changes roots or mutates budgets.
 
-An explicit `--check` run proves **only dependency-related supporting invariants**.
-With slicing, selected `AlwaysHolds` and `Unreachable` queries first attempt a
-proof without invariant pruning. A complete, applicable PASS with legal roots
-and no transition errors discharges that query's supporting invariant proofs.
-With `--tlc`, TLC can complete a capped attempt. Counterexamples, evaluation
-errors, exclusions, unsupported exports and other unsuccessful attempts use the
-ordinary constrained pipeline; a speculative counterexample is never reported
-as a real failure without rechecking it. `Reachable` witnesses retain constrained
-path validation, and explicitly requested invariants are still proved.
+An explicit `--check` run decides the requested checks and assesses the actions
+in their slices. Query-owned roots also receive diagnostic invariant checks,
+which can explore additional slices. Their incidental findings go under
+`model_findings`. Invariants keep the same transition graph for every check.
+`--no-slice` explores the whole model instead of per-property slices.
 
-This works with canonical or query-owned roots. An own-root safety proof is
-independent and never borrows or grants canonical invariant trust. Other queries
-request dependency proofs as before; the set grows when invariant constraints
-are needed. An invariant proved without constraints needs no further support.
-This is a dependency analysis, not logical minimization of predicates.
-Budgets can affect which proof strategy succeeds and therefore which supporting
-checks are needed. `--no-slice` uses a conservative constrained
-dependency closure and still explores the whole state space.
-
-The verdict and exit code aggregate requested checks, their supporting proofs,
-and relevant transition defects. **0.3.0:** sliced selections explore the
-selected and supporting slices, with action-slice defect coverage seeded by
-their dependencies. A clean unconstrained safety proof supplies its own
-coverage. For example, `analint check benchmarks/independent_checks.py --check safe_a`
-passes and identifies `bump_b` as unassessed. The unfiltered check still fails
-on B's invariant. Flow-only requests check applicable invariants at each step
-and skip global exploration.
+The verdict and exit code aggregate only the requested checks and transition
+defects within their covered action slices. **0.3.0:** sliced selections explore the
+selected slices and action-slice defect coverage. For example,
+`analint check benchmarks/independent_checks.py --check safe_a` passes and
+identifies `bump_b` as unassessed, while the unfiltered check fails on B's
+invariant. Flow-only requests check applicable invariants at each step and skip
+global exploration.
 
 Findings outside the selected dependencies that are encountered during this
 work still go into **`model_findings`**. These findings retain severity, code,
@@ -123,18 +109,15 @@ for sliced selections (including whole-model fallbacks) and
 `actions_from_verification_roots` with `--no-slice`.
 
 Structural errors, load failures and invalid declared initial relations remain
-blocking. Every invariant still participates in initial-state legality: an illegal
-root affects the requested verification even when the invariant reads other fields.
-**0.1.0:** when exploration reports that same illegal root, its duplicate
-non-blocking model diagnostic is suppressed using recorded state provenance.
-The blocking root failure remains. Later violations and diagnostics without
-matching provenance are retained; sharing a code or invariant location is not
-enough to merge them. Full reports may therefore contain several paths to the
-same invariant. Use `--compact` to group these findings without treating the
-group count as a count of unique defects.
-`NoDeadEnd` retains global support because any invariant violation can strand a
-full-model state; `DeadActions` asks about all actions. Unknown dependency analysis
-falls back to the whole model. No action or invariant is removed from the model.
+blocking. Initial states that violate an invariant are still expanded normally
+for queries; invariant violations and evaluation errors fail their invariant check
+with one shortest witness per root set without blocking unrelated checks. Use
+`--compact` to group repeated findings without treating the group count as a
+count of unique defects.
+Both `NoDeadEnd` and `DeadActions` evaluate only the transition graph: `NoDeadEnd`
+slices to its goal (including terminal locks), and `DeadActions` explores the
+whole model. Unknown dependency analysis falls back to the whole model. No action
+or invariant is removed from the model.
 
 Filtered JSON reports add `selection` (also in compact mode): `requested`,
 `supporting`, `not_selected`, `dependencies`, full `model_actions`, `action_coverage`,
@@ -144,11 +127,8 @@ coverage at one or more verification root sets) and `unassessed_actions`
 (outside that coverage). Transition defects and fireability of unassessed
 actions are outside the report's reachability scope. Actions excluded within
 the covered slices are listed separately in `model_coverage.excluded_actions`.
-Dependencies identify actions and constraints used by each check, including
-whole-model fallback. Caps and exclusions can limit coverage within a slice.
-A successful unconstrained safety proof can establish absence of defects on
-its slice. Its graph may include paths that invariant pruning would block, so
-inclusion in `covered_actions` alone establishes no fireability verdict.
+Dependencies identify actions used by each check, including whole-model
+fallback. Caps and exclusions can limit coverage within a slice.
 Found witnesses and counterexamples remain conclusive.
 
 Each sliced check spends its budget on its own dependencies. For example, a
@@ -164,10 +144,9 @@ whole model. Scenario/tag filters without `--check` retain full-check behavior.
 Run an unfiltered check for full validation. A selection is only as cheap as
 its slices: when a selected property's slice spans most of the model (for
 example, 32 of 33 actions because every action touches a shared balance), the
-selection explores about as much as a full check and is not faster. An unsuccessful safety attempt
-can add work before the constrained retry.
+selection explores about as much as a full check and is not faster.
 `benchmarks/safety_bridge.py` demonstrates a passing local safety query whose
-bridge constraint would otherwise pull in broken, unrelated proofs. The selected
+bridge invariant need not pass for `safe_a` to hold. The selected
 run passes while the unfiltered run fails; no system actions are removed.
 
 The cache directory defaults to `~/.cache/analint`; set `ANALINT_CACHE_DIR` to
@@ -233,20 +212,20 @@ graph can be partial because the budget ran out or actions were excluded.
 ### Explain slice dependencies
 
 Run `analint check PATH --check QUERY_OR_INVARIANT --explain-slice` to see why a
-field, action or pruning invariant entered that property's ordinary native slice.
+field or action entered that property's ordinary native slice.
 For example, an order query reads the order count. An action that increments it
 joins as a writer. If that action requires a positive payment count, the payment
 field and the actions that write it join as well.
 
 In JSON, each property has a `slice_dependencies` object. Follow an inclusion's
 `from` links back to `property` to recover one shortest dependency path.
-`mode` identifies the constrained or unconstrained closure. `whole_model`
-denotes a fallback, `slicing_disabled` denotes a monolithic run and
-`no_property_closure` covers checks such as per-action fireability or a check
-without usable roots. These modes have no inclusion paths. The closure is the
-input to proof planning. Read `model.attempts` for subsequent projections,
-reduced graphs, and backend decisions. A capped run can still explain its
-dependencies because closure construction does not require a completed search.
+`mode` identifies the ordinary slice closure (`whole_model` denotes a fallback,
+`slicing_disabled` denotes a monolithic run and `no_property_closure` covers
+checks such as per-action fireability or a check without usable roots). These modes
+have no inclusion paths. The closure is the input to proof planning. Read
+`model.attempts` for subsequent projections, reduced graphs, and backend
+decisions. A capped run can still explain its dependencies because closure
+construction does not require a completed search.
 
 **0.4.0 (#68, recovery diagnostics).** Use
 `analint check PATH --check QUERY --explain-recovery` for a terminal explanation
@@ -362,7 +341,7 @@ and it never appears in a failed scenario. Verdicts and statuses are unchanged.
 | `invariant.` | `invariant.violated`, `invariant.evaluation_error`, `invariant.not_checked` |
 | `scenario.` | `scenario.expected_rejection`, `scenario.not_rejected`, `scenario.then_failed`, `scenario.then_evaluation_error`, `scenario.event_not_emitted` |
 | `flow.` | `flow.step_not_run`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
-| `query.` | `query.invalid`, `query.invalid_root`, `query.invalid_state`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
+| `query.` | `query.invalid`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
 | `fast.` | `fast.unavailable`, `fast.replay_failed` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
@@ -468,8 +447,7 @@ its `status`, the root, `steps` and `final_state`. A property without a witness
 returns `witness: null` and an explanation. The command follows `check`'s slice
 and budget decisions; use `--no-slice` for the whole model. 0.1.0: pass the
 same budget/cache/TLC options used for the selected check. A trace call selects
-that one property plus the same supporting invariant proofs; it does not inherit
-settings from a previous process. `query:ID` and `invariant:ID` disambiguate.
+that one property and applies the supplied options for this invocation. `query:ID` and `invariant:ID` disambiguate.
 `trace` accepts only queries and invariants: a `flow:ID` selector copied from
 `--check` is not a valid trace target and returns an unknown-property error.
 Run that flow with `check --check flow:ID` instead.
@@ -477,34 +455,19 @@ Run that flow with `check --check flow:ID` instead.
 0.1.0 trace metadata includes `selection`, `verification_verdict` and
 exploration `findings`. Unrelated findings and their bounded coverage appear in
 `model_findings` and `model_coverage`, with the same verdict separation as check.
-A property's status does not override failures in its supporting verification. TLC checks defect assertions only for the selected
-proof's dependency actions; all exported actions and legal-state constraints stay
-in the transition system. When TLC decides the property, `backend: "tlc"` and
-`action_trace` retain its parsed witness (null means no witness; [] can mean the
-initial state). TLC state snapshots are not available: `state_trace_available`
-is false, `root` is null, `steps` is empty and `final_state` is empty. The tool
-does not substitute a native rerun or invent state changes. Native traces retain
-the existing state-diff representation. A `query.invalid_root` failure includes
-an explanation in `message`: the root is invalid under model invariants and was
-not expanded. Native traces retain that root with zero steps; TLC includes its
-number and explanation without state snapshots.
+A property's status never suppresses transition defects found in its slice.
+TLC checks defect assertions for the selected check's slice actions while
+keeping all exported transitions in the system. When TLC decides the property,
+`backend: "tlc"` and `action_trace` retain its parsed witness (null means no
+witness; [] can mean the initial state). TLC state snapshots are not available:
+`state_trace_available` is false, `root` is null, `steps` is empty and
+`final_state` is empty. The tool does not substitute a native rerun or invent
+state changes. Native traces retain the existing state-diff representation.
 
-**0.4.0 (#78).** `NoDeadEnd` prefers a legal state from which recovery is impossible
-(`query.dead_end`). If all dead ends are invalid, it reports the first invalid
-state (`query.invalid_state`). Both choices follow breadth-first order, giving
-a shortest trace within the chosen class. Invalid states are identified by
-invariant findings tied to their state indices or by a root marked inert during
-projection. The diagnostic names the responsible invariant ids when available.
-The invariant findings remain separate, and native `trace` retains the chosen
-witness and the explanation for an invalid state, including on a warm cache.
-
-If the goal occurs nowhere and every root was invalid or inert, the diagnostic
-is `query.invalid_root` with a zero-step trace to the first root. With at least
-one legal root, the same absence produces `query.goal_unreachable`.
-Witness selection uses the deciding graph. An invariant outside a slice can
-invalidate a successor in the whole graph without invalidating it in the
-slice, so the two checks can still choose different witnesses or verdicts
-([slicing semantics](concepts.md#slices-budgets-and-repeated-checks)).
+`NoDeadEnd` evaluates only the transition graph and its goal, reporting the
+first reachable state (in BFS order) that can no longer reach the goal as
+`query.dead_end`, or `query.goal_unreachable` when the goal occurs nowhere.
+Witness selection uses the deciding graph ([slicing semantics](concepts.md#slices-budgets-and-repeated-checks)).
 
 Successful trace retrieval is an inspection operation. Its process exit code
 does not replace the property's `status` or a `check` verdict.

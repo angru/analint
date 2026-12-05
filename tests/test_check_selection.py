@@ -65,7 +65,6 @@ def test_one_spec_reused_for_different_selections_without_mutation(entry):
     assert [f.flow_id for f in first.flow_results] == ["checkout"]
     assert first.query_results == first.invariant_results == first.scenario_results == []
     assert first.selection["requested"] == ["flow:checkout"]
-    assert first.selection["supporting"] == []
     assert first.selection["model_actions"] == ["reserve", "ship", "release"]
     assert first.selection["action_coverage"] == "executed_steps_only"
     second = validate_spec(spec, checks=["release_reservation"])
@@ -100,7 +99,6 @@ def test_other_flow_actions_still_expose_cross_flow_violation(entry, monkeypatch
     [query] = selected.query_results
     assert query.status == "FAIL"
     assert query.trace == ["reserve", "ship", "release"]
-    assert selected.selection["supporting"] == ["invariant:reservation_owns_stock"]
     assert selected.selection["model_actions"] == ["reserve", "ship", "release"]
     assert "flow:release_reservation" in selected.selection["not_selected"]
     full = validate_spec(spec, sliced=sliced, cache=cache)
@@ -113,15 +111,17 @@ def test_other_flow_actions_still_expose_cross_flow_violation(entry, monkeypatch
     assert trace["verification_verdict"] == "FAIL"
 
 
-def test_supporting_invariant_failure_cannot_be_hidden(entry):
+def test_unrelated_failing_invariant_does_not_block_selected_query(entry):
     spec = prepare_model(entry).spec
     order = next(cls for cls in spec.entities if cls.__name__ == "Order")
     spec.invariants.append(Invariant(order.shipped == False, id="never_ship"))  # noqa: E712
     result = validate_spec(spec, checks=["can_ship"])
-    assert result.verdict == "FAIL"
-    assert "invariant:never_ship" in result.selection["supporting"]
+    assert result.verdict == "PASS"
+    assert result.invariant_results == []
+    both = validate_spec(spec, checks=["can_ship", "never_ship"])
+    assert both.verdict == "FAIL"
     assert any(
-        r.invariant_id == "never_ship" and r.status == "FAIL" for r in result.invariant_results
+        r.invariant_id == "never_ship" and r.status == "FAIL" for r in both.invariant_results
     )
 
 
@@ -253,7 +253,6 @@ def test_selected_invariant_and_duplicate_selectors(entry):
     )
     assert result.verdict == "PASS"
     assert result.selection["requested"] == ["invariant:reservation_owns_stock"]
-    assert result.selection["supporting"] == []
     assert "invariant:reflexive" in result.selection["not_selected"]
     assert len(result.invariant_results) == 1
     assert result.query_results == result.flow_results == result.scenario_results == []

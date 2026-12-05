@@ -1,4 +1,4 @@
-"""Explain invariant-invalid witnesses without changing recoverability semantics."""
+"""NoDeadEnd uses only the transition graph and its goal, independent of invariants."""
 
 import json
 
@@ -8,11 +8,10 @@ from typer.testing import CliRunner
 from analint import Action, Entity, Invariant, NoDeadEnd, Not, Or, Set, Spec
 from analint.cli import app
 from analint.mcp_server import check_spec, trace_spec
-from analint.reporter.base import Code, Finding, Severity
+from analint.reporter.base import Code
 from analint.reporter.json_reporter import result_to_dict
 from analint.validator.engine import prepare_model, validate, validate_spec
 from analint.validator.exploration_service import trace_query
-from analint.validator.explorer import _eval_no_dead_end, build_canonical_initials, explore
 from analint.validator.kernel import Outcome, step
 
 SPEC = """from analint import Action, And, Entity, Invariant, NoDeadEnd, Not, Set, Spec
@@ -49,25 +48,24 @@ def stable(value):
 
 @pytest.mark.parametrize("sliced", [False, True])
 @pytest.mark.parametrize("selected", [False, True])
-def test_invalid_successor_has_its_own_diagnostic(entry, sliced, selected):
+def test_invariant_violation_does_not_create_a_dead_end(entry, sliced, selected):
     spec = prepare_model(entry).spec
     result = validate_spec(spec, sliced=sliced, checks=["can_go_flat"] if selected else None)
     [qr] = result.query_results
-    assert result.verdict == qr.status == "FAIL"
-    assert qr.trace == ["disable", "open_position"]
-    [finding] = [f for f in qr.findings if f.severity is Severity.ERROR]
-    assert finding.code == "query.invalid_state"
-    assert "disabled_is_flat" in finding.message and "not expanded" in finding.message
-    assert "can no longer be reached" not in finding.message
-    assert qr.states_explored == 4
+    assert qr.status == "PASS"
+    assert qr.states_explored == (2 if sliced else 4)
     account = spec.entities[0]
     ctx = {account: account(disabled=True, has_position=True)}
     assert step(spec, spec.actions[2], ctx).outcome is Outcome.ACCEPTED
-    # The separate invariant failure must remain visible in full/selected reports.
-    assert any(f.code is Code.INVARIANT_VIOLATED for f in result.exploration_findings)
+    if not selected:
+        assert result.verdict == "FAIL"
+        assert any(f.code is Code.INVARIANT_VIOLATED for f in result.exploration_findings)
+    elif sliced:
+        assert result.verdict == "PASS"
+        assert not result.exploration_findings
 
 
-def test_reports_cache_and_trace_preserve_the_explanation(entry, monkeypatch):
+def test_reports_cache_and_trace_preserve_recovery_and_dead_end(entry, monkeypatch):
     monkeypatch.setenv("ANALINT_CACHE_DIR", str(entry.parent / "cache"))
     fresh = stable(result_to_dict(validate(entry, checks=["can_go_flat"])))
     fresh["selection"]["options"]["cache"] = True
@@ -75,7 +73,7 @@ def test_reports_cache_and_trace_preserve_the_explanation(entry, monkeypatch):
     assert cold == fresh
 
     def miss(*args, **kwargs):
-        pytest.fail("expected warm cache including finding-to-state provenance")
+        pytest.fail("expected warm exploration cache")
 
     monkeypatch.setattr("analint.validator.explorer._explore", miss)
     assert stable(result_to_dict(validate(entry, checks=["can_go_flat"], cache=True))) == cold
@@ -84,49 +82,18 @@ def test_reports_cache_and_trace_preserve_the_explanation(entry, monkeypatch):
         if compact:
             args.append("--compact")
         cli = CliRunner().invoke(app, args)
-        assert cli.exit_code == 1, cli.output
+        assert cli.exit_code == 0, cli.output
         report = json.loads(cli.output)
-        assert "query.invalid_state" in cli.output
+        assert report["verdict"] == "PASS"
         assert stable(report) == stable(
             check_spec(str(entry), checks=["can_go_flat"], cache=True, compact=compact)
         )
-    terminal = CliRunner().invoke(app, ["check", str(entry), "--check", "can_go_flat", "--cache"])
-    assert terminal.exit_code == 1 and "not expanded" in terminal.output
     trace = trace_query(entry, "can_go_flat", cache=True)
+    assert trace["verification_verdict"] == "PASS"
     assert trace == trace_spec(str(entry), "can_go_flat", cache=True)
-    assert "not expanded" in trace["message"]
-    assert "disabled_is_flat" in trace["message"]
-    terminal_trace = CliRunner().invoke(app, ["trace", "can_go_flat", "-p", str(entry), "--cache"])
-    assert "not expanded" in terminal_trace.output
 
 
-def test_provenance_not_message_or_location_identifies_invalid_witness(entry):
-    spec = prepare_model(entry).spec
-    roots, _ = build_canonical_initials(spec)
-    exp = explore(spec, roots, 100)
-    [original] = [i for i, f in enumerate(exp.findings) if f.code is Code.INVARIANT_VIOLATED]
-    witness = _eval_no_dead_end(spec.queries[0], "can_go_flat", exp).witness_key
-    index = exp.index[witness]
-    exp.findings[original].message = "unrelated prose without trace or invariant name"
-    assert (
-        _eval_no_dead_end(spec.queries[0], "can_go_flat", exp).findings[0].code
-        == "query.invalid_state"
-    )
-    exp.finding_states[original] = {0}  # same finding, another state's provenance
-    qr = _eval_no_dead_end(spec.queries[0], "can_go_flat", exp)
-    assert qr.findings[0].code is Code.DEAD_END
-    assert "can no longer be reached" in qr.findings[0].message
-    exp.finding_states.clear()
-    assert _eval_no_dead_end(spec.queries[0], "can_go_flat", exp).findings[0].code is Code.DEAD_END
-    # A transition diagnostic with a matching location/state is not an invariant failure.
-    exp.findings = [
-        Finding(Severity.ERROR, "invariant:disabled_is_flat", "breaks", Code.EVALUATION_ERROR)
-    ]
-    exp.finding_states = {0: {index}}
-    assert _eval_no_dead_end(spec.queries[0], "can_go_flat", exp).findings[0].code is Code.DEAD_END
-
-
-def test_legal_dead_end_and_unreachable_goal_keep_their_diagnostics():
+def test_dead_end_and_unreachable_goal_keep_their_diagnostics():
     class Box(Entity):
         stuck: bool = False
 
@@ -142,15 +109,15 @@ def test_legal_dead_end_and_unreachable_goal_keep_their_diagnostics():
 
 
 @pytest.mark.parametrize("tlc", [False, True])
-def test_budget_does_not_claim_an_invalid_dead_end(entry, tlc):
+def test_budget_returns_inconclusive(entry, tlc):
     result = validate(entry, max_states=1, tlc=tlc)
     qr = result.query_results[0]
     assert qr.status == "INCONCLUSIVE"
-    assert not any(f.code == "query.invalid_state" for f in qr.findings)
+    assert not any(f.code is Code.DEAD_END for f in qr.findings)
 
 
 @pytest.mark.parametrize("sliced", [False, True])
-def test_violation_and_evaluation_error_are_distinguished(entry, sliced):
+def test_violation_and_evaluation_error_do_not_block_recovery(entry, sliced):
     spec = prepare_model(entry).spec
     account = spec.entities[0]
     spec.invariants.append(
@@ -161,60 +128,14 @@ def test_violation_and_evaluation_error_are_distinguished(entry, sliced):
     )
     result = validate_spec(spec, sliced=sliced)
     qr = result.query_results[0]
-    assert qr.status == result.verdict == "FAIL"
-    assert qr.findings[0].code == "query.invalid_state"
-    assert "violated: 'disabled_is_flat'" in qr.findings[0].message
-    assert "evaluation failed: 'broken_predicate'" in qr.findings[0].message
+    assert qr.status == "PASS"
+    assert result.verdict == "FAIL"
     assert {Code.INVARIANT_VIOLATED, Code.INVARIANT_EVALUATION_ERROR} <= {
         f.code for f in result.exploration_findings
     }
 
 
-def test_coalesced_error_provenance_applies_to_each_origin(tmp_path):
-    from analint.validator.exploration_cache import use_store
-
-    class Box(Entity):
-        ok: bool = True
-        mark: bool = False
-
-    inv = Invariant(Or(Box.ok, Box.ok < "invalid"), id="broken")
-    query = NoDeadEnd(Not(Box.mark), id="recover")
-    spec = Spec(id="s", name="S", invariants=[inv], queries=[query])
-    # Each root is the only dead end for the goal matched by the other.
-    roots = [{Box: Box(ok=False)}, {Box: Box(ok=False, mark=True)}]
-    with use_store(tmp_path):
-        cold = explore(spec, roots, 100)
-        warm = explore(spec, roots, 100)
-    for exp in (cold, warm):
-        assert len(exp.findings) == 1
-        assert exp.finding_states == {0: {0, 1}}
-        for goal, origin in ((Not(Box.mark), 1), (Box.mark == True, 0)):  # noqa: E712
-            query.goal = goal
-            qr = _eval_no_dead_end(query, query.id, exp)
-            assert qr.findings[0].code == "query.invalid_state"
-            assert exp.index[qr.witness_key] == origin
-            assert "evaluation failed: 'broken'" in qr.findings[0].message
-
-
-@pytest.mark.parametrize("sliced", [False, True])
-def test_legal_first_witness_is_not_blame_shifted_to_an_invalid_successor(sliced):
-    class Box(Entity):
-        stuck: bool = False
-        invalid: bool = False
-
-    break_it = Action(id="break", effect=[Set(Box.stuck, True), Set(Box.invalid, True)])
-    legal = Invariant(Not(Box.invalid), id="legal")
-    query = NoDeadEnd(Not(Box.stuck), id="recover", given_any=[[Box(stuck=True)], [Box()]])
-    spec = Spec(id="s", name="S", actions=[break_it], invariants=[legal], queries=[query])
-    result = validate_spec(spec, sliced=sliced)
-    qr = result.query_results[0]
-    assert qr.status == "FAIL" and qr.trace == []
-    assert qr.findings[0].code is Code.DEAD_END
-    assert "init #1" in qr.findings[0].message
-    assert any(f.code is Code.INVARIANT_VIOLATED for f in result.exploration_findings)
-
-
-COMPETING_WITNESSES = """from analint import Action, Entity, Invariant, NoDeadEnd, Not, Set, Spec
+DEAD_END_WITH_INVARIANT = """from analint import Action, Entity, Invariant, NoDeadEnd, Not, Set, Spec
 
 class C(Entity):
     bad: bool = False
@@ -229,7 +150,7 @@ recover = NoDeadEnd(goal=C.done)
 spec = Spec(id="c", name="C", actions=[go_bad, s1, finish], invariants=[legal], queries=[recover])
 """
 
-INVALID_ROOT = """from analint import Action, Entity, Initial, Invariant, NoDeadEnd, Not, Set, Spec
+RECOVERABLE_VIOLATING_ROOT = """from analint import Action, Entity, Initial, Invariant, NoDeadEnd, Not, Set, Spec
 
 class B(Entity):
     ok: bool = True
@@ -245,101 +166,37 @@ spec = Spec(id="b", name="B", actions=[inc], invariants=[legal], queries=[recove
 
 @pytest.mark.parametrize("sliced", [False, True])
 @pytest.mark.parametrize("selected", [False, True])
-@pytest.mark.parametrize(
-    ("source", "code", "actions"),
-    [
-        (COMPETING_WITNESSES, Code.DEAD_END, ["s1"]),
-        (INVALID_ROOT, Code.QUERY_INVALID_ROOT, []),
-    ],
-    ids=["legal-dead-end", "invalid-root"],
-)
-def test_recovery_witness_across_check_trace_and_cache(
-    tmp_path, monkeypatch, sliced, selected, source, code, actions
-):
+def test_dead_end_bfs_witness_across_check_trace_and_cache(tmp_path, monkeypatch, sliced, selected):
     path = tmp_path / "spec.py"
-    path.write_text(source)
+    path.write_text(DEAD_END_WITH_INVARIANT)
     monkeypatch.setenv("ANALINT_CACHE_DIR", str(tmp_path / "cache"))
     args = ["check", str(path), "--cache", "-f", "json"]
     if selected:
         args.extend(["--check", "recover"])
     if not sliced:
         args.append("--no-slice")
-
-    def verify():
-        cli = CliRunner().invoke(app, args)
-        assert cli.exit_code == 1, cli.output
-        report = json.loads(cli.output)
-        [qr] = report["queries"]
-        assert qr["status"] == "FAIL" and qr["trace"] == actions
-        assert qr["findings"][0]["code"] == code
-        assert any(f["code"] == Code.INVARIANT_VIOLATED for f in report["exploration"])
-        trace = trace_query(path, "recover", sliced=sliced, cache=True)
-        assert trace["root"] is not None and trace["status"] == "FAIL"
-        assert [s["action"] for s in trace["steps"]] == actions
-        if code == Code.QUERY_INVALID_ROOT:
-            assert "not expanded" in trace["message"]
-        return stable(report), stable(trace)
-
-    cold = verify()
-
-    def miss(*args, **kwargs):
-        pytest.fail("expected a warm exploration cache")
-
-    monkeypatch.setattr("analint.validator.explorer._explore", miss)
-    assert verify() == cold
+    cli = CliRunner().invoke(app, args)
+    assert cli.exit_code == 1, cli.output
+    report = json.loads(cli.output)
+    [qr] = report["queries"]
+    assert qr["status"] == "FAIL"
+    assert qr["trace"] in (["go_bad"], ["s1"])
+    assert qr["findings"][0]["code"] == Code.DEAD_END.value
+    mcp = check_spec(str(path), checks=["recover"] if selected else None, slice=sliced, cache=True)
+    assert stable(report) == stable(mcp)
+    trace = trace_query(path, "recover", sliced=sliced, cache=True)
+    assert [step["action"] for step in trace["steps"]] == qr["trace"]
+    assert trace == trace_spec(str(path), "recover", slice=sliced, cache=True)
 
 
-@pytest.mark.parametrize("include_legal_traps", [False, True])
-def test_bfs_order_within_preferred_witness_class(include_legal_traps):
-    class Box(Entity):
-        place: str = "start"
-
-    def move(src, dst):
-        return Action(id=f"{src}_{dst}", pre=[Box.place == src], effect=[Set(Box.place, dst)])
-
-    moves = [
-        move("start", "bad1"),
-        move("start", "bad2"),
-        move("start", "fork"),
-        move("fork", "goal"),
-    ]
-    if include_legal_traps:
-        moves.extend([move("fork", "trap1"), move("fork", "trap2")])
-    spec = Spec(
-        id="s",
-        name="S",
-        actions=moves,
-        invariants=[Invariant(Not(Or(Box.place == "bad1", Box.place == "bad2")), id="legal")],
-        queries=[NoDeadEnd(Box.place == "goal", id="recover")],
-    )
-    [result] = validate_spec(spec, sliced=False).query_results
-    if include_legal_traps:
-        assert result.findings[0].code is Code.DEAD_END
-        assert result.trace == ["start_fork", "fork_trap1"]
-    else:
-        assert result.findings[0].code is Code.QUERY_INVALID_STATE
-        assert result.trace == ["start_bad1"]
-
-
-def test_inert_root_without_a_local_invariant_finding():
-    class Box(Entity):
-        mark: bool = False
-
-    query = NoDeadEnd(Box.mark == "absent", id="recover")
-    spec = Spec(id="s", name="S", entities=[Box], queries=[query])
-    roots = [{Box: Box()}, {Box: Box(mark=True)}]
-
-    def evaluate(inert):
-        exp = explore(spec, roots, 100, root_numbers=[3, 6], inert_roots=frozenset(inert))
-        assert not exp.findings
-        return _eval_no_dead_end(query, query.id, exp)
-
-    mixed = evaluate([0])
-    assert mixed.findings[0].code is Code.GOAL_UNREACHABLE and mixed.witness_key is None
-    invalid = evaluate([0, 1])
-    assert invalid.findings[0].code is Code.QUERY_INVALID_ROOT and invalid.trace == []
-    assert "init #3" in invalid.findings[0].message
-    query.goal = Box.mark == True  # noqa: E712
-    stranded = evaluate([0])
-    assert stranded.findings[0].code is Code.QUERY_INVALID_STATE and stranded.trace == []
-    assert "init #3" in stranded.findings[0].message
+@pytest.mark.parametrize("sliced", [False, True])
+def test_invariant_violating_root_still_expands_for_recovery(tmp_path, sliced):
+    path = tmp_path / "spec.py"
+    path.write_text(RECOVERABLE_VIOLATING_ROOT)
+    full = validate(path, sliced=sliced)
+    assert full.query_results[0].status == "PASS"
+    assert full.verdict == "FAIL"
+    assert full.invariant_results[0].status == "FAIL"
+    assert full.invariant_results[0].trace == []
+    only = validate(path, checks=["recover"], sliced=sliced)
+    assert only.query_results[0].status == "PASS"

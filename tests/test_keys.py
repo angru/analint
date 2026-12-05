@@ -340,9 +340,9 @@ def test_changing_only_a_key_expression_invalidates_the_cache_digest():
     spec = Spec(id="s", name="S", actions=[action])
     roots, error = build_canonical_initials(spec)
     assert error is None
-    first = digest(spec, roots, 100, None, frozenset())[0]
+    first = digest(spec, roots, 100, None)[0]
     action.effect = [Set(b.owner, Key(b))]
-    assert digest(spec, roots, 100, None, frozenset())[0] != first
+    assert digest(spec, roots, 100, None)[0] != first
 
 
 @pytest.mark.parametrize(

@@ -100,8 +100,6 @@ class Code(StrEnum):
     CHECKPOINT_EVENT_NOT_EMITTED = "flow.event_not_emitted"
     # queries
     QUERY_INVALID = "query.invalid"
-    QUERY_INVALID_ROOT = "query.invalid_root"
-    QUERY_INVALID_STATE = "query.invalid_state"
     QUERY_EVALUATION_ERROR = "query.evaluation_error"
     QUERY_VACUOUS = "query.vacuous"
     WITNESS = "query.witness"
@@ -184,11 +182,12 @@ class QueryResult:
 
 @dataclass
 class InvariantResult:
-    """A world invariant verified over the reachable states of the canonical
-    model. PASS — held everywhere it could be evaluated; FAIL — a reachable
-    state violates it (with a trace); INCONCLUSIVE — the canonical exploration
-    hit its budget; NOT_CHECKED — no canonical state space to check it against,
-    or the invariant was never evaluable over it."""
+    """A world invariant checked from canonical and query-owned root sets.
+
+    A violation or evaluation error in any root set fails the check. INCONCLUSIVE
+    means a root set could not be decided. NOT_CHECKED means no root set had
+    an applicable state or could be built.
+    """
 
     invariant_id: str
     label: str
@@ -202,6 +201,7 @@ class InvariantResult:
     witness_key: Any = None  # internal state key for state-diff traces; not serialized
     model: dict | None = None
     slice_dependencies: dict | None = None
+    root_query_id: str | None = None  # internal origin of the representative result
 
 
 @dataclass

@@ -20,7 +20,6 @@ from analint.validator.explorer import (
     StateKey,
     _eval_reachable,
     _key_in_layout,
-    _report_invariant_violations,
     _scan_states,
     _state_layout,
     _verify_one_invariant,
@@ -266,7 +265,7 @@ def _replay_path(
     origin = abstract.root_of(witness)
     projected_root = projection.context(root)
     layout = _state_layout(tuple(projected_root), projection.variables)
-    if _key_in_layout(projected_root, *layout) != origin or not analysis.root_is_legal(root):
+    if _key_in_layout(projected_root, *layout) != origin:
         return None
     actions = {action.id: action for action in (exact.actions if exact else analysis.spec.actions)}
     path = []
@@ -279,7 +278,6 @@ def _replay_path(
         path.append((action, cursor))
         cursor = parent
 
-    plans = {id(inv): InvariantPlan(inv) for inv in analysis.spec.invariants}
     concrete = Exploration(store_edges=False)
     ctx = root
     key = state_key(root)
@@ -310,9 +308,6 @@ def _replay_path(
             return None  # the concrete state key collapses this projected step
         concrete.add_state(next_key, concrete.index[key], concrete.action_code(action.id))
         key, ctx = next_key, post
-        invalid = _report_invariant_violations(analysis.spec, ctx, key, concrete, plans=plans)
-        if invalid and (expected != witness or exact is not None):
-            return None
     return concrete, key
 
 
@@ -325,7 +320,7 @@ def _replay(
     initials: list[dict],
     exact: Slice,
 ) -> tuple[Result, Exploration] | None:
-    roots, numbers, _ = analysis.project_roots(exact, initials)
+    roots, numbers = analysis.project_roots(exact, initials)
     for number, root in zip(numbers, roots, strict=True):
         replay = _replay_path(analysis, projection, abstract, witness, root, number, len(roots) > 1)
         if replay is None:
@@ -366,7 +361,7 @@ def _attempt(
 ) -> Attempt | None:
     predicate = target.expression if isinstance(target, Invariant) else target.predicate
     projection = derive(analysis, predicate, exact)
-    if projection is None or any(not analysis.root_is_legal(ctx) for ctx in initials):
+    if projection is None:
         return None
     roots = [projection.context(ctx) for ctx in initials]
     applicability = InvariantPlan(target if isinstance(target, Invariant) else Invariant(predicate))
@@ -437,41 +432,20 @@ def _attempt(
     raise AssertionError("refinement loop must return")
 
 
-def _coverage_invariants(
-    analysis: SliceAnalysis, exact: Slice, initials: list[dict], budget: int, canonical: bool
-) -> bool:
-    for invariant in exact.invariants:
-        if canonical and id(invariant) in analysis.trusted:
-            continue
-        probe = attempt(
-            invariant,
-            analysis,
-            analysis.invariant_slice(invariant, unconstrained=True),
-            initials,
-            budget,
-        )
-        if probe is None or not probe.proved:
-            return False
-    return True
-
-
 def cover_family(
     actions: list[Action],
     analysis: SliceAnalysis,
     initials: list[dict],
     budget: int,
     *,
-    canonical: bool,
     work: list[int] | None,
 ) -> dict[int, tuple[Projection, Exploration]]:
     """Share an exploration among intact targets with the same projection."""
-    if (work is not None and work[0] <= 0) or any(
-        not analysis.root_is_legal(ctx) for ctx in initials
-    ):
+    if work is not None and work[0] <= 0:
         return {}
     groups: dict[frozenset[Var], list[tuple[Action, Slice]]] = {}
     for action in actions:
-        exact = analysis.action_slice(action, canonical=canonical)
+        exact = analysis.action_slice(action)
         projection = derive(analysis, None, exact, obligation=action)
         if projection is not None:
             groups.setdefault(projection.variables, []).append((action, exact))
@@ -480,15 +454,8 @@ def cover_family(
     for variables, members in groups.items():
         if len(members) < 2 or (work is not None and work[0] <= 0):
             continue
-        eligible = [
-            (action, exact)
-            for action, exact in members
-            if _coverage_invariants(analysis, exact, initials, budget, canonical)
-        ]
-        if len(eligible) < 2:
-            continue
-        targets = tuple(action for action, _ in eligible)
-        projection = derive(analysis, None, eligible[0][1], obligations=targets)
+        targets = tuple(action for action, _ in members)
+        projection = derive(analysis, None, members[0][1], obligations=targets)
         if projection is None or projection.variables != variables:
             continue
         limit = _witness_budget(budget)
@@ -504,7 +471,7 @@ def cover_family(
         if work is not None:
             work[0] -= graph.state_count
         if graph.capped:
-            group = analysis.roots_key(initials), budget, canonical
+            group = analysis.roots_key(initials), budget
             caps = analysis.coverage_caps.setdefault(group, {})
             for target in targets:
                 caps[id(target)] = "family", limit, graph.state_count
@@ -541,7 +508,6 @@ def cover_defects(
     initials: list[dict],
     budget: int,
     *,
-    canonical: bool,
     work: list[int] | None = None,
 ) -> tuple[Projection, Exploration] | None:
     """Prove clean transition coverage with the target action intact.
@@ -550,14 +516,10 @@ def cover_defects(
     a concrete accepted edge. Their defects are assessed by their own coverage
     obligations, so they cannot block this action's certificate.
     """
-    if (work is not None and work[0] <= 0) or any(
-        not analysis.root_is_legal(ctx) for ctx in initials
-    ):
+    if work is not None and work[0] <= 0:
         return None
     projection = derive(analysis, None, exact, obligation=action)
     if projection is None:
-        return None
-    if not _coverage_invariants(analysis, exact, initials, budget, canonical):
         return None
     for refinement in range(_MAX_REFINEMENTS + 1):
         limit = _witness_budget(budget)
@@ -575,7 +537,7 @@ def cover_defects(
         if work is not None:
             work[0] -= graph.state_count
         if graph.capped:
-            group = analysis.roots_key(initials), budget, canonical
+            group = analysis.roots_key(initials), budget
             analysis.coverage_caps.setdefault(group, {})[id(action)] = (
                 "individual",
                 limit,
@@ -647,10 +609,9 @@ def _recovery_coverage(
     initials: list[dict],
     budget: int,
     coverage: dict[int, Exploration],
-    canonical: bool,
 ) -> dict:
     """Summarise the coverage actually used, separately from the recovery graph."""
-    group = analysis.roots_key(initials), budget, canonical
+    group = analysis.roots_key(initials), budget
     proofs = analysis.projected_coverage.get(group, {})
     caps = analysis.coverage_caps.get(group, {})
     largest = None
@@ -696,8 +657,6 @@ def recovery_probe(
     initials: list[dict],
     budget: int,
     coverage: dict[int, Exploration],
-    *,
-    canonical: bool,
 ) -> QueryProbe:
     """Build a decreasing rank using only intact concrete transitions."""
     probe = QueryProbe(
@@ -707,7 +666,7 @@ def recovery_probe(
             "view_id": None,
             "proof_rule": "local-recovery",
             "max_states": budget,
-            "action_coverage": _recovery_coverage(analysis, initials, budget, coverage, canonical),
+            "action_coverage": _recovery_coverage(analysis, initials, budget, coverage),
             "root_source": root_source(query),
             "root_numbers": list(range(1, len(initials) + 1)),
             "retained_fields": [],
@@ -715,7 +674,7 @@ def recovery_probe(
             "recheck": None,
         }
     )
-    blockers = _recovery_blockers(analysis, exact, initials, budget, coverage, canonical)
+    blockers = _recovery_blockers(analysis, exact, coverage)
     projection = derive(analysis, query.goal, exact) if not blockers else None
     if projection is None:
         probe.model["attempts"].append(
@@ -817,17 +776,12 @@ def recovery_probe(
 def _recovery_blockers(
     analysis: SliceAnalysis,
     exact: Slice,
-    initials: list[dict],
-    budget: int,
     coverage: dict[int, Exploration],
-    canonical: bool,
 ) -> list[str]:
-    if any(not analysis.root_is_legal(ctx) for ctx in initials):
-        return ["inert or illegal root"]
     state_types = set(analysis.spec.entities)
     # Even an excluded action erased by the projection would make the
     # exact recovery check undecided if it belongs to the exact slice.
-    blockers = [
+    return [
         f"incomplete diagnostic coverage: {action.id}"
         for action in exact.actions
         if (assessed := coverage.get(id(action))) is None
@@ -839,25 +793,6 @@ def _recovery_blockers(
             for ref in _collect_field_refs(guard)
         )
     ]
-    if blockers:
-        return blockers
-    for inv in analysis.spec.invariants:
-        support = analysis.invariant_slice(inv, unconstrained=True)
-        if (
-            canonical
-            and id(inv) in analysis.trusted
-            and all(
-                (assessed := coverage.get(id(action))) is not None and not assessed.capped
-                for action in support.actions
-            )
-        ):
-            continue
-        proof = attempt(inv, analysis, support, initials, budget)
-        if proof is None or not (
-            proof.proved or proof.covered_by(proof.blocked_actions(support), coverage)
-        ):
-            blockers.append(f"invariant lacks a system proof: {inv.id}")
-    return blockers
 
 
 def _recovery_state_blocker(projection: Projection, graph: Exploration) -> str | None:
@@ -942,9 +877,9 @@ def reach_witness(
     budget: int,
 ) -> QueryProbe | None:
     projection = derive(analysis, query.predicate, exact)
-    if projection is None or any(not analysis.root_is_legal(ctx) for ctx in initials):
+    if projection is None:
         return None
-    exact_roots, _, _ = analysis.project_roots(exact, initials)
+    exact_roots, _ = analysis.project_roots(exact, initials)
     # Per-root exploration preserves obligations even when abstract roots merge.
     # A complete scan is required because evaluation errors outrank a witness.
     attempts: list[dict] = []
@@ -1099,7 +1034,7 @@ def firing_witness(
     )
     if witness is None:
         return None
-    roots, numbers, _ = analysis.project_roots(exact, initials)
+    roots, numbers = analysis.project_roots(exact, initials)
     for number, root in zip(numbers, roots, strict=True):
         replay = _replay_path(
             analysis, projection, graph, witness, root, number, len(roots) > 1, exact=exact

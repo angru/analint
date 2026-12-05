@@ -109,9 +109,9 @@ def test_mode_changes_cache_identity_and_show_metadata(tmp_path):
     action = Action(id="change", effect=[Set(Box.n, -1)])
     spec = Spec(id="s", name="S", actions=[action])
     roots, _ = build_canonical_initials(spec)
-    low = digest(spec, roots, 100, None, frozenset())[0]
+    low = digest(spec, roots, 100, None)[0]
     Box.n.spec.saturate = "high"
-    high = digest(spec, roots, 100, None, frozenset())[0]
+    high = digest(spec, roots, 100, None)[0]
     assert low != high
     from analint.validator.exploration_cache import use_store
     from analint.validator.explorer import explore

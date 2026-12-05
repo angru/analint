@@ -3,6 +3,9 @@
 **Date:** 2026-10-10
 **Status:** decision proposed (§4, 2026-10-11), awaiting review and the
 acceptance run on the private spec; §1–§3 collect the measurements
+> **Update (#115):** Historical decision inputs predating `#115`. TLA+ export no
+> longer emits `Legal` / `CONSTRAINT Legal` invariant pruning, and exploration no
+> longer tracks inert roots.
 **Inputs:** research/34 §8 (A, B1, B2, C, D), research/35
 
 ## 1. Question

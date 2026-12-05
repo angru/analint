@@ -32,6 +32,11 @@ maintaining a second test count here.
    the coverage projection for an opening action hits its 78,368-state cap and
    exact coverage uses 1,401,848 states. At 7,000,000 the same action's
    79,488-state certificate fits its 84,640-state cap.
+4. **Invariants are pure checks ([#115](https://github.com/angru/analint/issues/115)).**
+   World invariants report their own shortest violation and evaluation error per
+   root set and never prune exploration, block queries, trigger constrained/unconstrained
+   phases, or create `query.invalid_root` / `query.invalid_state` diagnostics.
+   `NoDeadEnd` evaluates only the transition graph and its goal.
 4. **Keep the remaining architecture work tied to consumer evidence.**
    [#83](https://github.com/angru/analint/issues/83) remains the design umbrella
    for further derived models, including projected AlwaysHolds proofs, finite
@@ -70,9 +75,9 @@ completed 0.3.0 follow-ups, including #53, #65, #66 and #67.
    action-coverage fallback are explained in JSON and by `check --explain-recovery`.
    `explore --observed-values` reports field and presence values from the native
    whole-model graph, including partial runs. `check --explain-slice` shows the
-   dependency path that brought each field, action and pruning invariant into
-   the ordinary property slice. `check --explain-work` accounts for native BFS
-   builds, disk-cache loads, per-property graph reuse and TLC runs.
+   dependency path that brought each field and action into the ordinary property
+   slice. `check --explain-work` accounts for native BFS builds, disk-cache
+   loads, per-property graph reuse and TLC runs.
 
 Use [the Worker Board pipeline](pipelines/analint-reviewed-fix.yaml) with
 project target `analint` and locked checkout preparation (`prepareCheckout: true`).

@@ -5,6 +5,28 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.5.0
+
+- Invariants check reachable states. Exploration continues through invariant
+  violations, including at initial states. A model can report a failed invariant
+  alongside a passing reachability query.
+- `Reachable` passes when every admissible root has a concrete witness path.
+  Any observed goal-predicate evaluation error is reported as a
+  `query.evaluation_error` warning. Use `--strict` to fail on these warnings.
+- A positive `Present(slot)` conjunct at the top level of `Action.pre`, including
+  within a top-level `And`, guards reads of that slot throughout `pre` regardless
+  of order. Targeting the slot with `Set`, `Add`, `Subtract`, or `Delete` provides
+  the same guard. An absent guarded slot rejects the action before execution,
+  so `Expect.FAIL` can verify the rejection.
+- Parameterized action `where=` filters reject state-dependent field reads.
+  Move conditions that need runtime field values to `pre=`.
+- Move guards used only to bound exploration to `Action.explore_pre` for one
+  action's source states or `Spec.explore_states` for the whole graph. Scenarios
+  and flows ignore both exploration limits. Keep business conditions in `pre`.
+
+When upgrading from 0.2.0 or earlier, also review the
+[earlier migration notes](#migrating-to-030).
+
 ## Migrating to 0.3.0
 
 The 0.3.0 `analint.check/v1` report is not fully backward-compatible with

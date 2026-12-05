@@ -621,11 +621,15 @@ Unnamed flows retain their previous report shape. The tutorial shows complete ex
 | `Reachable(predicate)` | A matching state can be reached from each root |
 | `Unreachable(predicate)` | No matching state can be reached |
 | `AlwaysHolds(predicate)` | The predicate holds in every applicable reachable state |
-| `NoDeadEnd(goal=predicate)` | A goal state remains reachable from every reachable state |
+| `NoDeadEnd(goal=predicate, *, where=None)` | A goal state remains reachable from every reachable state selected by `where` (default: all reachable states) |
 | `DeadActions()` | Assess which actions can never fire in the explored model |
 
 Each accepts `id`, `label`, `max_states` and one optional initial source:
 `given`, `given_any` or `initial`. Queries with none inherit the canonical roots.
+`NoDeadEnd.where` selects only the states where the recovery obligation applies;
+paths and goal states are never restricted by `where`. An empty complete scope
+reports `query.vacuous`, and selector evaluation errors fail with
+`query.evaluation_error`.
 NoDeadEnd is recoverability, not a guarantee that every execution terminates.
 Excluded event-input actions are unassessed, not dead.
 

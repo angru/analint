@@ -45,7 +45,8 @@ class VerificationScope:
             if isinstance(query, DeadActions):
                 piece = planner.whole
             elif isinstance(query, NoDeadEnd):
-                piece = planner.predicate_slice(query.goal, locks=True)
+                preds = (query.goal,) if query.where is None else (query.goal, query.where)
+                piece = planner.predicate_slice(*preds, locks=True)
             else:
                 piece = planner.predicate_slice(query.predicate)
             self.pieces[name] = piece

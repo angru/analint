@@ -533,10 +533,16 @@ def validate_structural(spec: Spec) -> list[Finding]:
         if query.initial is not None:
             findings.extend(_validate_initial(query.initial, spec, scoped_entities, loc))
 
-        pred = getattr(query, "predicate", None)
-        if pred is None:
-            pred = getattr(query, "goal", None)
-        if pred is not None:
+        preds = [
+            p
+            for p in (
+                getattr(query, "predicate", None),
+                getattr(query, "goal", None),
+                getattr(query, "where", None),
+            )
+            if p is not None
+        ]
+        for pred in preds:
             findings.extend(
                 _check_pred_refs(
                     pred,

@@ -227,7 +227,12 @@ own slice for defect parity and DeadActions. Do not regress:
   exploration continues through invariant-violating states (recording the
   shortest violation and shortest evaluation error per invariant per root set),
   and invariants never pull other checks or constrain queries (`NoDeadEnd` uses
-  only the transition graph and its goal);
+  only the transition graph, its goal, and any `where` selector);
+- `NoDeadEnd(goal, *, where=None)` selects starting-state obligations with
+  `where` over the reachable union of all roots without restricting paths or
+  goals; `where` joins the slice and BDD support, runs on the exact slice (no
+  rank/restorable-flag shortcuts yet), fails with `query.vacuous` on a complete
+  empty scope, and reports `query.evaluation_error` on selector errors;
 - disable-only writers: a writer that only sets a *flag* (`SliceAnalysis.flags`)
   to its `off` value does not join a slice through it. A flag is constant-written,
   read only antitonically in `pre` (or by a boolean enabler) and never in

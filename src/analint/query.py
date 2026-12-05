@@ -458,6 +458,11 @@ def _describe_query(spec: Spec, name: str) -> dict:
             else None
         ),
         "goal": _describe(query.goal) if isinstance(query, NoDeadEnd) else None,
+        "where": (
+            _describe(query.where)
+            if isinstance(query, NoDeadEnd) and query.where is not None
+            else None
+        ),
         "max_states": query_budget(query, spec.max_states),
         "roots": _query_roots(spec, query),
     }

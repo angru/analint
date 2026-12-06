@@ -77,7 +77,7 @@ def _preference(selector: str, value: Any) -> Preference:
         raise SelectionError(f"timeout_seconds must be finite and positive for '{selector}'")
     if depth is not None and (engine != "smt-bmc" or type(depth) is not int or depth < 1):
         raise SelectionError(f"max_depth requires smt-bmc and a positive integer for '{selector}'")
-    return Preference(engine, strict, timeout, depth)
+    return Preference(engine, strict, float(timeout) if timeout is not None else None, depth)
 
 
 def _rules(spec: Spec, entries: list[tuple[str, Any]]) -> dict[int, Preference]:
@@ -150,6 +150,13 @@ class Route:
     source: str
     attempts: list[EngineAttempt] = field(default_factory=list)
     bdd_ran: bool = field(default=False, init=False)
+    lock_key: str | None = None
+    lock_engine: str | None = None
+    lock_strict: bool = False
+
+    @property
+    def engine(self) -> str:
+        return self.lock_engine or self.preference.engine
 
     @property
     def bdd_seconds(self) -> float:
@@ -163,10 +170,10 @@ class Route:
 
     @property
     def strict(self) -> bool:
-        return self.preference.strict and self.preference.engine != "auto"
+        return self.lock_strict or (self.preference.strict and self.preference.engine != "auto")
 
     def wants_bdd(self) -> bool:
-        engine = self.preference.engine
+        engine = self.engine
         return engine != "stock" and (engine != "smt-bmc" or not self.strict)
 
     def record(
@@ -189,7 +196,8 @@ class Route:
         timed_out: bool = False,
     ) -> None:
         if stock_ms is not None:
-            decided = result.status in (QueryStatus.PASS, QueryStatus.FAIL)
+            # A complete search can establish that an invariant never applies.
+            decided = result.status in (QueryStatus.PASS, QueryStatus.FAIL, QueryStatus.NOT_CHECKED)
             bounds: dict[str, int | float] = {"max_states": budget}
             if self.stock_seconds is not None:
                 bounds["timeout_seconds"] = self.stock_seconds
@@ -221,7 +229,9 @@ class Route:
         self, result: QueryResult | InvariantResult, location: str, *, strict: bool = True
     ) -> None:
         last = self.attempts[-1]
-        detail = " (strict engine rule)" if strict else ""
+        detail = (
+            " (locked engine)" if self.lock_strict else " (strict engine rule)" if strict else ""
+        )
         result.status = QueryStatus.INCONCLUSIVE
         result.findings.append(
             Finding(

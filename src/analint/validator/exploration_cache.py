@@ -19,6 +19,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import sys
 import zlib
 from array import array
@@ -120,21 +121,33 @@ def _name(cls: type) -> str:
     return f"{cls.__module__}.{cls.__qualname__}"
 
 
+class _PortableClasses(dict[str, type]):
+    def name(self, cls: type) -> str:
+        # The standalone loader appends a hash of the absolute entry path.
+        module = re.sub(r"^(_analint_entry_.+)_[0-9a-f]{8}$", r"\1", cls.__module__)
+        return f"{module}.{cls.__qualname__}"
+
+
+def _register(cls: type, classes: dict[str, type] | None) -> str:
+    name = classes.name(cls) if isinstance(classes, _PortableClasses) else _name(cls)
+    if classes is not None:
+        if isinstance(classes, _PortableClasses) and classes.setdefault(name, cls) is not cls:
+            raise _Uncacheable(f"ambiguous class name {name}")
+        classes[name] = cls
+    return name
+
+
 def _value(value: Any, classes: dict[str, type] | None = None) -> Any:
     """A state value as JSON-safe data; the inverse is ``_Registry.value``.
     ``classes`` collects the enum and entity classes the values name."""
     if isinstance(value, Enum):
-        if classes is not None:
-            classes[_name(type(value))] = type(value)
-        return {"e": _name(type(value)), "n": value.name}
+        return {"e": _register(type(value), classes), "n": value.name}
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
         return {"f": repr(value)}
     if isinstance(value, InstanceRef):
-        if classes is not None:
-            classes[_name(value.entity_cls)] = value.entity_cls
-        return {"r": _name(value.entity_cls), "k": _value(value.key, classes)}
+        return {"r": _register(value.entity_cls, classes), "k": _value(value.key, classes)}
     raise _Uncacheable(f"state value {value!r}")
 
 
@@ -144,8 +157,7 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
     if obj is None or isinstance(obj, (bool, int, str, float, Enum, InstanceRef)):
         return _value(obj, classes)
     if isinstance(obj, type):
-        classes[_name(obj)] = obj
-        return {"c": _name(obj)}
+        return {"c": _register(obj, classes)}
     if isinstance(obj, FieldDescriptor):
         return ["field", _canon(obj.entity_cls, classes), obj.field_name]
     if isinstance(obj, InstanceField):
@@ -166,7 +178,7 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
         return [
             "action",
             obj.id,
-            obj.name,
+            None if isinstance(classes, _PortableClasses) else obj.name,
             *(
                 [_canon(item, classes) for item in items]
                 # Rule checks observe accepted edges separately from cached graphs.
@@ -203,10 +215,9 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
         return [_canon(item, classes) for item in obj]
     if hasattr(obj, "__dict__") and hasattr(type(obj), "_own_fields"):
         # an Entity/Event instance (an emitted payload template)
-        classes[_name(type(obj))] = type(obj)
         return [
             "instance",
-            _name(type(obj)),
+            _register(type(obj), classes),
             [[k, _canon(obj.__dict__.get(k), classes)] for k in all_fields(type(obj))],
         ]
     raise _Uncacheable(f"{type(obj).__name__}")
@@ -217,9 +228,18 @@ def _class_canon(cls: type, classes: dict[str, type]) -> Any:
         return ["enum", [[m.name, _value(m.value, classes)] for m in cls]]
     fields = []
     for name, desc in all_fields(cls).items():
-        spec = desc.spec if isinstance(desc.spec, FieldSpec) else None
-        fields.append([name, _canon(desc.default, classes), _canon(spec, classes)])
+        fields.append([name, *_field_canon(desc, classes)])
     return ["entity", fields]
+
+
+def _field_canon(desc: FieldDescriptor, classes: dict[str, type]) -> list:
+    spec = desc.spec if isinstance(desc.spec, FieldSpec) else None
+    return [_canon(desc.default, classes), _canon(spec, classes)]
+
+
+def _hash_canon(body: Any) -> str:
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _slot_values(ctx: dict, classes: dict[str, type]) -> list:
@@ -269,8 +289,7 @@ def digest(
         for name in sorted(set(classes) - set(done)):
             done[name] = _class_canon(classes[name], classes)
     body.append(sorted(done.items()))
-    text = json.dumps(body, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode()).hexdigest(), classes
+    return _hash_canon(body), classes
 
 
 @cache

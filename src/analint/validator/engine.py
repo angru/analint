@@ -168,9 +168,12 @@ def validate(
     checks: list[str] | None = None,
     explain_slice: bool = False,
     explain_work: bool = False,
-    fast: bool = False,
+    fast: bool | None = None,
     profile: Path | None = None,
     engines: list[str] | None = None,
+    locked: bool = False,
+    write_lock: bool = False,
+    explain_recovery: bool = False,
 ) -> ValidationResult:
     """``checks`` selects flow/query/invariant ids (or KIND:ID). None retains
     the full check; [] or unknown/ambiguous ids raise SelectionError. Selection
@@ -192,13 +195,10 @@ def validate(
 
     ``fast`` routes each invariant and query through BDD and stock. Use
     ``profile`` to replace the adjacent analint.toml and ``engines`` to supply
-    invocation-specific SELECTOR=ENGINE overrides."""
+    invocation-specific SELECTOR=ENGINE overrides. A neighboring lock enables
+    the portfolio by default. Only ``write_lock=True`` permits learning on disk."""
     prepared = prepare_model(path, what_if=extra)
-    default_profile = (
-        resolve_entry(path).with_name("analint.toml")
-        if fast and prepared.spec is not None and profile is None
-        else None
-    )
+    entry = resolve_entry(path) if prepared.spec is not None else None
     return _validate_prepared(
         prepared,
         scenario_ids=scenario_ids,
@@ -213,7 +213,11 @@ def validate(
         explain_work=explain_work,
         fast=fast,
         profile=profile,
-        default_profile=default_profile,
+        lock_entry=entry,
+        locked=locked,
+        write_lock=write_lock and extra is None,
+        what_if=extra is not None,
+        explain_recovery=explain_recovery,
         engines=engines,
     )
 
@@ -231,14 +235,18 @@ def validate_spec(
     cache: bool = False,
     explain_slice: bool = False,
     explain_work: bool = False,
-    fast: bool = False,
+    fast: bool | None = None,
     profile: Path | None = None,
     engines: list[str] | None = None,
+    lock_entry: Path | None = None,
+    locked: bool = False,
+    write_lock: bool = False,
 ) -> ValidationResult:
     """Verify a reusable Spec with invocation-only selection/settings.
 
     Explicit ids are required, as for other in-memory APIs. Structural checks
     run each time; no Spec is reconstructed and no declarations are mutated.
+    Supply ``lock_entry`` to use an adjacent lock and ``write_lock=True`` to persist routes.
     """
     prepared = PreparedModel(spec, [], [], validate_structural(spec))
     return _validate_prepared(
@@ -256,6 +264,9 @@ def validate_spec(
         fast=fast,
         profile=profile,
         engines=engines,
+        lock_entry=lock_entry,
+        locked=locked,
+        write_lock=write_lock,
     )
 
 
@@ -272,10 +283,14 @@ def _validate_prepared(
     cache: bool = False,
     explain_slice: bool = False,
     explain_work: bool = False,
-    fast: bool = False,
+    fast: bool | None = None,
     profile: Path | None = None,
-    default_profile: Path | None = None,
     engines: list[str] | None = None,
+    lock_entry: Path | None = None,
+    locked: bool = False,
+    write_lock: bool = False,
+    what_if: bool = False,
+    explain_recovery: bool = False,
     decided: dict[str, Exploration] | None = None,
 ) -> ValidationResult:
     from analint.validator.exploration_cache import use_store
@@ -284,17 +299,50 @@ def _validate_prepared(
         raise SelectionError("max_states must be a positive integer")
     if tlc_timeout is not None and tlc_timeout <= 0:
         raise SelectionError("tlc_timeout must be positive")
-    if fast and (not sliced or tlc or cache or explain_slice or explain_work):
+    stock_only = not sliced or tlc or cache or explain_slice or explain_work or explain_recovery
+    if ((fast or locked) and stock_only) or (locked and tlc_timeout is not None):
         raise SelectionError(
-            "--fast is incompatible with --no-slice, --tlc, --cache and --explain-*"
+            "--fast and --locked are incompatible with --no-slice, --tlc, "
+            "--tlc-timeout, --cache and --explain-*"
         )
+    if locked and (
+        fast is False or profile is not None or engines or max_states is not None or what_if
+    ):
+        raise SelectionError("--locked is incompatible with --no-fast and invocation overrides")
     fast_run = None
+    route_lock = None
+    implicit_fast = fast is None and tlc_timeout is None
+    if (
+        (fast or locked or implicit_fast)
+        and not stock_only
+        and prepared.spec is not None
+        and not prepared.has_structural_errors
+    ):
+        from analint.validator.engine_lock import FILENAME, EngineLock
+
+        has_lock = lock_entry is not None and lock_entry.with_name(FILENAME).exists()
+        if locked and lock_entry is None:
+            raise SelectionError("--locked requires a spec entry point")
+        can_write = (
+            write_lock and not locked and profile is None and not engines and max_states is None
+        )
+        if lock_entry is not None and (locked or has_lock or (fast and can_write)):
+            route_lock = EngineLock(
+                lock_entry,
+                locked=locked,
+                write=can_write,
+                selected=checks is not None or scenario_ids is not None or tags is not None,
+            )
+        fast = fast or locked or has_lock
     if fast and prepared.spec is not None and not prepared.has_structural_errors:
         from analint.backends.fast.check import FastRun
         from analint.validator.engine_routes import resolve_routes
 
+        default_profile = lock_entry.with_name("analint.toml") if lock_entry is not None else None
         routes = resolve_routes(prepared.spec, profile, default_profile, engines)
-        fast_run = FastRun(prepared.spec.id, selected=checks is not None, routes=routes)
+        fast_run = FastRun(
+            prepared.spec.id, selected=checks is not None, routes=routes, lock=route_lock
+        )
     with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
         result = _run_checks(
             prepared,
@@ -312,6 +360,8 @@ def _validate_prepared(
         )
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
+        if route_lock is not None:
+            route_lock.save()
         return result
 
 
@@ -492,6 +542,7 @@ def _run_checks(
             all_actions=canonical and verification_scope is None,
             fast_run=fast_run,
             own_roots=not canonical,
+            lock_targets=invariant_locations if verification_scope is not None else None,
         )
         if tlc and initials is not None:
             from analint.validator.tlc_fallback import decide_invariants_with_tlc
@@ -633,8 +684,9 @@ def _run_checks(
                 from analint.backends.fast.check import run_query_fast
 
                 started = perf_counter()
-                route = fast_run.route(query)
-                if route.preference.engine == "smt-bmc":
+                piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
+                route = fast_run.obligation(query, analysis, piece, initials, budget)
+                if route.engine == "smt-bmc":
                     query_result = smt_bmc.attempt(route, query, analysis, initials)
                 if query_result is None:
                     query_result = fast_run.decide(
@@ -644,6 +696,7 @@ def _run_checks(
                             fast_run,
                             query,
                             analysis,
+                            piece,
                             initials,
                             budget,
                             explorations,
@@ -726,6 +779,14 @@ def _run_checks(
                         )
                     elif fast_run is not None:
                         query_result.attempts = []
+            # A mixed DeadActions result can rely on BDD firings alongside stock coverage.
+            if route is not None and fast_run is not None:
+                fast_run.record_route(
+                    route,
+                    mixed=isinstance(query, DeadActions)
+                    and route.bdd_ran
+                    and query_result.backend == "stock",
+                )
             if work is not None and native_graphs is not None:
                 work.link(f"query:{query.id}", native_graphs.get(query.id))
             del native_graphs

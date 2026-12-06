@@ -513,3 +513,24 @@ def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch):
     row = rows(report)["funded"]
     assert row["status"] == "PASS" and row["backend"] == "smt-bmc"
     assert any(f["location"] == "action:overflow" for f in report["exploration"])
+
+
+def test_smt_route_is_learned_and_replayed_from_lock(wide_spec, monkeypatch):
+    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+
+    def solve(args, *, input, timeout, **kwargs):
+        if "(declare-const b2 Int)" not in input:
+            return SimpleNamespace(stdout="unsat")
+        return SimpleNamespace(stdout="sat\n((a0 2) (a1 0))" if "(get-value" in input else "sat")
+
+    monkeypatch.setattr(smt_bmc, "run", solve)
+    wide_spec.with_name("analint.toml").write_text('[fast.engines]\nfunded = "smt-bmc"\n')
+    row = rows(check(wide_spec, "--fast"))["funded"]
+    assert row["backend"] == "smt-bmc"
+    lock = wide_spec.with_name("analint.lock")
+    assert '= "smt-bmc"' in lock.read_text()
+
+    for options in ((), ("--locked",)):
+        row = rows(check(wide_spec, *options))["funded"]
+        assert row["backend"] == "smt-bmc"
+        assert row["attempts"][0]["source"] == "lock"

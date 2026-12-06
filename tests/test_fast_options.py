@@ -103,7 +103,9 @@ def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
 def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch):
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("CC", str(tmp_path / "missing-compiler"))
-    args = ["check", str(CLOAK), "--fast", "--check", "win_is_reachable"]
+    entry = tmp_path / "spec.py"
+    entry.write_bytes((CLOAK / "spec.py").read_bytes())
+    args = ["check", str(entry), "--fast", "--check", "win_is_reachable"]
     cli = CliRunner().invoke(app, [*args, "-f", "json"])
     assert cli.exit_code == 0, cli.exception
     [notice] = cli.stderr.splitlines()
@@ -120,10 +122,12 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
     assert "fast backend unavailable" in cli.stdout
 
 
-def test_fast_cli_reports_domain_timeout_once(monkeypatch):
+def test_fast_cli_reports_domain_timeout_once(tmp_path, monkeypatch):
     ticks = count()
     monkeypatch.setattr(graph, "monotonic", lambda: float(next(ticks)))
-    args = ["check", str(CLOAK), "--fast", "-f", "json"]
+    entry = tmp_path / "spec.py"
+    entry.write_bytes((CLOAK / "spec.py").read_bytes())
+    args = ["check", str(entry), "--fast", "-f", "json"]
     cli = CliRunner().invoke(app, args)
     assert cli.exit_code == 0, cli.exception
     [notice] = cli.stderr.splitlines()

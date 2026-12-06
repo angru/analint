@@ -13,6 +13,9 @@ All notable changes to this project are documented here. The format is based on
   Configure preferences in `analint.toml` or with `--profile` and repeatable
   `--engine` overrides. Strict profile rules stop at an inconclusive engine
   attempt. JSON reports ordered attempts and terminal output summarizes fallback. (#135)
+- `check --fast` learns per-check engine routes in `analint.lock`. Plain checks
+  reuse matching routes across checkout moves, and `--locked` requires current
+  routes for read-only CI runs. (#135)
 
 ### Changed
 

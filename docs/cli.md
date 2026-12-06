@@ -28,7 +28,9 @@ The overall verdict includes all of these stages.
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
 | `--max-states N` | Override canonical, query and change-rule budgets with a positive integer |
 | `--no-slice` | Use whole-model exploration instead of property slices |
-| `--fast` | Try exact symbolic exploration with the optional native BDD engine |
+| `--fast` | Use the engine portfolio and learn routes in `analint.lock` |
+| `--no-fast` | Force stock exploration, even when a lock exists |
+| `--locked` | Require up-to-date learned routes and keep the lock read-only |
 | `--tlc` | Hand supported INCONCLUSIVE properties to TLC |
 | `--tlc-timeout SECONDS` | Timeout per exported TLC check, at least 1 second; default unlimited |
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
@@ -47,12 +49,33 @@ change-rule coverage remains incomplete.
 
 ```bash
 analint check ./my-spec --fast
+analint check ./my-spec
+analint check ./my-spec --locked
 ```
 
-With `--fast`, each invariant and query tries binary decision diagrams (BDDs)
-before stock exploration. The BDD engine replays witnesses through the
-transition kernel. Scenario and flow execution, action defect coverage, and
-change-rule coverage still run under their own rules.
+The first command enables the portfolio and creates `analint.lock` beside the
+resolved entry point. The portfolio defaults to trying binary decision diagrams
+(BDDs) before stock exploration. It records decisive engine choices for each
+invariant and query. The BDD engine replays witnesses through the transition
+kernel. Scenarios, flows, action defect coverage, and change-rule coverage keep
+their own verification rules.
+
+A plain check with a lock runs each check on its learned engine. On a miss it
+tries the normal portfolio and updates the lock. A plain check without a lock
+uses stock. The digest covers the check's logical slice, root snapshots,
+matching profile rule, and effective budget. Moving the checkout preserves
+matches. Full runs prune obsolete entries for their entry point. Selected runs
+merge their entries. The lock is sorted and can be committed with the spec.
+
+Use `--locked` in CI to require current entries for the requested work.
+Missing, stale, and invalid entries are usage errors (exit 2). An engine that
+cannot decide reports `INCONCLUSIVE` without a fallback for that obligation.
+Mixed and inconclusive results record a portfolio entry so verification reruns
+the configured engines. Checks without buildable roots report their usual
+diagnostics and require no route. A complete search that finds an invariant
+never applies can still record its engine.
+Invocation overrides (`--profile`, `--engine`, `--max-states`, and `--what-if`)
+leave the lock read-only and are incompatible with `--locked`.
 
 An optional `analint.toml` beside the resolved spec entry point sets preferences.
 Use `--profile PATH` to replace that file for the run, and repeat
@@ -87,11 +110,11 @@ internal limits. Use `timeout_seconds` on a BDD or auto profile rule to adjust
 that deadline. Stock exploration uses `--max-states` and can also stop at a
 per-check `timeout_seconds` on an explicit stock rule.
 
-Profiles and engine overrides apply only with `--fast`. In portfolio mode,
+Profiles and engine overrides apply in portfolio mode. In that mode,
 decided query and invariant results report `backend` as `"bdd"`, `"stock"`, or `"smt-bmc"`.
 Their ordered `attempts` list records each engine, rule source, outcome, reason,
-elapsed milliseconds, and bounds. Terminal output summarizes engine fallbacks
-on one line.
+elapsed milliseconds, and bounds. A learned route reports `source: "lock"`
+on its first attempt. Terminal output summarizes engine fallbacks on one line.
 
 On first use, analint builds its bundled C source with the system compiler on
 macOS and Linux. It keeps the library in a private per-user cache. If using the
@@ -114,10 +137,12 @@ still check smaller slices symbolically. The backend meets a bounded forward
 prefix with backward witness layers within the reached states, then replays a
 shortest path from an admissible root. If a native BDD limit forces fallback,
 analint prints one stderr notice per run and records a `fast.limit_reached`
-warning with the check location and reason.
-`--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
-`--cache` and the `--explain-*` options. Use `analint trace` for standard
-checker traces.
+finding with the check location and reason. With a lock in use or being
+learned, BDD resource limits and inference timeouts are informational so a
+learned fallback preserves the `--strict` verdict.
+`--no-slice`, `--tlc`, `--tlc-timeout`, `--cache` and the `--explain-*`
+options suppress implicit portfolio activation. They are incompatible with
+explicit `--fast` and `--locked`. Use `analint trace` for standard checker traces.
 
 ### Selecting checks over one model
 

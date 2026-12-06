@@ -744,6 +744,24 @@ most of that BFS time, and projected model construction accounts for about
 invariant reporting than on transition attempts. The 2,000-state cap limits
 these observations to the recorded prefixes.
 
+The follow-up tested creating the context key view on the first precondition
+with required inputs and skipping the comparison for preconditions with
+no required inputs. On CPython 3.14.10 (macOS arm64), ten before/after pairs
+alternated run order at each budget and mode using `scripts/bench_broker.py`.
+Separate validation reports with exploration work enabled matched after removing
+elapsed times. State counts include all native BFS work, as in the baseline above.
+
+| Budget | Mode | BFS states built (both) | Median seconds, before → after | States/s, before → after |
+|---|---|---:|---:|---:|
+| 2,000 | Sliced | 67,090 | 1.466073 → 1.466102 | 45,762 → 45,761 |
+| 2,000 | Whole model | 2,000 | 0.154572 → 0.154659 | 12,939 → 12,932 |
+| 10,000 | Sliced | 305,787 | 6.980598 → 6.956194 | 43,805 → 43,959 |
+| 10,000 | Whole model | 10,006 | 0.600534 → 0.600183 | 16,662 → 16,672 |
+
+The candidate was faster in all ten sliced pairs at 10,000 states per check,
+with a 0.35% median reduction. The isolated repeat at 2,000 was flat in both
+modes, so the kernel keeps the existing check.
+
 ---
 
 ## Сценарии использования (от них выведены фазы)

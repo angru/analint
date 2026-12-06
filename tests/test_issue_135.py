@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from subprocess import TimeoutExpired
 from types import SimpleNamespace
 
 import pytest
@@ -193,20 +194,26 @@ def test_missing_bdd_runtime_records_attempt_and_single_terminal_fallback(spec_f
         raise native.NativeUnavailable("missing test compiler")
 
     monkeypatch.setattr(native, "load", unavailable)
+    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
     report = rows(check(spec_file, "--fast"))
     assert loads == 1
-    for row in report.values():
+    for name, row in report.items():
         assert row["backend"] == "stock"
-        first, second = row["attempts"]
+        first, *middle, last = row["attempts"]
         assert (first["engine"], first["outcome"], first["reason"]) == (
             "bdd",
             "unavailable",
             "missing test compiler",
         )
-        assert (second["engine"], second["outcome"]) == ("stock", "decided")
+        expected = [("smt-bmc", "unavailable")] if name in {"can_reach", "also_reaches"} else []
+        assert [(a["engine"], a["outcome"]) for a in middle] == expected
+        assert (last["engine"], last["outcome"]) == ("stock", "decided")
     terminal = CliRunner().invoke(app, ["check", str(spec_file), "--fast"])
     assert terminal.exit_code == 0
-    assert terminal.stdout.count("Engine fallback to stock for 4 check(s)") == 1
+    assert (
+        terminal.stdout.count("Engine fallback to smt-bmc for 2 check(s), stock for 4 check(s)")
+        == 1
+    )
 
 
 def test_failed_replay_is_reported_then_stock_proves_the_query(spec_file, monkeypatch):
@@ -214,7 +221,9 @@ def test_failed_replay_is_reported_then_stock_proves_the_query(spec_file, monkey
         raise native.ReplayError("planted mismatch")
 
     monkeypatch.setattr(Graph, "_replay", bad_replay)
-    row = rows(check(spec_file, "--fast", "--check", "can_reach"))["can_reach"]
+    row = rows(check(spec_file, "--fast", "--check", "can_reach", "--engine", "can_reach=bdd"))[
+        "can_reach"
+    ]
     assert row["status"] == "PASS" and row["backend"] == "stock"
     assert row["trace"] == ["up"] * 3
     first, second = row["attempts"]
@@ -272,6 +281,7 @@ def test_graph_failures_are_shared_only_for_native_limits(
         raise error("planted graph limit")
 
     monkeypatch.setattr(Graph, "__init__", fail_build)
+    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
     report = rows(
         check(
             spec_file,
@@ -287,7 +297,58 @@ def test_graph_failures_are_shared_only_for_native_limits(
     assert builds == constructions
     for row in report.values():
         assert row["backend"] == "stock"
-        assert [attempt["outcome"] for attempt in row["attempts"]] == ["limit_reached", "decided"]
+        assert [a["outcome"] for a in row["attempts"]] == [
+            "limit_reached",
+            "unavailable",
+            "decided",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "backend"),
+    [("decided", "smt-bmc"), ("limit_reached", "stock"), ("replay_failed", "stock")],
+)
+def test_auto_tries_short_smt_after_bdd(spec_file, monkeypatch, outcome, backend):
+    def unsupported(*args, **kwargs):
+        raise native.Unsupported("planted BDD skip")
+
+    def solve(args, *, input, timeout, **kwargs):
+        assert 0 < timeout <= 0.5
+        if outcome == "limit_reached":
+            raise TimeoutExpired(args, timeout)
+        depth = 1 if outcome == "replay_failed" else 3
+        if f"(declare-const b{depth} Int)" not in input:
+            return SimpleNamespace(stdout="unsat")
+        choices = " ".join(f"(a{i} 0)" for i in range(depth))
+        return SimpleNamespace(stdout=f"sat\n({choices})" if "(get-value" in input else "sat")
+
+    monkeypatch.setattr(native, "load", lambda: object())
+    monkeypatch.setattr(Graph, "__init__", unsupported)
+    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+    monkeypatch.setattr(smt_bmc, "run", solve)
+    row = rows(check(spec_file, "--fast", "--check", "can_reach"))["can_reach"]
+    assert row["status"] == "PASS" and row["backend"] == backend
+    assert row["trace"] == ["up"] * 3
+    expected = [("bdd", "unsupported"), ("smt-bmc", outcome)]
+    if backend == "stock":
+        expected.append(("stock", "decided"))
+    assert [(a["engine"], a["outcome"]) for a in row["attempts"]] == expected
+
+
+def test_auto_skips_smt_for_no_dead_end(spec_file, monkeypatch):
+    spec_file.write_text(
+        MODEL.replace(
+            "import Invariant, Reachable", "import Invariant, NoDeadEnd, Reachable"
+        ).replace("can_reach = Reachable(", "can_reach = NoDeadEnd(")
+    )
+
+    def unavailable():
+        raise native.NativeUnavailable("missing test compiler")
+
+    monkeypatch.setattr(native, "load", unavailable)
+    row = rows(check(spec_file, "--fast", "--check", "can_reach"))["can_reach"]
+    assert row["backend"] == "stock"
+    assert [a["engine"] for a in row["attempts"]] == ["bdd", "stock"]
 
 
 def test_completed_bdd_decision_survives_deadline(spec_file, monkeypatch):
@@ -492,7 +553,8 @@ def test_strict_smt_rejects_bad_witness_or_timeout(
     assert attempt["outcome"] == outcome
 
 
-def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch):
+@pytest.mark.parametrize("engine", ["auto", "smt-bmc"])
+def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch, engine):
     wide_spec.write_text(
         WIDE_MODEL.replace(
             "spec = Spec(",
@@ -501,6 +563,11 @@ def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch):
     )
     monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
 
+    def unavailable():
+        raise native.NativeUnavailable("missing test compiler")
+
+    monkeypatch.setattr(native, "load", unavailable)
+
     def solve(*args, input, **kwargs):
         if "(declare-const a1 Int)" not in input:
             return SimpleNamespace(stdout="unsat")
@@ -508,7 +575,7 @@ def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch):
 
     monkeypatch.setattr(smt_bmc, "run", solve)
     report = check(
-        wide_spec, "--fast", "--engine", "funded=smt-bmc", "--max-states", "2", exit_code=1
+        wide_spec, "--fast", "--engine", f"funded={engine}", "--max-states", "2", exit_code=1
     )
     row = rows(report)["funded"]
     assert row["status"] == "PASS" and row["backend"] == "smt-bmc"

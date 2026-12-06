@@ -197,7 +197,7 @@ def attempt(
     initials: list[dict] | None,
 ) -> QueryResult | None:
     started = perf_counter()
-    timeout = route.preference.timeout_seconds or 2.0
+    timeout = 0.5 if route.preference.engine == "auto" else route.preference.timeout_seconds or 2.0
     max_depth = route.preference.max_depth or 24
     deadline = monotonic() + timeout
     result = None

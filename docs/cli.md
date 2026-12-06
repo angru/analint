@@ -95,7 +95,9 @@ rules take precedence over profile rules. Resolve selectors against the composed
 model before applying `--check`. Conflicts at equal specificity and selectors
 that match no eligible check are usage errors (exit 2).
 
-`auto` and `bdd` both try BDD then stock. `stock` goes directly to stock.
+`auto` tries BDD first. For an undecided `Reachable` query, it then tries
+SMT-BMC with a half-second deadline before falling back to stock.
+`bdd` tries BDD then stock. `stock` goes directly to stock.
 An explicit `smt-bmc` preference tries Z3 on PATH before BDD and stock. It
 searches for a `Reachable` equality witness from one root on a single integer
 field with hard `ge` and `le` bounds. Actions add integer constants and may have

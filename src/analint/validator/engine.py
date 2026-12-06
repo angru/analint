@@ -20,7 +20,7 @@ from analint.loader.python_loader import (
 )
 from analint.models.action import Action
 from analint.models.invariant import Invariant
-from analint.models.query import DeadActions, query_budget
+from analint.models.query import DeadActions, Reachable, query_budget
 from analint.models.root import Query, Spec
 from analint.reporter.base import (
     Code,
@@ -702,6 +702,12 @@ def _run_checks(
                             explorations,
                         ),
                     )
+                if (
+                    route.preference.engine == "auto"
+                    and isinstance(query, Reachable)
+                    and (query_result is None or query_result.backend is None)
+                ):
+                    query_result = smt_bmc.attempt(route, query, analysis, initials)
                 if (
                     route.strict
                     and route.attempts

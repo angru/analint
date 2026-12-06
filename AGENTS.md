@@ -327,7 +327,15 @@ in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable
 `--engine SELECTOR=ENGINE` overrides. Resolve exact query and invariant IDs,
 `contract:ID`, `invariant:*` and `query:<Type>` against the composed model
 before filtering with `--check`. Exact matches take precedence within a source.
-Unmatched or conflicting rules are usage errors. Plain checks ignore profiles.
+  Unmatched or conflicting rules are usage errors. Plain stock checks ignore profiles.
+  CLI `check --fast` enrolls the spec in `analint.lock` beside its entry point.
+  A subsequent plain check uses the portfolio and tries each learned engine
+  first. `--locked` requires a match for each requested routed obligation
+  (usage error on a miss), turns an undecided attempt into INCONCLUSIVE, and
+  leaves the lock read-only. Stock-only switches and `--no-fast` bypass the lock.
+  Use the logical slice, effective roots, budgets and selected profile rule for
+  portable keys. Bump `engine_lock.POLICY` on routing or default-budget changes.
+  Library runs only write routes when explicitly requested.
 Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
 mode report the deciding engine in `backend`. Explicit `smt-bmc` uses Z3 on
 PATH to search for bounded `Reachable` witnesses on a single integer counter.

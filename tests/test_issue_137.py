@@ -21,7 +21,9 @@ def test_unavailable_core_reports_compiler_diagnostic(tmp_path, monkeypatch):
     )
     monkeypatch.setenv("CC", shlex.join([sys.executable, "-c", compiler]))
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
-    args = ["check", str(CLOAK), "--fast", "--check", "win_is_reachable"]
+    entry = tmp_path / "spec.py"
+    entry.write_bytes((CLOAK / "spec.py").read_bytes())
+    args = ["check", str(entry), "--fast", "--check", "win_is_reachable"]
 
     cli = CliRunner().invoke(app, [*args, "-f", "json"])
     assert cli.exit_code == 0, cli.exception

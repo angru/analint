@@ -1805,6 +1805,7 @@ def verify_invariants(
     all_actions: bool = True,
     fast_run: FastRun | None = None,
     own_roots: bool = False,
+    lock_targets: set[str] | None = None,
 ) -> tuple[list[InvariantResult], Exploration | None]:
     """Verify the requested world invariants over states reachable from one
     pre-built root set. An unbuildable canonical set is passed as ``None``.
@@ -1857,7 +1858,11 @@ def verify_invariants(
             piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
             route = None
             if fast_run is not None:
-                route = fast_run.route(inv)
+                route = (
+                    fast_run.obligation(inv, analysis, piece, initials, max_states)
+                    if lock_targets is None or f"invariant:{inv.id}" in lock_targets
+                    else fast_run.route(inv)
+                )
                 symbolic = fast_run.decide(
                     route,
                     partial(
@@ -1870,15 +1875,12 @@ def verify_invariants(
                         whole=not own_roots,
                     ),
                 )
-                if (
-                    route.strict
-                    and route.attempts
-                    and (symbolic is None or symbolic.backend is None)
-                ):
+                if route.strict and route.attempts and route.attempts[-1].outcome != "decided":
                     if symbolic is None:
                         symbolic = InvariantResult(inv.id, inv.label or _describe(inv.expression))
                     route.stop(symbolic, f"invariant:{inv.id}")
                 if symbolic is not None:
+                    fast_run.record_route(route)
                     symbolic.elapsed_ms = (perf_counter() - started) * 1000
                     results_by_target[id(inv)] = proved[id(inv)] = symbolic
                     continue
@@ -1928,6 +1930,8 @@ def verify_invariants(
                     budget=max_states,
                 )
                 results_by_target[id(inv)] = result
+                assert fast_run is not None
+                fast_run.record_route(route)
         # invariants sharing an exploration are checked in one pass over it
         verdicts = _verify_grouped([(inv, exp) for inv, exp, _, _ in pending])
         for (inv, exp, used, explore_ms), result in zip(pending, verdicts, strict=True):
@@ -1985,11 +1989,15 @@ def verify_invariants(
                     )
                     stock_routes.pop(id(inv))
                     explorations.pop(inv.id, None)
+                    assert fast_run is not None
+                    fast_run.record_route(route)
                 result.elapsed_ms = previous_ms + (perf_counter() - started) * 1000
                 results_by_target[id(inv)] = result
         for key, (route, setup_ms) in stock_routes.items():
             result = results_by_target[key]
             route.finish(result, stock_ms=(result.elapsed_ms or 0.0) - setup_ms, budget=max_states)
+            assert fast_run is not None
+            fast_run.record_route(route)
         return [results_by_target[id(inv)] for inv in targets], None
     # Charge the shared exploration to the first invariant that requests it.
     started = perf_counter()

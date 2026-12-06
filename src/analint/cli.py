@@ -108,8 +108,13 @@ def check(
         min=1,
         help="Override every exploration budget (canonical and per query) for this run",
     ),
-    fast: bool = typer.Option(
-        False, "--fast", help="Route each invariant and query through BDD and stock"
+    fast: bool | None = typer.Option(
+        None, "--fast/--no-fast", help="Learn engine routes or force stock"
+    ),
+    locked: bool = typer.Option(
+        False,
+        "--locked",
+        help="Require current engine routes from analint.lock and keep it read-only",
     ),
     profile: Path | None = typer.Option(
         None, "--profile", help="Use this engine profile with --fast instead of analint.toml"
@@ -163,8 +168,6 @@ def check(
     try:
         if fast and tlc_timeout is not None:
             raise SelectionError("--fast is incompatible with --tlc-timeout")
-        if fast and explain_recovery:
-            raise SelectionError("--fast is incompatible with --explain-recovery")
         result = validate(
             path,
             checks=checks,
@@ -181,6 +184,9 @@ def check(
             fast=fast,
             profile=profile,
             engines=engines,
+            locked=locked,
+            write_lock=True,
+            explain_recovery=explain_recovery,
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

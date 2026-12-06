@@ -653,11 +653,13 @@ def test_scenarios_and_structural_errors_are_unchanged():
 
 
 @pytest.mark.parametrize("name", ["cloak", "trollbridge"])
-def test_path_and_cli_agree_with_stock(name):
+def test_path_and_cli_agree_with_stock(name, tmp_path):
     stock = validate(EXAMPLES / name)
     result = run_fast(EXAMPLES / name)
     assert (statuses(result), defects(result)) == (statuses(stock), defects(stock))
-    ran = run_fast(EXAMPLES / name, cli=True)
+    entry = tmp_path / "spec.py"
+    entry.write_bytes((EXAMPLES / name / "spec.py").read_bytes())
+    ran = run_fast(entry, cli=True)
     assert ran.exit_code == (0 if stock.verdict == "PASS" else 1), ran.output
     assert json.loads(ran.stdout)["verdict"] == stock.verdict
 
@@ -765,6 +767,28 @@ def random_model(seed: int) -> Spec:
         ],
         initial=Initial(vary=[Tank.flag]) if rng.random() < 0.3 else None,
     )
+
+
+def test_locked_after_bootstrap_random_models(tmp_path):
+    tested = 0
+    saw_not_checked = False
+    for seed in range(80):
+        directory = tmp_path / str(seed)
+        directory.mkdir()
+        entry = directory / "spec.py"
+        spec = random_model(seed)
+        boot = validate_spec(spec, lock_entry=entry, fast=True, write_lock=True)
+        if any(f.severity == Severity.ERROR for f in boot.structural_findings):
+            continue
+
+        lock = entry.with_name("analint.lock")
+        original = lock.read_bytes()
+        locked = validate_spec(spec, lock_entry=entry, locked=True)
+        assert statuses(locked) == statuses(boot), seed
+        saw_not_checked |= "NOT_CHECKED" in statuses(boot).values()
+        assert lock.read_bytes() == original
+        tested += 1
+    assert tested and saw_not_checked
 
 
 @cache

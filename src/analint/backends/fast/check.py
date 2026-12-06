@@ -6,9 +6,11 @@ import logging
 import sys
 from collections import OrderedDict
 from collections.abc import Callable
+from ctypes import CDLL
 from dataclasses import dataclass
+from functools import cached_property
 from time import monotonic, perf_counter
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from analint.models.action import Action
 from analint.models.entity import all_fields
@@ -34,6 +36,9 @@ from . import native, smt_bmc
 from .circuits import DOMAIN_LIMIT, field_var
 from .graph import DomainInferenceTimeout, Graph, Witness, _root_atom
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
+
+if TYPE_CHECKING:
+    from analint.validator.engine_lock import EngineLock
 
 logger = logging.getLogger(__name__)
 ARENA_CACHE_BYTES = 512 * 1024**2
@@ -364,16 +369,30 @@ class BDDAttempt:
 
 class FastRun:
     def __init__(
-        self, spec_id: str, *, selected: bool, routes: dict[int, tuple[Preference, str]]
+        self,
+        spec_id: str,
+        *,
+        selected: bool,
+        routes: dict[int, tuple[Preference, str]],
+        lock: EngineLock | None = None,
     ) -> None:
         self.selected = selected
         self.routes = routes
+        self.lock = lock
+        self.spec_id = spec_id
+        # A learned route may skip the attempt that produced a resource notice.
+        self.limit_severity = Severity.INFO if lock is not None else Severity.WARNING
         self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
         self.warnings: list[Finding] = []
+        if lock is None:
+            # Preserve the runtime diagnostic for explicit, invocation-only routing.
+            _ = self.library
+
+    @cached_property
+    def library(self) -> CDLL | NativeUnavailable:
         try:
-            self.library = native.load()
+            return native.load()
         except NativeUnavailable as exc:
-            self.library = exc.with_traceback(None)
             reason = " ".join(str(exc).splitlines())
             message = (
                 f"analint: fast backend unavailable ({reason}); running the stock checker. "
@@ -381,16 +400,34 @@ class FastRun:
             )
             print(message, file=sys.stderr, flush=True)
             self.warnings.append(
-                Finding(Severity.WARNING, f"spec:{spec_id}", message, Code.FAST_UNAVAILABLE)
+                Finding(Severity.WARNING, f"spec:{self.spec_id}", message, Code.FAST_UNAVAILABLE)
             )
+            return exc.with_traceback(None)
 
     def route(self, check: Query | Invariant) -> Route:
         return Route(*self.routes.get(id(check), (Preference(), "auto")))
 
+    def obligation(
+        self,
+        check: Query | Invariant,
+        analysis: SliceAnalysis,
+        piece: Slice,
+        initials: list[dict],
+        budget: int,
+    ) -> Route:
+        route = self.route(check)
+        if self.lock is not None:
+            self.lock.match(route, check, analysis, piece, initials, budget)
+        return route
+
+    def record_route(self, route: Route, *, mixed: bool = False) -> None:
+        if self.lock is not None:
+            self.lock.record(route, mixed=mixed)
+
     def decide(
         self, route: Route, attempt: Callable[[BDDAttempt], _Result | None]
     ) -> _Result | None:
-        if route.preference.engine == "smt-bmc" and not route.attempts:
+        if route.engine == "smt-bmc" and not route.attempts:
             smt_bmc.attempt(route, None, None, None)
         if not route.wants_bdd():
             return None
@@ -402,7 +439,11 @@ class FastRun:
         else:
             route.bdd_ran = True
             result = attempt(probe)
-        decided = result is not None and result.status in (QueryStatus.PASS, QueryStatus.FAIL)
+        decided = result is not None and result.status in (
+            QueryStatus.PASS,
+            QueryStatus.FAIL,
+            QueryStatus.NOT_CHECKED,
+        )
         outcome, reason = (
             ("decided", None)
             if decided
@@ -417,6 +458,8 @@ class FastRun:
         )
         if result is not None:
             route.finish(result)
+            if route.lock_engine == "bdd" and not route.strict and not decided:
+                return None
         return result
 
     def _warn(self, location: str, exc: ReplayError, *, strict: bool) -> None:
@@ -432,7 +475,7 @@ class FastRun:
     def _warn_limit(self, location: str, reason: str, *, strict: bool) -> None:
         fallback = "" if strict else ", using stock"
         message = f"fast limit reached for {location}{fallback}: {reason}"
-        finding = Finding(Severity.WARNING, location, message, Code.FAST_LIMIT_REACHED)
+        finding = Finding(self.limit_severity, location, message, Code.FAST_LIMIT_REACHED)
         if not any(warning.code == finding.code for warning in self.warnings):
             print(
                 f"analint: {message}. See the report for affected checks.",
@@ -479,7 +522,7 @@ class FastRun:
                 print(message, file=sys.stderr, flush=True)
                 self.warnings.append(
                     Finding(
-                        Severity.WARNING,
+                        self.limit_severity,
                         f"spec:{analysis.spec.id}",
                         message,
                         Code.FAST_INFERENCE_TIMEOUT,
@@ -829,6 +872,7 @@ def run_query_fast(
     run: FastRun,
     query: Query,
     analysis: SliceAnalysis,
+    piece: Slice,
     initials: list[dict],
     budget: int,
     cache: dict,
@@ -837,6 +881,5 @@ def run_query_fast(
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
         return run.dead_actions(query, analysis, initials, budget, cache, probe=probe)
-    piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
     found = run.query(query, analysis, piece, initials, budget, canonical=canonical, probe=probe)
     return found[0] if found is not None else None

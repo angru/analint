@@ -5,27 +5,31 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
-## [Unreleased]
+## [0.7.0] — 2026-12-06
 
 ### Added
 
-- Install `analint[smt]` for Z3-backed bounded reachability and live-action
-  witnesses over integer, boolean, enum and bounded-scope state. The portfolio
-  tries SMT on eligible checks and verifies each witness through the transition
-  kernel. The default SMT budget is 24 edges and two seconds per check.
-
-- `check --fast` routes queries and invariants through BDD and stock per check.
-  Configure preferences in `analint.toml` or with `--profile` and repeatable
-  `--engine` overrides. Strict profile rules stop at an inconclusive engine
-  attempt. JSON reports ordered attempts and terminal output summarizes fallback. (#135)
+- `check --fast` routes each query and invariant using `auto`, `bdd`, `smt-bmc`,
+  or `stock`. Configure `[fast.engines]` in `analint.toml`, choose a file with
+  `--profile`, or override routes with repeatable `--engine SELECTOR=ENGINE`.
+  A `strict` profile rule stops fallback after an inconclusive attempt. (#135)
 - `check --fast` learns per-check engine routes in `analint.lock`. Plain checks
   reuse matching routes across checkout moves, and `--locked` requires current
   routes for read-only CI runs. (#135)
+- The optional `analint[smt]` extra installs `z3-solver` for SMT-BMC.
+  Eligible `Reachable` checks and live `DeadActions` firings use bounded
+  witnesses replayed through the transition kernel. (#135)
 
 ### Changed
 
-- In `--fast` JSON output, the deciding backends are now `"bdd"` and
-  `"stock"`. Symbolic results previously used `"fast"`. (#135)
+- Portfolio JSON reports the deciding `backend` as `"bdd"`, `"smt-bmc"`,
+  or `"stock"` and lists engine attempts in order in `attempts`. (#135)
+
+### Fixed
+
+- BDD checks skip graph construction when projected root values already exceed
+  the finite-domain limit, so the portfolio can move on to another engine.
+  (#155)
 
 ## [0.6.1] — 2026-12-06
 

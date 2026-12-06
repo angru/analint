@@ -5,30 +5,29 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
-## [Unreleased]
+## [0.6.0] — 2026-12-06
+
+### Added
+
+- Boolean action parameters can be used as predicates. (#140)
+
+### Changed
+
+- `--fast` checks wide integer domains faster with cheaper domain inference and
+  smaller BDDs. Inference timeouts report `fast.inference_timeout`. (#146)
+- Stock checks with exploration limits run faster by narrowing property slices
+  and rechecking only limits a transition can affect. (#136)
 
 ### Fixed
 
-- `--fast` infers coarse integer domains more cheaply, shares arithmetic
-  circuits and completed coverage, and packs wide integer fields for smaller
-  BDDs. Inference timeouts produce one stderr notice per run and a
-  `fast.inference_timeout` finding while fallback remains available. (#146)
-- Missing entity inputs to an action precondition now fail scenarios and flows
-  with an evaluation error naming the entity and predicate. An `Expect.FAIL`
-  scenario can no longer pass as an expected refusal because its input is
-  missing. (#144)
-- Reject entities with custom copy or state hooks during structural validation.
-  Hooks could change fields outside the declared effects and cause incorrect
-  verdicts in sliced, FAST, and TLC checks. (#139)
-- Specs that declare `Spec.explore_states` no longer pull every limit's reads
-  into each slice. A state limit joins a slice only when a retained action
-  writes its inputs, and the stock explorer rechecks only the limits a
-  transition can change. On a migrated real-world spec the stock check dropped
-  from 666 s to 153 s. (#136)
-- If the native core is unavailable, `--fast` reports the reason on stderr
-  before using the stock checker, including the first compiler diagnostic line
-  when available. Terminal and JSON summaries count the warning. OS errors
-  using the default cache retry in a private temp directory. (#137)
+- When the native core is unavailable, `--fast` warns on stderr before falling
+  back to stock checks and records `fast.unavailable` in the report. (#137, #141)
+- Missing entity inputs to preconditions fail scenarios and flows with an
+  evaluation error, including scenarios that expect a refusal. (#144)
+- Structural validation rejects custom entity copy and state hooks, including
+  inherited hooks. (#139)
+- Sliced `Reachable` checks report the original root number in diagnostics.
+  (#142)
 
 ## [0.5.0] — 2026-12-05
 

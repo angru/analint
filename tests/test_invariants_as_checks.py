@@ -181,7 +181,7 @@ def test_search_reports_a_second_invariant_beyond_the_first_violation(sliced, fa
     assert queries["never"].trace == ["enter", "leave"]
     if fast:
         # Exercise symbolic search and replay through the violation.
-        assert queries["never"].backend == "fast"
+        assert queries["never"].backend == "bdd"
 
 
 @pytest.mark.parametrize(("sliced", "fast"), MODES)

@@ -155,7 +155,7 @@ def test_bound_parameter_can_make_an_action_limit_bound_a_counter():
     assert statuses(result) == {"q": "PASS"}
     assert query.states_explored == 3
     if not ORACLE:
-        assert query.backend == "fast"
+        assert query.backend == "bdd"
 
 
 def test_wide_post_candidates_keep_business_defects_before_the_state_limit():
@@ -186,7 +186,7 @@ def test_wide_post_candidates_keep_business_defects_before_the_state_limit():
     assert query.states_explored == 1024
     assert defects(result) == {(Code.POSTCONDITION_VIOLATED, "action:encode")}
     if not ORACLE:
-        assert query.backend == "fast"
+        assert query.backend == "bdd"
 
 
 def test_coarse_integer_inference_avoids_the_pair_limit():
@@ -228,7 +228,7 @@ def test_coarse_integer_domains_keep_holes_and_exact_difference():
     assert statuses(stock) == statuses(fast) == {"allowed": "PASS", "hole": "PASS"}
     assert fast.query_results[0].trace == stock.query_results[0].trace == ["y", "y", "difference"]
     if not ORACLE:
-        assert all(query.backend == "fast" for query in fast.query_results)
+        assert all(query.backend == "bdd" for query in fast.query_results)
 
 
 @pytest.mark.parametrize(
@@ -483,7 +483,7 @@ def test_reachable_reports_repeated_evaluation_error_once(mode, goal, verdict, s
     assert query.status == result.verdict == verdict
     assert query.states_explored == 129
     if mode == "fast" and not ORACLE:
-        assert query.backend == "fast"
+        assert query.backend == "bdd"
     [error] = [f for f in query.findings if f.code == Code.QUERY_EVALUATION_ERROR]
     assert error.severity == severity
     assert error.location == "query:reach"

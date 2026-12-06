@@ -51,7 +51,7 @@ def test_invariant_checks_each_distinct_root_set(spec, mode):
     [checked] = result.invariant_results
     assert checked.status == "FAIL"
     assert checked.trace == ["up", "up"]
-    assert checked.backend == ("tlc" if mode.get("tlc") else "fast" if mode.get("fast") else None)
+    assert checked.backend == ("tlc" if mode.get("tlc") else "bdd" if mode.get("fast") else None)
     one, many = violations(checked.findings)
     assert "query:one (given)" in one and "up → up" in one
     assert "query:many (given_any)" in many and "init #2" in many

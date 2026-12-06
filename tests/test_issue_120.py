@@ -66,7 +66,7 @@ def _check(spec: Spec, mode: str):
 def _assert_queries(report, mode, expected):
     assert not [f for f in report.structural_findings if f.severity == Severity.ERROR]
     assert {q.query_id: q.status for q in report.query_results} == expected
-    backend = mode if mode in {"fast", "tlc"} else None
+    backend = {"fast": "bdd", "tlc": "tlc"}.get(mode)
     assert {q.query_id: q.backend for q in report.query_results} == dict.fromkeys(expected, backend)
 
 

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import ctypes
 import logging
 import sys
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any
+from dataclasses import dataclass
+from time import monotonic, perf_counter
+from typing import Any, TypeVar
 
 from analint.models.action import Action
 from analint.models.entity import all_fields
@@ -15,6 +16,7 @@ from analint.models.invariant import Invariant
 from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
 from analint.models.root import Query
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
+from analint.validator.engine_routes import Preference, Route
 from analint.validator.explorer import (
     Exploration,
     _dead_actions_result,
@@ -28,12 +30,14 @@ from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import Slice, SliceAnalysis, _entity_cls, _Unsliceable, _value
 from analint.validator.structural import _collect_field_refs, _describe
 
+from . import native
 from .circuits import DOMAIN_LIMIT, field_var
 from .graph import DomainInferenceTimeout, Graph, Witness, _root_atom
-from .native import LimitReached, ReplayError, Unsupported
+from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
 
 logger = logging.getLogger(__name__)
 ARENA_CACHE_BYTES = 512 * 1024**2
+_Result = TypeVar("_Result", QueryResult, InvariantResult)
 
 
 def _check_root_domains(piece: Slice, roots: list[dict]) -> None:
@@ -80,7 +84,6 @@ def _invariant_result(graph: Graph, inv: Invariant) -> InvariantResult:
         label=label,
         status=QueryStatus.PASS,
         states_explored=_count(graph),
-        backend="fast",
     )
     applicable = bdd.both(graph.reached, applies)
     violations = bdd.both(applicable, no)
@@ -144,7 +147,6 @@ def _query_result(graph: Graph, query: Query, *, multi_root: bool) -> QueryResul
         kind=type(query).__name__,
         status=QueryStatus.PASS,
         states_explored=_count(graph),
-        backend="fast",
     )
 
     def fail(code: Code, message: str, witness: Witness | None = None) -> QueryResult:
@@ -353,25 +355,83 @@ def _summarize(graph: Graph) -> Summary:
     return summary
 
 
+@dataclass
+class BDDAttempt:
+    deadline: float
+    strict: bool
+    failure: tuple[str, str] | None = None
+
+
 class FastRun:
-    def __init__(self, library: ctypes.CDLL, *, selected: bool) -> None:
-        self.library = library
+    def __init__(
+        self, spec_id: str, *, selected: bool, routes: dict[int, tuple[Preference, str]]
+    ) -> None:
         self.selected = selected
+        self.routes = routes
         self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
         self.warnings: list[Finding] = []
+        try:
+            self.library = native.load()
+        except NativeUnavailable as exc:
+            self.library = exc.with_traceback(None)
+            reason = " ".join(str(exc).splitlines())
+            message = (
+                f"analint: fast backend unavailable ({reason}); running the stock checker. "
+                "Set ANALINT_FAST_CACHE_DIR to a writable directory or install a C compiler."
+            )
+            print(message, file=sys.stderr, flush=True)
+            self.warnings.append(
+                Finding(Severity.WARNING, f"spec:{spec_id}", message, Code.FAST_UNAVAILABLE)
+            )
 
-    def _warn(self, location: str, exc: ReplayError) -> None:
+    def route(self, check: Query | Invariant) -> Route:
+        return Route(*self.routes.get(id(check), (Preference(), "auto")))
+
+    def decide(
+        self, route: Route, attempt: Callable[[BDDAttempt], _Result | None]
+    ) -> _Result | None:
+        if route.preference.engine == "smt-bmc":
+            route.record_unavailable_smt()
+        if not route.wants_bdd():
+            return None
+        started = perf_counter()
+        probe = BDDAttempt(monotonic() + route.bdd_seconds, route.strict)
+        if isinstance(self.library, NativeUnavailable):
+            probe.failure = "unavailable", " ".join(str(self.library).splitlines())
+            result = None
+        else:
+            route.bdd_ran = True
+            result = attempt(probe)
+        decided = result is not None and result.status in (QueryStatus.PASS, QueryStatus.FAIL)
+        outcome, reason = (
+            ("decided", None)
+            if decided
+            else probe.failure or ("inconclusive", "BDD did not decide the check")
+        )
+        route.record(
+            "bdd",
+            outcome,
+            reason,
+            (perf_counter() - started) * 1000,
+            {"timeout_seconds": route.bdd_seconds},
+        )
+        if result is not None:
+            route.finish(result)
+        return result
+
+    def _warn(self, location: str, exc: ReplayError, *, strict: bool) -> None:
         finding = Finding(
             Severity.WARNING,
             location,
-            f"fast replay failed, using stock: {exc}",
+            f"fast replay failed{'' if strict else ', using stock'}: {exc}",
             Code.FAST_REPLAY_FAILED,
         )
         if finding not in self.warnings:
             self.warnings.append(finding)
 
-    def _warn_limit(self, location: str, reason: str) -> None:
-        message = f"fast limit reached for {location}, using stock: {reason}"
+    def _warn_limit(self, location: str, reason: str, *, strict: bool) -> None:
+        fallback = "" if strict else ", using stock"
+        message = f"fast limit reached for {location}{fallback}: {reason}"
         finding = Finding(Severity.WARNING, location, message, Code.FAST_LIMIT_REACHED)
         if not any(warning.code == finding.code for warning in self.warnings):
             print(
@@ -383,8 +443,16 @@ class FastRun:
             self.warnings.append(finding)
 
     def _graph(
-        self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
+        self,
+        analysis: SliceAnalysis,
+        piece: Slice,
+        initials: list[dict],
+        deadline: float | None = None,
     ) -> Graph | Exception:
+        if isinstance(self.library, NativeUnavailable):
+            return self.library
+        if deadline is not None and monotonic() >= deadline:
+            return RouteDeadline("BDD check deadline reached")
         key = (piece.key, analysis.roots_key(initials))
         if key in self.cache:
             self.cache.move_to_end(key)
@@ -393,7 +461,14 @@ class FastRun:
         try:
             roots, numbers = analysis.project_roots(piece, initials)
             _check_root_domains(piece, roots)
-            graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
+            graph = Graph(
+                self.library,
+                analysis.sliced_spec(piece),
+                roots,
+                numbers,
+                piece.vars,
+                deadline=deadline,
+            )
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             # Keep the error type for fallback reporting, without retaining its arena.
             graph = exc.with_traceback(None)
@@ -410,6 +485,9 @@ class FastRun:
                         Code.FAST_INFERENCE_TIMEOUT,
                     )
                 )
+        # A route-specific deadline must not poison the shared graph cache.
+        if isinstance(graph, RouteDeadline):
+            return graph
         self.cache[key] = graph
         self._trim_cache()
         return graph
@@ -427,7 +505,9 @@ class FastRun:
             del self.cache[key]
             retained -= size
 
-    def _whole_graph(self, analysis: SliceAnalysis, initials: list[dict]) -> Graph | None:
+    def _whole_graph(
+        self, analysis: SliceAnalysis, initials: list[dict], deadline: float | None = None
+    ) -> Graph | None:
         # Invariant and coverage slices can still omit differing lock reads.
         if len(initials) > 1 and any(
             _value(root, var) is not _value(initials[0], var)
@@ -435,7 +515,7 @@ class FastRun:
             for root in initials[1:]
         ):
             return None
-        graph = self._graph(analysis, analysis.whole, initials)
+        graph = self._graph(analysis, analysis.whole, initials, deadline)
         if isinstance(graph, Graph) and not graph.excluded:
             return graph
         return None
@@ -449,44 +529,71 @@ class FastRun:
         decide: Callable,
         *,
         whole: bool = True,
+        probe: BDDAttempt | None = None,
     ) -> tuple[Any, Graph, Slice] | None:
-        extra = self._whole_graph(analysis, initials) if whole and not self.selected else None
-        graph = extra or self._graph(analysis, piece, initials)
+        deadline = probe.deadline if probe is not None else None
+        strict = probe is not None and probe.strict
+        extra = (
+            self._whole_graph(analysis, initials, deadline) if whole and not self.selected else None
+        )
+        graph = extra or self._graph(analysis, piece, initials, deadline)
         if isinstance(graph, Exception):
             if isinstance(graph, LimitReached):
-                self._warn_limit(location, f"graph construction: {graph}")
+                self._warn_limit(location, f"graph construction: {graph}", strict=strict)
+            self._failed(probe, graph)
             logger.debug("%s: fast graph unavailable, using stock: %s", location, graph)
             return None
         used = analysis.whole if extra is not None else piece
         reused, graph.used = graph.used, True
         try:
-            graph.bdd.activate()
+            graph.bdd.activate(deadline)
             result = decide(graph)
-            graph.bdd.ensure()
+            # Check for interrupted operations without expiring a completed decision.
+            graph.bdd.ensure(poll_deadline=False)
             self._trim_cache()
             return result, graph, used
         except ReplayError as exc:
-            self._warn(location, exc)
+            self._failed(probe, exc)
+            self._warn(location, exc, strict=strict)
             return None
         except (Unsupported, RecursionError) as exc:
             if isinstance(exc, LimitReached):
                 # Interrupted native operations can leave partial tables.
                 self.cache.pop((used.key, analysis.roots_key(initials)), None)
-                if reused:
+                if reused and (deadline is None or monotonic() < deadline):
                     # Earlier checks used up the limit. Retry on a new arena, so
                     # that an answer doesn't depend on the order of the checks.
-                    return self._run(analysis, piece, initials, location, decide, whole=whole)
+                    return self._run(
+                        analysis, piece, initials, location, decide, whole=whole, probe=probe
+                    )
             same_graph = (
                 len(initials) == 1
                 and piece.vars == graph.fields.keys()
                 and piece.key[1:] == used.key[1:]
             )
             if extra is not None and piece.key != used.key and not same_graph:
-                return self._run(analysis, piece, initials, location, decide, whole=False)
+                return self._run(
+                    analysis, piece, initials, location, decide, whole=False, probe=probe
+                )
             if isinstance(exc, LimitReached):
-                self._warn_limit(location, str(exc))
+                self._warn_limit(location, str(exc), strict=strict)
+            self._failed(probe, exc)
             logger.debug("%s: fast check fell back to stock: %s", location, exc)
         return None
+
+    @staticmethod
+    def _failed(probe: BDDAttempt | None, exc: Exception) -> None:
+        if probe is None:
+            return
+        if isinstance(exc, NativeUnavailable):
+            outcome = "unavailable"
+        elif isinstance(exc, (LimitReached, DomainInferenceTimeout)):
+            outcome = "limit_reached"
+        elif isinstance(exc, ReplayError):
+            outcome = "replay_failed"
+        else:
+            outcome = "unsupported"
+        probe.failure = outcome, str(exc) or type(exc).__name__
 
     def _record(
         self,
@@ -551,6 +658,7 @@ class FastRun:
         piece: Slice,
         initials: list[dict],
         budget: int,
+        probe: BDDAttempt,
         *,
         whole: bool = True,
     ) -> InvariantResult | None:
@@ -561,7 +669,9 @@ class FastRun:
                 summary = self._diagnostics(graph)
             return result, summary
 
-        attempt = self._run(analysis, piece, initials, f"invariant:{inv.id}", decide, whole=whole)
+        attempt = self._run(
+            analysis, piece, initials, f"invariant:{inv.id}", decide, whole=whole, probe=probe
+        )
         if attempt is None:
             return None
         (result, summary), _, used = attempt
@@ -579,6 +689,7 @@ class FastRun:
         budget: int,
         *,
         canonical: bool,
+        probe: BDDAttempt,
     ) -> tuple[QueryResult, Summary] | None:
         def decide(graph: Graph) -> tuple[QueryResult, Summary]:
             result = _query_result(graph, query, multi_root=len(initials) > 1)
@@ -594,6 +705,7 @@ class FastRun:
             f"query:{query.id}",
             decide,
             whole=canonical and not isinstance(query, Reachable),
+            probe=probe,
         )
         if attempt is None:
             return None
@@ -611,8 +723,9 @@ class FastRun:
         *,
         canonical: bool = True,
         actions: tuple[Action, ...] | None = None,
-        firing_proofs: list[dict] | None = None,
         limit_projection_work: bool = False,
+        probe: BDDAttempt | None = None,
+        firing_proofs: list[dict] | None = None,
     ) -> dict[int, Exploration]:
         # A completed coverage summary is enough even after its arena is evicted.
         key = analysis.roots_key(initials), budget
@@ -621,7 +734,12 @@ class FastRun:
             summary = summaries.get(analysis.whole.key)
             if canonical and summary is not None and not summary.excluded:
                 return dict.fromkeys(map(id, analysis.spec.actions), summary)
-            if canonical and self._whole_graph(analysis, initials) is not None:
+            deadline = probe.deadline if probe is not None else None
+            if (
+                canonical
+                and firing_proofs is None
+                and self._whole_graph(analysis, initials, deadline) is not None
+            ):
                 attempt = self._run(
                     analysis,
                     analysis.whole,
@@ -629,6 +747,7 @@ class FastRun:
                     f"spec:{analysis.spec.id}",
                     self._diagnostics,
                     whole=False,
+                    probe=probe,
                 )
                 if attempt is not None:
                     summary, _, _ = attempt
@@ -643,13 +762,19 @@ class FastRun:
             if (summary := summaries.get(piece.key)) is not None:
                 covered[id(action)] = summary
                 continue
-            attempt = self._run(
-                analysis,
-                piece,
-                initials,
-                f"action:{action.id}",
-                self._diagnostics,
-                whole=False,
+            # A stock firing check can reuse completed symbolic summaries.
+            attempt = (
+                self._run(
+                    analysis,
+                    piece,
+                    initials,
+                    f"action:{action.id}",
+                    self._diagnostics,
+                    whole=False,
+                    probe=probe,
+                )
+                if firing_proofs is None
+                else None
             )
             if attempt is None:
                 missing.append(action)
@@ -658,19 +783,7 @@ class FastRun:
                 self._record(analysis, used, initials, budget, summary)
                 summaries[used.key] = summary
                 covered[id(action)] = summary
-        if missing:
-            # Firing proofs can share projections and depend on coverage of
-            # other actions. Fall back on the full DeadActions check.
-            if firing_proofs is not None:
-                return cover_actions(
-                    analysis,
-                    initials,
-                    budget,
-                    cache,
-                    actions=actions,
-                    firing_proofs=firing_proofs,
-                    limit_projection_work=limit_projection_work,
-                )
+        if missing and probe is None:
             covered.update(
                 cover_actions(
                     analysis,
@@ -678,6 +791,7 @@ class FastRun:
                     budget,
                     cache,
                     actions=tuple(missing),
+                    firing_proofs=firing_proofs,
                     limit_projection_work=limit_projection_work,
                     assessed=frozenset(covered),
                 )
@@ -692,8 +806,9 @@ class FastRun:
         budget: int,
         cache: dict,
         *,
-        canonical: bool,
-    ) -> QueryResult:
+        probe: BDDAttempt | None = None,
+    ) -> QueryResult | None:
+        canonical = not (query.given or query.given_any or query.initial is not None)
         firing_proofs: list[dict] = []
         coverage = self.cover(
             analysis,
@@ -701,13 +816,13 @@ class FastRun:
             budget,
             cache,
             canonical=canonical,
-            firing_proofs=firing_proofs,
+            probe=probe,
+            firing_proofs=firing_proofs if probe is None else None,
             limit_projection_work=not canonical,
         )
-        result = _dead_actions_result(query, analysis.spec, coverage, firing_proofs, initials)
-        if all(isinstance(graph, Summary) for graph in coverage.values()):
-            result.backend = "fast"
-        return result
+        if len(coverage) != len(analysis.spec.actions):
+            return None
+        return _dead_actions_result(query, analysis.spec, coverage, firing_proofs, initials)
 
 
 def run_query_fast(
@@ -717,23 +832,11 @@ def run_query_fast(
     initials: list[dict],
     budget: int,
     cache: dict,
-    actions: tuple[Action, ...] | None,
+    probe: BDDAttempt,
 ) -> QueryResult | None:
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
-        return run.dead_actions(query, analysis, initials, budget, cache, canonical=canonical)
+        return run.dead_actions(query, analysis, initials, budget, cache, probe=probe)
     piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
-    found = run.query(query, analysis, piece, initials, budget, canonical=canonical)
-    if found is None:
-        return None
-    result, _ = found
-    run.cover(
-        analysis,
-        initials,
-        budget,
-        cache,
-        canonical=canonical,
-        actions=actions,
-        limit_projection_work=not canonical and actions is None,
-    )
-    return result
+    found = run.query(query, analysis, piece, initials, budget, canonical=canonical, probe=probe)
+    return found[0] if found is not None else None

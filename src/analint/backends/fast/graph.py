@@ -46,7 +46,7 @@ from .circuits import (
     atom,
     field_var,
 )
-from .native import BDD, TIME_LIMIT, ReplayError, Unsupported
+from .native import BDD, ReplayError, RouteDeadline, Unsupported
 
 
 class DomainInferenceTimeout(Unsupported):
@@ -241,12 +241,20 @@ def _root_atom(ctx: dict, var: Var) -> Atom:
 
 
 def _domains(
-    variables: list[Var], roots: list[dict], rules: list[Rule], state_limits: list[Predicate]
+    variables: list[Var],
+    roots: list[dict],
+    rules: list[Rule],
+    state_limits: list[Predicate],
+    *,
+    check_deadline: float | None = None,
 ) -> dict[Var, set[Atom]]:
     deadline = monotonic() + 1.5
 
     def check() -> None:
-        if monotonic() >= deadline:
+        now = monotonic()
+        if check_deadline is not None and check_deadline < deadline and now >= check_deadline:
+            raise RouteDeadline("BDD check deadline reached during finite domain inference")
+        if now >= deadline:
             raise DomainInferenceTimeout("finite domain inference timed out")
 
     fields = {}
@@ -378,6 +386,8 @@ class Graph:
         roots: list[dict],
         numbers: list[int],
         variables: frozenset[Var] | None = None,
+        *,
+        deadline: float | None = None,
     ) -> None:
         started = monotonic()
         _, root_error = check_roots(spec, roots)
@@ -456,7 +466,9 @@ class Graph:
                 *(v for values in lc.transitions.values() for v in values),
             ):
                 atom(value)
-        fields = _domains(variables_ordered, roots, rules, spec.explore_states)
+        fields = _domains(
+            variables_ordered, roots, rules, spec.explore_states, check_deadline=deadline
+        )
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
         self.atoms = {var: tuple(sorted(fields[var], key=_atom_order)) for var in order}
         widths = {var: (len(values) - 1).bit_length() for var, values in self.atoms.items()}
@@ -483,8 +495,9 @@ class Graph:
         logical_levels = tuple(level for levels in self.levels.values() for level in levels)
         self.witness_levels = logical_levels if logical_levels != tuple(range(position)) else ()
         large_domains = sum(width >= 7 for width in widths.values()) >= 2
-        deadline = started + (10.0 if large_domains else TIME_LIMIT)
-        self.bdd = bdd = BDD(library, position, deadline=deadline, wide=large_domains)
+        self.bdd = bdd = BDD(
+            library, position, deadline=deadline, started=started, wide=large_domains
+        )
         self.future: dict[Var, tuple[int, ...]] = {}
         self.current: dict[Var, tuple[int, ...]] = {}
         self.fields: dict[Var, Values] = {}
@@ -500,9 +513,10 @@ class Graph:
         self.root_codes = [self.encode(root) for root in roots]
         self.root_set = bdd.any(self.root_codes)
         self.reached = bdd.close(self.root_set, 1, self.events)
-        if any(bdd.both(self.reached, rule.overflow) for rule in self.transitions):
-            raise Unsupported("reachable value lies outside the inferred encoding")
+        overflow = any(bdd.both(self.reached, rule.overflow) for rule in self.transitions)
         bdd.ensure()
+        if overflow:
+            raise Unsupported("reachable value lies outside the inferred encoding")
 
     def invariant(self, invariant: Invariant) -> tuple[int, int, int]:
         bdd = self.bdd

@@ -74,7 +74,7 @@ def _check_path(engine: str, result: ValidationResult, trace: list[str]) -> None
         result.flow_results,
     )
     if engine == "fast":
-        assert query.backend == "fast"
+        assert query.backend == "bdd"
     elif engine.startswith("tlc"):
         assert query.backend == "tlc"
 
@@ -307,4 +307,4 @@ def test_seeded_slot_graph_matches_independent_search(engine):
             assert query.status == ("PASS" if expected is not None else "FAIL"), (edges, goal)
             assert (None if query.trace is None else len(query.trace)) == expected, (edges, goal)
             if engine == "fast":
-                assert query.backend == "fast"
+                assert query.backend == "bdd"

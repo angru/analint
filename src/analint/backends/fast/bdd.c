@@ -49,11 +49,19 @@ static double monotonic(void)
     return stamp.tv_sec + stamp.tv_nsec / 1e9;
 }
 
+enum { RESOURCE_LIMIT = 1, TIME_LIMIT = 2 };
+
+static void resource_limit(void)
+{
+    if (!exhausted)
+        exhausted = RESOURCE_LIMIT;
+}
+
 static int stopped(void)
 {
     if (!exhausted && (++arena->ticks & 4095u) == 0 &&
         monotonic() >= arena->deadline)
-        exhausted = 1;
+        exhausted = TIME_LIMIT;
     return exhausted;
 }
 
@@ -121,16 +129,16 @@ void bdd_use(Arena *owner, double seconds)
 {
     arena = owner;
     if (!(seconds > 0 && seconds <= 10)) {
-        exhausted = 1;
+        resource_limit();
         return;
     }
     arena->deadline = monotonic() + seconds;
 }
 
-int bdd_exhausted(void)
+int bdd_exhausted(int poll_deadline)
 {
-    if (!exhausted && monotonic() >= arena->deadline)
-        exhausted = 1;
+    if (poll_deadline && !exhausted && monotonic() >= arena->deadline)
+        exhausted = TIME_LIMIT;
     return exhausted;
 }
 
@@ -191,7 +199,7 @@ static Ref make(uint32_t at, Ref low, Ref high)
     }
     if (count == capacity) {
         if (!grow()) {
-            exhausted = 1;
+            resource_limit();
             return 0;
         }
         slot = hash(at, low, high) & (buckets - 1);
@@ -213,7 +221,7 @@ static int valid(Ref ref)
 Ref bdd_var(uint32_t at)
 {
     if (at >= 2 * dimensions) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     return make(at, 0, 1);
@@ -254,7 +262,7 @@ static Ref ite(Ref a, Ref b, Ref c)
 Ref bdd_ite(Ref a, Ref b, Ref c)
 {
     if (!valid(a) || !valid(b) || !valid(c)) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     return ite(a, b, c);
@@ -288,7 +296,7 @@ static Ref meet(Ref a, Ref b)
 Ref bdd_and(Ref a, Ref b)
 {
     if (!valid(a) || !valid(b)) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     return meet(a, b);
@@ -384,14 +392,14 @@ Ref bdd_close(Ref set, Ref allowed, const Event *events, uint32_t length, int ba
     if (!valid(set) || !valid(allowed) || length > 10000 ||
         (length && !events) ||
         (backward != 0 && backward != 1)) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     if (!length)
         return set;
     for (uint32_t i = 0; i < length; ++i) {
         if (!valid_event(events[i]) || (i && events[i].top < events[i - 1].top)) {
-            exhausted = 1;
+            resource_limit();
             return 0;
         }
     }
@@ -412,13 +420,13 @@ Ref bdd_image(Ref set, const Event *events, uint32_t length,
     if (!valid(set) || first > end || end > length || length > 10000 ||
         (length && !events) ||
         (backward != 0 && backward != 1)) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     Ref result = 0;
     for (uint32_t i = first; i < end && !stopped(); ++i) {
         if (!valid_event(events[i])) {
-            exhausted = 1;
+            resource_limit();
             return 0;
         }
         result = join(result, fire(set, events, i, backward));
@@ -454,12 +462,12 @@ static double cardinality(Ref set, uint32_t from)
 double bdd_cardinality(Ref set)
 {
     if (!valid(set)) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     counts = malloc(2 * count * sizeof(*counts));
     if (!counts) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     for (uint32_t i = 0; i < 2 * count && !stopped(); ++i)
@@ -473,7 +481,7 @@ double bdd_cardinality(Ref set)
 void bdd_decompose(Ref set, uint32_t *record, uint32_t size)
 {
     if (!valid(set) || set < 2 || !record || size != 3) {
-        exhausted = 1;
+        resource_limit();
         return;
     }
     uint32_t at = level(set);
@@ -486,18 +494,18 @@ void bdd_decompose(Ref set, uint32_t *record, uint32_t size)
 void bdd_support(Ref set, uint8_t *result, uint32_t width)
 {
     if (!valid(set) || !result || width != dimensions) {
-        exhausted = 1;
+        resource_limit();
         return;
     }
     uint8_t *seen = calloc(count, sizeof(*seen));
     if (!seen) {
-        exhausted = 1;
+        resource_limit();
         return;
     }
     Ref *stack = malloc(2 * count * sizeof(*stack));
     if (!stack) {
         free(seen);
-        exhausted = 1;
+        resource_limit();
         return;
     }
     uint32_t size = 0;
@@ -535,7 +543,7 @@ static Ref project(Ref set, const uint8_t *drop)
 Ref bdd_project(Ref set, const uint8_t *drop, uint32_t size)
 {
     if (!valid(set) || !drop || size != dimensions) {
-        exhausted = 1;
+        resource_limit();
         return 0;
     }
     memset(cache, 0, (cache_mask + 1) * sizeof(*cache));

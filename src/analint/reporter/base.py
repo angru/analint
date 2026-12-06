@@ -121,6 +121,7 @@ class Code(StrEnum):
     BUDGET_EXHAUSTED = "check.budget_exhausted"
     EXCLUDED_ACTIONS = "check.excluded_actions"
     # Symbolic backend
+    ENGINE_INCONCLUSIVE = "engine.inconclusive"
     FAST_UNAVAILABLE = "fast.unavailable"
     FAST_INFERENCE_TIMEOUT = "fast.inference_timeout"
     FAST_REPLAY_FAILED = "fast.replay_failed"
@@ -166,6 +167,16 @@ class ScenarioResult:
 
 
 @dataclass
+class EngineAttempt:
+    engine: str
+    source: str
+    outcome: str
+    reason: str | None
+    elapsed_ms: float
+    bounds: dict[str, int | float]
+
+
+@dataclass
 class QueryResult:
     query_id: str
     kind: str  # Reachable | Unreachable | AlwaysHolds | NoDeadEnd | DeadActions
@@ -185,6 +196,7 @@ class QueryResult:
     model: dict | None = None
     slice_dependencies: dict | None = None
     exploration_limited: bool = False
+    attempts: list[EngineAttempt] | None = None
 
 
 @dataclass
@@ -209,6 +221,7 @@ class InvariantResult:
     model: dict | None = None
     slice_dependencies: dict | None = None
     root_query_id: str | None = None  # internal origin of the representative result
+    attempts: list[EngineAttempt] | None = None
 
 
 @dataclass

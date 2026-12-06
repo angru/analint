@@ -78,7 +78,7 @@ def assert_backend(mode: str, *queries: dict) -> None:
     if mode.startswith("tlc"):
         assert {query.get("backend") for query in queries} == {"tlc"}
     elif mode == "fast":
-        assert {query.get("backend") for query in queries} == {"fast"}
+        assert {query.get("backend") for query in queries} == {"bdd"}
 
 
 class Account(Entity):
@@ -509,4 +509,4 @@ def test_exness_migration_preserves_check_verdicts():
     # The migration must keep the symbolic engine: no fallback to stock.
     fast = result_to_dict(validate(package, fast=True))
     assert verdicts(fast) == verdicts(expected)
-    assert all(row.get("backend") == "fast" for row in fast["queries"] + fast["invariants"])
+    assert all(row.get("backend") == "bdd" for row in fast["queries"] + fast["invariants"])

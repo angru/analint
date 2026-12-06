@@ -39,6 +39,10 @@ class LimitReached(Unsupported):
     """The arena cannot be reused after a native operation ran out of resources."""
 
 
+class RouteDeadline(LimitReached):
+    """The check ran out of its per-route time budget."""
+
+
 class Event(C.Structure):
     _fields_ = [("relation", Ref), ("writes", C.POINTER(Byte)), ("top", Ref), ("width", Ref)]
 
@@ -147,7 +151,7 @@ def _open_library(library: Path) -> C.CDLL:
         "free": (None, C.c_void_p),
         "memory": (C.c_size_t, C.c_void_p),
         "use": (None, C.c_void_p, C.c_double),
-        "exhausted": (C.c_int,),
+        "exhausted": (C.c_int, C.c_int),
         "var": (Ref, Ref),
         "ite": (Ref, Ref, Ref, Ref),
         "and": (Ref, Ref, Ref),
@@ -173,12 +177,19 @@ def load() -> C.CDLL:
 
 class BDD:
     def __init__(
-        self, library: C.CDLL, bits: int, *, deadline: float | None = None, wide: bool = False
+        self,
+        library: C.CDLL,
+        bits: int,
+        *,
+        deadline: float | None = None,
+        started: float | None = None,
+        wide: bool = False,
     ) -> None:
         self.lib = library
         self.bits = bits
         self.seconds = 10.0 if wide else TIME_LIMIT
-        seconds = self.seconds if deadline is None else min(self.seconds, deadline - monotonic())
+        self.handle = None
+        seconds = self._time_budget(deadline, started)
         nodes = 12_000_000 if wide else 65_536 if bits < 18 else 5_000_000
         self.handle = library.bdd_init(bits, nodes, seconds)
         if not self.handle:
@@ -189,16 +200,31 @@ class BDD:
         if self.handle:
             self.lib.bdd_free(self.handle)
 
-    def activate(self) -> None:
-        self.lib.bdd_use(self.handle, self.seconds)
+    def activate(self, deadline: float | None = None) -> None:
+        self.lib.bdd_use(self.handle, self._time_budget(deadline))
         self.ensure()
+
+    def _time_budget(self, deadline: float | None, started: float | None = None) -> float:
+        now = monotonic()
+        arena_deadline = (now if started is None else started) + self.seconds
+        self.route_limited = deadline is not None and deadline < arena_deadline
+        end = deadline if self.route_limited and deadline is not None else arena_deadline
+        seconds = end - now
+        if seconds <= 0:
+            if self.route_limited:
+                raise RouteDeadline("BDD check deadline reached")
+            raise LimitReached("native BDD time limit reached before allocating an arena")
+        return min(seconds, self.seconds)
 
     def memory(self) -> int:
         return self.lib.bdd_memory(self.handle)
 
-    def ensure(self, operation: str | None = None) -> None:
-        if self.lib.bdd_exhausted():
-            detail = f" during {operation}" if operation else ""
+    def ensure(self, operation: str | None = None, *, poll_deadline: bool = True) -> None:
+        exhausted = self.lib.bdd_exhausted(poll_deadline)
+        detail = f" during {operation}" if operation else ""
+        if exhausted == 2 and self.route_limited:
+            raise RouteDeadline(f"BDD check deadline reached{detail}")
+        if exhausted:
             raise LimitReached(f"native BDD node or time limit reached{detail}")
 
     def checked(self, items: Iterable[T]) -> Iterable[T]:

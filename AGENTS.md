@@ -321,12 +321,20 @@ Java or a TLC jar (`ANALINT_TLC_JAR`, else Quint's Apalache jar).
 reference. An unfiltered check shares a whole-model BDD graph (`_whole_graph`)
 when complete, non-vacuous and error-free on canonical roots. Keep the symbolic
 circuits in `backends/fast/` equivalent to the kernel and rule checker.
-Unsupported values, node or time limits, and failed kernel replays fall back per
-check. Label only symbolic results with `backend: "fast"`. The wheel ships the C
+Unsupported values, limits and failed kernel replays fall back to stock per
+check unless a concrete engine preference is strict. Resolve `[fast.engines]`
+in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable
+`--engine SELECTOR=ENGINE` overrides. Resolve exact query and invariant IDs,
+`contract:ID`, `invariant:*` and `query:<Type>` against the composed model
+before filtering with `--check`. Exact matches take precedence within a source.
+Unmatched or conflicting rules are usage errors. Plain checks ignore profiles.
+Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
+mode report `backend: "bdd"` or `"stock"` on decided results.
+`smt-bmc` is reserved and currently unavailable. The wheel ships the C
   source and builds the core into a private, per-user cache on demand. An OS
   error using the default cache retries in `$TMPDIR/analint-fast-<uid>`.
   An explicit `ANALINT_FAST_CACHE_DIR` is used as the sole cache location.
-  If the core is unavailable, emit one stderr warning before running checks
+  If the core is unavailable, emit one stderr warning on first use
   and record it as `fast.unavailable` in the result. Include the first compiler
   diagnostic line when available. A finite-domain inference timeout emits
   one stderr notice per run and records `fast.inference_timeout`. Smaller

@@ -109,7 +109,15 @@ def check(
         help="Override every exploration budget (canonical and per query) for this run",
     ),
     fast: bool = typer.Option(
-        False, "--fast", help="Try the exact symbolic engine before stock exploration"
+        False, "--fast", help="Route each invariant and query through BDD and stock"
+    ),
+    profile: Path | None = typer.Option(
+        None, "--profile", help="Use this engine profile with --fast instead of analint.toml"
+    ),
+    engines: list[str] | None = typer.Option(
+        None,
+        "--engine",
+        help="Override an engine preference with --fast (repeatable SELECTOR=ENGINE)",
     ),
     no_slice: bool = typer.Option(
         False,
@@ -171,6 +179,8 @@ def check(
             tlc_timeout=tlc_timeout,
             cache=cache,
             fast=fast,
+            profile=profile,
+            engines=engines,
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

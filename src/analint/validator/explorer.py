@@ -19,7 +19,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from enum import Enum
-from functools import lru_cache
+from functools import lru_cache, partial
 from itertools import product
 from math import prod
 from time import perf_counter
@@ -53,6 +53,7 @@ from analint.models.scope import (
     is_present,
 )
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
+from analint.validator.engine_routes import StockTimeout, stock_deadline, stock_time_limit
 from analint.validator.exploration_limits import (
     admit_transition,
     build_limit_plans,
@@ -881,7 +882,10 @@ def _explore(
     slots_by_layout: dict[int, list[tuple]] = {}
     index_get = exp.index.get
     add_src, add_act, add_dst = exp.edge_src.append, exp.edge_action.append, exp.edge_dst.append
+    deadline = stock_deadline.get()
     while queue:
+        if deadline is not None and perf_counter() >= deadline:
+            raise StockTimeout("stock exploration timed out")
         if len(exp.keys) >= max_states:
             exp.capped = True
             exp.growing = _growing_fields(spec)
@@ -1834,6 +1838,9 @@ def verify_invariants(
             )
             for inv in targets
         ]
+        if fast_run is not None:
+            for result in results:
+                result.attempts = []
         return results, None
 
     cache = {} if cache is None else cache
@@ -1844,44 +1851,83 @@ def verify_invariants(
         results_by_target: dict[int, InvariantResult] = {}
         proved = {}
         probes = {}
+        stock_routes = {}
         for inv in targets:
             started = perf_counter()
             piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
+            route = None
             if fast_run is not None:
-                symbolic = fast_run.invariant(
-                    inv, analysis, piece, initials, max_states, whole=not own_roots
+                route = fast_run.route(inv)
+                symbolic = fast_run.decide(
+                    route,
+                    partial(
+                        fast_run.invariant,
+                        inv,
+                        analysis,
+                        piece,
+                        initials,
+                        max_states,
+                        whole=not own_roots,
+                    ),
                 )
+                if (
+                    route.strict
+                    and route.attempts
+                    and (symbolic is None or symbolic.backend is None)
+                ):
+                    if symbolic is None:
+                        symbolic = InvariantResult(inv.id, inv.label or _describe(inv.expression))
+                    route.stop(symbolic, f"invariant:{inv.id}")
                 if symbolic is not None:
                     symbolic.elapsed_ms = (perf_counter() - started) * 1000
                     results_by_target[id(inv)] = proved[id(inv)] = symbolic
                     continue
-            probe = attempt(inv, analysis, piece, initials, max_states)
-            if probe is not None:
-                probes[id(inv)] = probe
-                blocked = probe.blocked_actions(piece)
-                cleared = bool(blocked) and probe.covered_by(
-                    blocked,
-                    cover_actions(analysis, initials, max_states, cache, actions=blocked),
+                stock_routes[id(inv)] = route, (perf_counter() - started) * 1000
+            try:
+                with stock_time_limit(route):
+                    probe = attempt(inv, analysis, piece, initials, max_states)
+                    if probe is not None:
+                        probes[id(inv)] = probe
+                        blocked = probe.blocked_actions(piece)
+                        cleared = bool(blocked) and probe.covered_by(
+                            blocked,
+                            cover_actions(analysis, initials, max_states, cache, actions=blocked),
+                        )
+                        if probe.proved or cleared:
+                            result = probe.result
+                            assert isinstance(result, InvariantResult)
+                            result.model = probe.report(covered=blocked if cleared else ())
+                            _retain_exact_statistics(result, analysis, piece, initials, max_states)
+                            result.elapsed_ms = (perf_counter() - started) * 1000
+                            results_by_target[id(inv)] = proved[id(inv)] = result
+                            explorations[inv.id] = probe.graph
+                            continue
+                    exp, used = explore_slice(
+                        analysis,
+                        piece,
+                        initials,
+                        max_states,
+                        cache,
+                        reuse_superset=own_roots,
+                    )
+                    pending.append((inv, exp, used, (perf_counter() - started) * 1000))
+                    explorations[inv.id] = exp
+            except StockTimeout:
+                assert route is not None
+                _, setup_ms = stock_routes.pop(id(inv))
+                elapsed_ms = (perf_counter() - started) * 1000
+                result = route.stock_timed_out(
+                    InvariantResult(
+                        inv.id,
+                        inv.label or _describe(inv.expression),
+                        elapsed_ms=elapsed_ms,
+                        slice=piece.summary(),
+                    ),
+                    f"invariant:{inv.id}",
+                    stock_ms=elapsed_ms - setup_ms,
+                    budget=max_states,
                 )
-                if probe.proved or cleared:
-                    result = probe.result
-                    assert isinstance(result, InvariantResult)
-                    result.model = probe.report(covered=blocked if cleared else ())
-                    _retain_exact_statistics(result, analysis, piece, initials, max_states)
-                    result.elapsed_ms = (perf_counter() - started) * 1000
-                    results_by_target[id(inv)] = proved[id(inv)] = result
-                    explorations[inv.id] = probe.graph
-                    continue
-            exp, used = explore_slice(
-                analysis,
-                piece,
-                initials,
-                max_states,
-                cache,
-                reuse_superset=own_roots,
-            )
-            pending.append((inv, exp, used, (perf_counter() - started) * 1000))
-            explorations[inv.id] = exp
+                results_by_target[id(inv)] = result
         # invariants sharing an exploration are checked in one pass over it
         verdicts = _verify_grouped([(inv, exp) for inv, exp, _, _ in pending])
         for (inv, exp, used, explore_ms), result in zip(pending, verdicts, strict=True):
@@ -1900,7 +1946,12 @@ def verify_invariants(
             results_by_target[id(inv)] = result
         # defects parity with the full canonical exploration (see cover_actions)
         if all_actions:
-            cover = fast_run.cover if fast_run is not None else cover_actions
+            cover = (
+                fast_run.cover
+                if fast_run is not None
+                and any(fast_run.route(inv).preference.engine != "stock" for inv in targets)
+                else cover_actions
+            )
             coverage = cover(analysis, initials, max_states, cache)
             for inv in targets:
                 if id(inv) not in probes or id(inv) not in proved:
@@ -1911,15 +1962,34 @@ def verify_invariants(
                 # A safety proof may erase a real diagnostic. Preserve the
                 # original check when relevant defect coverage reached its cap.
                 started = perf_counter()
-                exp, used = explore_slice(analysis, piece, initials, max_states, cache)
-                result = _verify_one_invariant(inv, exp)
-                result.slice = used.summary()
-                result.model = probes[id(inv)].report(result, max_states, exact_graph=exp)
-                result.elapsed_ms = (proved[id(inv)].elapsed_ms or 0.0) + (
-                    perf_counter() - started
-                ) * 1000
+                previous_ms = proved[id(inv)].elapsed_ms or 0.0
+                route, setup_ms = stock_routes.get(id(inv), (None, 0.0))
+                try:
+                    with stock_time_limit(route, elapsed_ms=previous_ms - setup_ms):
+                        exp, used = explore_slice(analysis, piece, initials, max_states, cache)
+                    result = _verify_one_invariant(inv, exp)
+                    result.slice = used.summary()
+                    result.model = probes[id(inv)].report(result, max_states, exact_graph=exp)
+                    explorations[inv.id] = exp
+                except StockTimeout:
+                    assert route is not None
+                    result = route.stock_timed_out(
+                        InvariantResult(
+                            inv.id,
+                            inv.label or _describe(inv.expression),
+                            slice=piece.summary(),
+                        ),
+                        f"invariant:{inv.id}",
+                        stock_ms=previous_ms - setup_ms + (perf_counter() - started) * 1000,
+                        budget=max_states,
+                    )
+                    stock_routes.pop(id(inv))
+                    explorations.pop(inv.id, None)
+                result.elapsed_ms = previous_ms + (perf_counter() - started) * 1000
                 results_by_target[id(inv)] = result
-                explorations[inv.id] = exp
+        for key, (route, setup_ms) in stock_routes.items():
+            result = results_by_target[key]
+            route.finish(result, stock_ms=(result.elapsed_ms or 0.0) - setup_ms, budget=max_states)
         return [results_by_target[id(inv)] for inv in targets], None
     # Charge the shared exploration to the first invariant that requests it.
     started = perf_counter()

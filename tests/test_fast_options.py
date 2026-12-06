@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from itertools import count
 from pathlib import Path
 from random import Random
 from time import sleep
@@ -28,7 +29,7 @@ from analint import (
     Spec,
     Unreachable,
 )
-from analint.backends.fast import native
+from analint.backends.fast import graph, native
 from analint.backends.fast.circuits import Circuits
 from analint.backends.fast.native import BDD, Unsupported, load
 from analint.cli import app
@@ -82,6 +83,19 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
     cli = CliRunner().invoke(app, args)
     assert cli.exit_code == 0, cli.exception
     assert "fast backend unavailable" in cli.stdout
+
+
+def test_fast_cli_reports_domain_timeout_once(monkeypatch):
+    ticks = count()
+    monkeypatch.setattr(graph, "monotonic", lambda: float(next(ticks)))
+    args = ["check", str(CLOAK), "--fast", "-f", "json"]
+    cli = CliRunner().invoke(app, args)
+    assert cli.exit_code == 0, cli.exception
+    [notice] = cli.stderr.splitlines()
+    assert "finite domain inference timed out" in notice
+    report = json.loads(cli.stdout)
+    assert all(query["status"] == "PASS" and "backend" not in query for query in report["queries"])
+    assert [finding["code"] for finding in report["exploration"]] == ["fast.inference_timeout"]
 
 
 def test_fast_selection_and_incompatible_options():

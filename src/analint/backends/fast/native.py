@@ -145,6 +145,7 @@ def _open_library(library: Path) -> C.CDLL:
     signatures = {
         "init": (C.c_void_p, Ref, Ref, C.c_double),
         "free": (None, C.c_void_p),
+        "memory": (C.c_size_t, C.c_void_p),
         "use": (None, C.c_void_p, C.c_double),
         "exhausted": (C.c_int,),
         "var": (Ref, Ref),
@@ -171,11 +172,15 @@ def load() -> C.CDLL:
 
 
 class BDD:
-    def __init__(self, library: C.CDLL, bits: int, *, deadline: float | None = None) -> None:
+    def __init__(
+        self, library: C.CDLL, bits: int, *, deadline: float | None = None, wide: bool = False
+    ) -> None:
         self.lib = library
         self.bits = bits
-        seconds = TIME_LIMIT if deadline is None else min(TIME_LIMIT, deadline - monotonic())
-        self.handle = library.bdd_init(bits, 65_536 if bits < 18 else 5_000_000, seconds)
+        self.seconds = 10.0 if wide else TIME_LIMIT
+        seconds = self.seconds if deadline is None else min(self.seconds, deadline - monotonic())
+        nodes = 12_000_000 if wide else 65_536 if bits < 18 else 5_000_000
+        self.handle = library.bdd_init(bits, nodes, seconds)
         if not self.handle:
             raise Unsupported("could not allocate a BDD arena")
         self.image_events = None
@@ -185,8 +190,11 @@ class BDD:
             self.lib.bdd_free(self.handle)
 
     def activate(self) -> None:
-        self.lib.bdd_use(self.handle, TIME_LIMIT)
+        self.lib.bdd_use(self.handle, self.seconds)
         self.ensure()
+
+    def memory(self) -> int:
+        return self.lib.bdd_memory(self.handle)
 
     def ensure(self) -> None:
         if self.lib.bdd_exhausted():

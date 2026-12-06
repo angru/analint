@@ -88,7 +88,7 @@ void bdd_free(Arena *owner)
 
 Arena *bdd_init(uint32_t bits, uint32_t max_nodes, double seconds)
 {
-    if (bits > 1024 || max_nodes < 4096 || max_nodes > 5000000 ||
+    if (bits > 1024 || max_nodes < 4096 || max_nodes > 12000000 ||
         !(seconds > 0 && seconds <= 10))
         return NULL;
     Arena *owner = calloc(1, sizeof(*owner));
@@ -267,7 +267,22 @@ static Ref meet(Ref a, Ref b)
         a = b;
         b = swap;
     }
-    return ite(a, b, 0);
+    if (a == 0 || a == (b ^ 1))
+        return 0;
+    if (a == 1 || a == b)
+        return b;
+    if (stopped())
+        return 0;
+    const uint32_t key = 0x40000000u;
+    Entry *entry = &cache[hash(a, b, key) & cache_mask];
+    if (entry->a == a && entry->b == b && entry->c == key)
+        return entry->result;
+    uint32_t at = minimum(level(a), level(b));
+    Ref low = meet(child(a, at, 0), child(b, at, 0));
+    Ref high = meet(child(a, at, 1), child(b, at, 1));
+    Ref result = make(at, low, high);
+    *entry = (Entry){a, b, key, result};
+    return result;
 }
 
 Ref bdd_and(Ref a, Ref b)
@@ -332,6 +347,9 @@ static Ref saturate(Ref set, Ref allowed, uint32_t bit, const Event *events,
     uint32_t at = 2 * bit;
     Ref allow_low = child(allowed, at, 0);
     Ref allow_high = child(allowed, at, 1);
+    uint32_t first = offset[bit], end = offset[bit + 1];
+    Ref processed[end - first + 1];
+    memset(processed, 0, (end - first) * sizeof(*processed));
     do {
         Ref low = saturate(child(result, at, 0), allow_low, bit + 1,
                            events, offset, backward);
@@ -339,11 +357,18 @@ static Ref saturate(Ref set, Ref allowed, uint32_t bit, const Event *events,
                             events, offset, backward);
         result = make(at, low, high);
         before = result;
-        for (uint32_t i = offset[bit]; i < offset[bit + 1]; ++i) {
-            Ref next = fire(result, events, i, backward);
+        for (uint32_t i = first; i < end; ++i) {
+            Ref delta = meet(result, processed[i - first] ^ 1);
+            processed[i - first] = result;
+            Ref next = fire(delta, events, i, backward);
             result = join(result, meet(next, allowed));
         }
     } while (!exhausted && before != result && result != allowed);
+    /* A fixed point is unchanged when another event revisits this suffix. */
+    if (result != set) {
+        Entry *closed = &cache[hash(result, allowed, key) & cache_mask];
+        *closed = (Entry){result, allowed, key, result};
+    }
     *entry = (Entry){set, allowed, key, result};
     return result;
 }
@@ -531,4 +556,15 @@ int bdd_pick(Ref set, uint8_t *bits, uint32_t size)
         set = low ? low : child(set, at, 1);
     }
     return set == 1;
+}
+
+#undef capacity
+#undef buckets
+#undef cache_mask
+
+size_t bdd_memory(const Arena *owner)
+{
+    return sizeof(*owner) + (size_t)owner->capacity * sizeof(Node) +
+           (size_t)owner->buckets * sizeof(Ref) +
+           (owner->cache_mask + 1u) * sizeof(Entry);
 }

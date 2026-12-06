@@ -60,6 +60,7 @@ from analint import (
     Sum,
     Unreachable,
 )
+from analint.backends.fast.circuits import abstract, atom, field_var
 from analint.cli import app
 from analint.reporter.base import Code, InvariantResult, Severity, ValidationResult
 from analint.validator.engine import validate, validate_spec
@@ -186,6 +187,48 @@ def test_wide_post_candidates_keep_business_defects_before_the_state_limit():
     assert defects(result) == {(Code.POSTCONDITION_VIOLATED, "action:encode")}
     if not ORACLE:
         assert query.backend == "fast"
+
+
+def test_coarse_integer_inference_avoids_the_pair_limit():
+    left = set(range(0, 802_000, 2_000))
+    right = set(range(-400_000, 402_000, 2_000))
+    right.remove(398_000)
+    fields = {
+        field_var(Box.n): {atom(value) for value in left},
+        field_var(Box.m): {atom(value) for value in right},
+    }
+    values = abstract(Box.n - Box.m, fields, lambda: None, allow_wide_result=True)
+    assert values == {atom(x - y) for x in left for y in right}
+
+
+def test_coarse_integer_domains_keep_holes_and_exact_difference():
+    class Pair(Entity):
+        x: int = 0
+        y: int = 0
+        difference: int = 0
+
+    x = Action(id="x", pre=[Pair.x < 330], effect=[Add(Pair.x, 10)])
+    y = Action(id="y", pre=[Pair.y < 330], effect=[Add(Pair.y, 10)])
+    difference = Action(
+        id="difference",
+        pre=[Pair.x < Pair.y],
+        effect=[Set(Pair.difference, Pair.x - Pair.y)],
+    )
+    spec = model(
+        x,
+        y,
+        difference,
+        explore_states=[Pair.difference >= -20],
+        queries=[
+            Reachable(Pair.difference == -20, id="allowed"),
+            Unreachable(Pair.difference == -15, id="hole"),
+        ],
+    )
+    stock, fast = validate_spec(spec), run_fast(spec)
+    assert statuses(stock) == statuses(fast) == {"allowed": "PASS", "hole": "PASS"}
+    assert fast.query_results[0].trace == stock.query_results[0].trace == ["y", "y", "difference"]
+    if not ORACLE:
+        assert all(query.backend == "fast" for query in fast.query_results)
 
 
 @pytest.mark.parametrize(

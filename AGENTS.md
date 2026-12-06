@@ -328,7 +328,10 @@ check. Label only symbolic results with `backend: "fast"`. The wheel ships the C
   An explicit `ANALINT_FAST_CACHE_DIR` is used as the sole cache location.
   If the core is unavailable, emit one stderr warning before running checks
   and record it as `fast.unavailable` in the result. Include the first compiler
-  diagnostic line when available. Per-check fallback stays silent.
+  diagnostic line when available. A finite-domain inference timeout emits
+  one stderr notice per run and records `fast.inference_timeout`. Smaller
+  symbolic slices and stock fallback remain available. Keep integer sumsets
+  exact, including holes, and retain coverage summaries after arena eviction.
 
 ### Bounded multiplicity
 

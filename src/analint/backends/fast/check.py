@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import sys
 from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
@@ -27,10 +28,11 @@ from analint.validator.slicing import Slice, SliceAnalysis, _Unsliceable, _value
 from analint.validator.structural import _collect_field_refs, _describe
 
 from .circuits import field_var
-from .graph import Graph, Witness
+from .graph import DomainInferenceTimeout, Graph, Witness
 from .native import LimitReached, ReplayError, Unsupported
 
 logger = logging.getLogger(__name__)
+ARENA_CACHE_BYTES = 512 * 1024**2
 
 
 class Summary(Exploration):
@@ -357,13 +359,35 @@ class FastRun:
             graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             graph = str(exc) or type(exc).__name__
+            if isinstance(exc, DomainInferenceTimeout) and not any(
+                finding.code == Code.FAST_INFERENCE_TIMEOUT for finding in self.warnings
+            ):
+                message = f"analint: {graph}. Trying symbolic slices or the stock checker."
+                print(message, file=sys.stderr, flush=True)
+                self.warnings.append(
+                    Finding(
+                        Severity.WARNING,
+                        f"spec:{analysis.spec.id}",
+                        message,
+                        Code.FAST_INFERENCE_TIMEOUT,
+                    )
+                )
         self.cache[key] = graph
-        # Keep recent arenas for checks on the same slice. Failed attempts are
-        # cheap to remember and aren't counted against the arena allowance.
-        active = [k for k, item in self.cache.items() if isinstance(item, Graph)]
-        if len(active) > 4:
-            self.cache.pop(active[0])
+        self._trim_cache()
         return graph
+
+    def _trim_cache(self) -> None:
+        active = [
+            (key, graph.bdd.memory())
+            for key, graph in self.cache.items()
+            if isinstance(graph, Graph)
+        ]
+        retained = sum(size for _, size in active)
+        for key, size in active[:-1]:
+            if retained <= ARENA_CACHE_BYTES:
+                break
+            del self.cache[key]
+            retained -= size
 
     def _whole_graph(self, analysis: SliceAnalysis, initials: list[dict]) -> Graph | None:
         # Invariant and coverage slices can still omit differing lock reads.
@@ -399,6 +423,7 @@ class FastRun:
             graph.bdd.activate()
             result = decide(graph)
             graph.bdd.ensure()
+            self._trim_cache()
             return result, graph, used
         except ReplayError as exc:
             self._warn(location, exc)
@@ -547,7 +572,13 @@ class FastRun:
         firing_proofs: list[dict] | None = None,
         limit_projection_work: bool = False,
     ) -> dict[int, Exploration]:
+        # A completed coverage summary is enough even after its arena is evicted.
+        key = analysis.roots_key(initials), budget
+        summaries = {piece.key: summary for piece, summary in analysis.symbolic.get(key, ())}
         if actions is None:
+            summary = summaries.get(analysis.whole.key)
+            if canonical and summary is not None and not summary.excluded:
+                return dict.fromkeys(map(id, analysis.spec.actions), summary)
             if canonical and self._whole_graph(analysis, initials) is not None:
                 attempt = self._run(
                     analysis,
@@ -567,6 +598,9 @@ class FastRun:
         missing = []
         for action in actions:
             piece = analysis.action_slice(action)
+            if (summary := summaries.get(piece.key)) is not None:
+                covered[id(action)] = summary
+                continue
             attempt = self._run(
                 analysis,
                 piece,
@@ -580,6 +614,7 @@ class FastRun:
             else:
                 summary, _, used = attempt
                 self._record(analysis, used, initials, budget, summary)
+                summaries[used.key] = summary
                 covered[id(action)] = summary
         if missing:
             # Firing proofs can share projections and depend on coverage of

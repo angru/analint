@@ -30,7 +30,7 @@ from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import Slice, SliceAnalysis, _entity_cls, _Unsliceable, _value
 from analint.validator.structural import _collect_field_refs, _describe
 
-from . import native
+from . import native, smt_bmc
 from .circuits import DOMAIN_LIMIT, field_var
 from .graph import DomainInferenceTimeout, Graph, Witness, _root_atom
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
@@ -390,8 +390,8 @@ class FastRun:
     def decide(
         self, route: Route, attempt: Callable[[BDDAttempt], _Result | None]
     ) -> _Result | None:
-        if route.preference.engine == "smt-bmc":
-            route.record_unavailable_smt()
+        if route.preference.engine == "smt-bmc" and not route.attempts:
+            smt_bmc.attempt(route, None, None, None)
         if not route.wants_bdd():
             return None
         started = perf_counter()

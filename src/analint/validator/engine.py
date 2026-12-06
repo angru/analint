@@ -629,16 +629,26 @@ def _run_checks(
             budget = query_budget(query, spec.max_states, max_states)
             initials = initial_state[0]
             if fast_run is not None and analysis is not None and initials is not None:
+                from analint.backends.fast import smt_bmc
                 from analint.backends.fast.check import run_query_fast
 
                 started = perf_counter()
                 route = fast_run.route(query)
-                query_result = fast_run.decide(
-                    route,
-                    partial(
-                        run_query_fast, fast_run, query, analysis, initials, budget, explorations
-                    ),
-                )
+                if route.preference.engine == "smt-bmc":
+                    query_result = smt_bmc.attempt(route, query, analysis, initials)
+                if query_result is None:
+                    query_result = fast_run.decide(
+                        route,
+                        partial(
+                            run_query_fast,
+                            fast_run,
+                            query,
+                            analysis,
+                            initials,
+                            budget,
+                            explorations,
+                        ),
+                    )
                 if (
                     route.strict
                     and route.attempts

@@ -169,18 +169,6 @@ class Route:
         engine = self.preference.engine
         return engine != "stock" and (engine != "smt-bmc" or not self.strict)
 
-    def record_unavailable_smt(self) -> None:
-        self.record(
-            "smt-bmc",
-            "unavailable",
-            "SMT-BMC is unavailable",
-            0.0,
-            {
-                "timeout_seconds": self.preference.timeout_seconds or 2.0,
-                "max_depth": self.preference.max_depth or 24,
-            },
-        )
-
     def record(
         self,
         engine: str,

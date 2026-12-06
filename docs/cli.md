@@ -67,8 +67,13 @@ includes the first line of any compiler diagnostic. The terminal summary
 counts the warning and labels it `fast backend unavailable`. JSON includes
 the same warning as `fast.unavailable` in `exploration`.
 
-An unsupported slice or an exhausted symbolic resource limit silently uses
-the standard checker for that slice. `--max-states` applies to that fallback.
+The symbolic backend reuses completed coverage summaries and keeps recent BDDs
+in a memory-bounded cache within each run. Integer domains can retain coarse or
+sparse values throughout inference. If inference times out, analint prints one
+stderr notice for the run and records `fast.inference_timeout` in JSON. It can
+still check smaller slices symbolically. Unsupported slices and other symbolic
+resource limits use the standard checker for the affected check.
+`--max-states` applies to that fallback.
 `--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
 `--cache` and the `--explain-*` options. Use `analint trace` for standard
 checker traces.
@@ -375,7 +380,7 @@ with severity `ERROR` and fails the scenario or flow.
 | `flow.` | `flow.step_not_run`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
 | `query.` | `query.invalid`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
-| `fast.` | `fast.unavailable`, `fast.replay_failed` |
+| `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
 
 ## show

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import operator
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from enum import Enum, Flag
 from itertools import product
+from math import gcd
 from typing import Any
 
 from analint.models.boolean import BoolValue
@@ -141,6 +143,33 @@ def _pairs(
         yield atom(value)
 
 
+def _arithmetic_values(
+    left: set[Atom], right: set[Atom], fn: Callable, check: Callable[[], None]
+) -> Iterable[Atom]:
+    if (
+        fn in (operator.add, operator.sub)
+        and len(left) * len(right) >= 256
+        and all(kind is int for kind, _ in left | right)
+    ):
+        a = [value for _, value in left]
+        b = [value if fn is operator.add else -value for _, value in right]
+        lo_a, lo_b = min(a), min(b)
+        # Work in units of the common stride. Shifting a bitset for each
+        # left-hand value produces the exact sumset, even with holes.
+        da, db = [value - lo_a for value in a], [value - lo_b for value in b]
+        step = gcd(*da, *db)
+        width = (max(da) + max(db)) // step
+        if width <= 4096:
+            mask = sum(1 << (value // step) for value in db)
+            result = 0
+            for value in da:
+                result |= mask << (value // step)
+            return (atom(lo_a + lo_b + i * step) for i in range(width + 1) if result >> i & 1)
+    if len(left) * len(right) > PAIR_LIMIT:
+        raise Unsupported("arithmetic field domain is too wide")
+    return _pairs(left, right, fn, check)
+
+
 def abstract(
     node: Any,
     fields: dict[Var, set[Atom]],
@@ -163,9 +192,7 @@ def abstract(
         return {atom(value) for _, value in node.entries}
     if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
         left, right = abstract(node.left, fields, check), abstract(node.right, fields, check)
-        if len(left) * len(right) > PAIR_LIMIT:
-            raise Unsupported("arithmetic field domain is too wide")
-        return collect(_pairs(left, right, ARITHMETIC[type(node)], check))
+        return collect(_arithmetic_values(left, right, ARITHMETIC[type(node)], check))
     if isinstance(node, _Count):
         return {atom(i) for i in range(len(list(node.variable.scope)) + 1)}
     if isinstance(node, (_Sum, _Min, _Max)):
@@ -195,13 +222,17 @@ class Circuits:
         self.fields = fields
         self.present_keys = present_keys
         self.previous = previous
+        self.arithmetic_cache: OrderedDict[tuple, Values] = (
+            previous.arithmetic_cache if previous is not None else OrderedDict()
+        )
 
     def safe(self, values: Values | Test) -> int:
         return self.bdd.any(values.values() if isinstance(values, dict) else values)
 
     def put(self, values: Values, item: Atom, guard: int) -> None:
         if guard:
-            values[item] = self.bdd.either(values.get(item, 0), guard)
+            existing = values.get(item, 0)
+            values[item] = self.bdd.either(existing, guard) if existing else guard
 
     def transform(self, values: Values, fn: Callable[[Any], Any]) -> Values:
         result: Values = {}
@@ -216,6 +247,12 @@ class Circuits:
     def binary(self, left: Values, right: Values, fn: Callable[[Any, Any], Any]) -> Values:
         if len(left) * len(right) > PAIR_LIMIT:
             raise Unsupported("arithmetic circuit is too wide")
+        key = None
+        if fn in ARITHMETIC.values() and len(left) * len(right) >= 64:
+            key = fn, tuple(left.items()), tuple(right.items())
+            if key in self.arithmetic_cache:
+                self.arithmetic_cache.move_to_end(key)
+                return self.arithmetic_cache[key]
         result: Values = {}
         for ((_, a), x), ((_, b), y) in self.bdd.checked(product(left.items(), right.items())):
             guard = self.bdd.both(x, y)
@@ -225,7 +262,37 @@ class Circuits:
                 except (TypeError, ValueError, ArithmeticError):
                     continue
                 self.put(result, atom(output), guard)
+        if key is not None:
+            self.arithmetic_cache[key] = result
+            if len(self.arithmetic_cache) > 32:
+                self.arithmetic_cache.popitem(last=False)
         return result
+
+    def compare(self, left: Values, right: Values, fn: Callable[[Any, Any], bool]) -> Test:
+        if len(left) * len(right) < 64 or any(
+            kind is not int for kind, _ in left.keys() | right.keys()
+        ):
+            values = self.binary(left, right, fn)
+            return values.get(atom(True), 0), values.get(atom(False), 0)
+        bdd = self.bdd
+        safe = bdd.both(self.safe(left), self.safe(right))
+        if fn in (operator.eq, operator.ne):
+            equal = bdd.any(bdd.both(left[key], right[key]) for key in left.keys() & right.keys())
+            different = bdd.both(safe, equal ^ 1)
+            return (equal, different) if fn is operator.eq else (different, equal)
+        if fn in (operator.gt, operator.ge):
+            left, right = right, left
+            fn = operator.lt if fn is operator.gt else operator.le
+        # Sweep thresholds in descending order, reusing the right-hand mask.
+        remaining = iter(sorted(right, key=lambda key: key[1], reverse=True))
+        bound = next(remaining, None)
+        allowed = yes = 0
+        for key in bdd.checked(sorted(left, key=lambda key: key[1], reverse=True)):
+            while bound is not None and fn(key[1], bound[1]):
+                allowed = bdd.either(allowed, right[bound])
+                bound = next(remaining, None)
+            yes = bdd.either(yes, bdd.both(left[key], allowed))
+        return yes, bdd.both(safe, yes ^ 1)
 
     def choose(self, test: int, yes: Values, no: Values) -> Values:
         if test < 2:
@@ -306,8 +373,9 @@ class Circuits:
         bdd = self.bdd
         bdd.ensure()
         if type(node) in COMPARE:
-            v = self.binary(self.operand(node.left), self.operand(node.right), COMPARE[type(node)])
-            return v.get(atom(True), 0), v.get(atom(False), 0)
+            return self.compare(
+                self.operand(node.left), self.operand(node.right), COMPARE[type(node)]
+            )
         if isinstance(node, (_IsNull, _IsNotNull)):
             values = self.operand(node.operand)
             pair = (
@@ -349,8 +417,8 @@ class Circuits:
             for element in node.values:
                 values = self.operand(element)
                 safe = bdd.both(safe, self.safe(values))
-                equal = self.binary(operand, values, operator.eq)
-                member = bdd.either(member, equal.get(atom(True), 0))
+                equal, _ = self.compare(operand, values, operator.eq)
+                member = bdd.either(member, equal)
             return bdd.both(safe, member), bdd.both(safe, member ^ 1)
         raise Unsupported(f"unsupported symbolic predicate {type(node).__name__}")
 

@@ -9,6 +9,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- `--fast` infers coarse integer domains more cheaply, shares arithmetic
+  circuits and completed coverage, and packs wide integer fields for smaller
+  BDDs. Inference timeouts produce one stderr notice per run and a
+  `fast.inference_timeout` finding while fallback remains available. (#146)
 - Missing entity inputs to an action precondition now fail scenarios and flows
   with an evaluation error naming the entity and predicate. An `Expect.FAIL`
   scenario can no longer pass as an expected refusal because its input is

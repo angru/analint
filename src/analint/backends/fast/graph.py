@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from copyreg import dispatch_table
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 from time import monotonic
 from typing import Any
 
@@ -20,7 +21,7 @@ from analint.models.predicate import Predicate, _And, _BinaryComparison, _Implie
 from analint.models.root import Spec
 from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
-from analint.validator.exploration_limits import check_roots, step_explored
+from analint.validator.exploration_limits import build_limit_plans, check_roots, step_explored
 from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, build_plan
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import (
@@ -48,6 +49,10 @@ from .circuits import (
 from .native import BDD, TIME_LIMIT, ReplayError, Unsupported
 
 
+class DomainInferenceTimeout(Unsupported):
+    """Finite-domain inference ran out of time."""
+
+
 @dataclass
 class Update:
     variable: Var
@@ -62,6 +67,7 @@ class Rule:
     updates: list[Update]
     reads: set[Var]
     plan: Any
+    state_limits: tuple[Predicate, ...]
 
 
 def _validate_constraint(spec: FieldSpec | None) -> None:
@@ -156,6 +162,8 @@ def _limit_terms(
                 left = abstract(condition.left, {}, check)
                 right = abstract(condition.right, {}, check)
                 outcomes = set(_pairs(left, right, compare, check))
+            except DomainInferenceTimeout:
+                raise
             except Unsupported:
                 continue
             if outcomes == {atom(True)}:
@@ -166,7 +174,28 @@ def _limit_terms(
             yield pred
 
 
-LocalLimits = dict[Var, list[tuple[_BinaryComparison | _In, list[Any]]]]
+LocalLimits = dict[Var, list[Callable[[Atom], bool]]]
+
+
+def _limit_test(
+    var: Var, pred: _BinaryComparison | _In, operands: list[Any], check: Callable[[], None]
+) -> Callable[[Atom], bool]:
+    @cache
+    def test(candidate: Atom) -> bool:
+        if isinstance(var[0], InstanceRef) and candidate == atom(None):
+            # The encoding also uses None for an absent slot.
+            return True
+        try:
+            values = [abstract(operand, {var: {candidate}}, check) for operand in operands]
+            if isinstance(pred, _In):
+                members = {value for items in values[1:] for _, value in items}
+                return any(value in members for _, value in values[0])
+            left, right = values
+            return atom(True) in _pairs(left, right, COMPARE[type(pred)], check)
+        except (TypeError, ValueError, ArithmeticError):
+            return False
+
+    return test
 
 
 def _local_limits(limits: list[Predicate], check: Callable[[], None]) -> LocalLimits:
@@ -184,38 +213,22 @@ def _local_limits(limits: list[Predicate], check: Callable[[], None]) -> LocalLi
         if len(value_reads) == 1:
             var = next(iter(value_reads))
             if reads <= {var, (var[0], PRESENT)}:
-                local[var].append((pred, operands))
+                local[var].append(_limit_test(var, pred, operands, check))
     return local
 
 
 def _limit_values(
     var: Var, candidates: set[Atom], limits: LocalLimits, check: Callable[[], None]
 ) -> set[Atom]:
-    for pred, operands in limits.get(var, ()):
-        kept = set()
-        for candidate in candidates:
-            check()
-            if isinstance(var[0], InstanceRef) and candidate == atom(None):
-                # The encoding also uses None for an absent slot.
-                kept.add(candidate)
-                continue
-            try:
-                values = [abstract(operand, {var: {candidate}}, check) for operand in operands]
-                if isinstance(pred, _In):
-                    members = {value for items in values[1:] for _, value in items}
-                    possible = any(value in members for _, value in values[0])
-                else:
-                    left, right = values
-                    possible = atom(True) in _pairs(left, right, COMPARE[type(pred)], check)
-            except Unsupported:
-                # The exact circuit can still decide a limit unsupported by this hint.
-                break
-            except (TypeError, ValueError, ArithmeticError):
-                continue
-            if possible:
-                kept.add(candidate)
-        else:
-            candidates = kept
+    for test in limits.get(var, ()):
+        check()
+        try:
+            candidates = {candidate for candidate in candidates if test(candidate)}
+        except DomainInferenceTimeout:
+            raise
+        except Unsupported:
+            # The exact circuit can still decide a limit unsupported by this hint.
+            continue
     return candidates
 
 
@@ -234,7 +247,7 @@ def _domains(
 
     def check() -> None:
         if monotonic() >= deadline:
-            raise Unsupported("finite domain inference timed out")
+            raise DomainInferenceTimeout("finite domain inference timed out")
 
     fields = {}
     for var in variables:
@@ -366,7 +379,7 @@ class Graph:
         numbers: list[int],
         variables: frozenset[Var] | None = None,
     ) -> None:
-        deadline = monotonic() + TIME_LIMIT
+        started = monotonic()
         _, root_error = check_roots(spec, roots)
         if root_error is not None:
             raise Unsupported(root_error)
@@ -387,7 +400,8 @@ class Graph:
                 locks[lc.entity_cls].append(lc.field_name)
         selected = set(variables or ())
         rules = []
-        for action in spec.actions:
+        self.unchanged_limits = {}
+        for action, limits in zip(spec.actions, build_limit_plans(spec), strict=True):
             foreign = {
                 ref.entity_cls.__name__
                 for pred in action.pre
@@ -407,7 +421,11 @@ class Graph:
             plan = build_plan(action, spec.lifecycles)
             if any(not plain for _, plain in plan.copy_types.values()):
                 raise Unsupported("custom entity copy behaviour")
-            rules.append(Rule(action, _updates(action), reads, plan))
+            changed = tuple(pred for pred, _ in limits.changed_state) if limits else ()
+            self.unchanged_limits[id(action)] = tuple(
+                pred for pred in spec.explore_states if all(pred is not item for item in changed)
+            )
+            rules.append(Rule(action, _updates(action), reads, plan, changed))
         inv_reads = []
         for inv in spec.invariants:
             reads = set()
@@ -445,13 +463,32 @@ class Graph:
         fields = _domains(variables_ordered, roots, rules, spec.explore_states)
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
         self.atoms = {var: tuple(sorted(fields[var], key=_atom_order)) for var in order}
-        self.levels = {}
-        position = 0
-        for var, values in self.atoms.items():
-            width = (len(values) - 1).bit_length()
-            self.levels[var] = tuple(range(position, position + width))
-            position += width
-        self.bdd = bdd = BDD(library, position, deadline=deadline)
+        widths = {var: (len(values) - 1).bit_length() for var, values in self.atoms.items()}
+        wide = [var for var in order if widths[var] >= 5 and all(k is int for k, _ in fields[var])]
+        wide_set = set(wide)
+        # Interleave equal-significance bits of wide integer fields so joint
+        # arithmetic relations need fewer distinct BDD subgraphs.
+        bits = []
+        for var in order:
+            if wide and var == wide[0]:
+                bits.extend(
+                    (field, bit)
+                    for bit in range(max(widths[field] for field in wide))
+                    for field in wide
+                    if bit < widths[field]
+                )
+            elif var not in wide_set:
+                bits.extend((var, bit) for bit in range(widths[var]))
+        positions = {item: i for i, item in enumerate(bits)}
+        self.levels = {
+            var: tuple(positions[var, bit] for bit in range(widths[var])) for var in order
+        }
+        position = len(bits)
+        logical_levels = tuple(level for levels in self.levels.values() for level in levels)
+        self.witness_levels = logical_levels if logical_levels != tuple(range(position)) else ()
+        large_domains = sum(width >= 7 for width in widths.values()) >= 2
+        deadline = started + (10.0 if large_domains else TIME_LIMIT)
+        self.bdd = bdd = BDD(library, position, deadline=deadline, wide=large_domains)
         self.future: dict[Var, tuple[int, ...]] = {}
         self.current: dict[Var, tuple[int, ...]] = {}
         self.fields: dict[Var, Values] = {}
@@ -463,6 +500,7 @@ class Graph:
         self.circuits = Circuits(bdd, self.fields, self.present_keys)
         self.transitions = [self._compile(rule) for rule in rules]
         self.events = self._events()
+        self.trace_events = None
         self.root_codes = [self.encode(root) for root in roots]
         self.root_set = bdd.any(self.root_codes)
         self.reached = bdd.close(self.root_set, 1, self.events)
@@ -589,7 +627,9 @@ class Graph:
 
         # Business defects above are checked even on candidates that will be cut.
         business_gate = gate
-        for predicates, circuit in ((action.explore_pre, c), (self.spec.explore_states, post)):
+        # All roots are admitted, and symbolic transitions preserve admission.
+        # As in stock, an unchanged state limit already holds at the source.
+        for predicates, circuit in ((action.explore_pre, c), (rule.state_limits, post)):
             for predicate in predicates:
                 yes, no = circuit.predicate(predicate)
                 require(bdd.either(yes, no), Code.EXPLORATION_LIMIT_ERROR)
@@ -619,24 +659,51 @@ class Graph:
             action, entered, defects, overflow, gate, parts, post if action.ensures else None
         )
 
-    def _events(self, keep: set[Var] | None = None) -> Any:
+    def _events(self, keep: set[Var] | None = None, *, witness: bool = False) -> Any:
         bdd = self.bdd
         relations = []
         names = {}
+        limit_masks = (
+            {id(pred): self.circuits.predicate(pred)[0] for pred in self.spec.explore_states}
+            if witness
+            else {}
+        )
         for rule in bdd.checked(self.transitions):
             parts = [part for var, part in rule.parts.items() if keep is None or var in keep]
             if parts:
                 relation = bdd.all((rule.gate, *(part for part, _ in parts)))
+                if witness:
+                    # Preserve the event ordering before redundant guards were
+                    # dropped. These guards hold throughout every witness.
+                    relation = bdd.all(
+                        (
+                            relation,
+                            *(
+                                limit_masks[id(pred)]
+                                for pred in self.unchanged_limits[id(rule.action)]
+                            ),
+                        )
+                    )
                 writes = set().union(*(bits for _, bits in parts))
                 if relation:
                     names[(relation, frozenset(writes))] = rule.action
                     relations.append((relation, writes))
         events = bdd.events(relations)
-        if keep is None:
-            self.event_actions = [
-                names[event.relation, frozenset(i for i in range(bdd.bits) if event.writes[i])]
-                for event in events
-            ]
+        if witness:
+            self.event_actions = []
+            ranks = []
+            logical_rank = {level: i for i, level in enumerate(self.witness_levels)}
+            action_rank = {id(rule.action): i for i, rule in enumerate(self.transitions)}
+            for event in events:
+                writes = frozenset(i for i in range(bdd.bits) if event.writes[i])
+                action = names[event.relation, writes]
+                self.event_actions.append(action)
+                if logical_rank:
+                    first = min(logical_rank[bit] for bit in bdd.support(event.relation) | writes)
+                    ranks.append((first, action_rank[id(action)]))
+            self.witness_events = (
+                sorted(range(len(events)), key=ranks.__getitem__) if ranks else range(len(events))
+            )
         return events
 
     def encode(self, ctx: dict) -> int:
@@ -680,27 +747,30 @@ class Graph:
 
     def witness(self, target: int, *, allowed_roots: int | None = None) -> Witness:
         bdd = self.bdd
+        if self.trace_events is None:
+            self.trace_events = self._events(witness=True)
+        events = self.trace_events
         roots = self.root_set if allowed_roots is None else allowed_roots
         layers = [roots]
         seen = roots
         while not (end := bdd.both(layers[-1], target)):
-            next_layer = bdd.both(bdd.image(layers[-1], self.events), seen ^ 1)
+            next_layer = bdd.both(bdd.image(layers[-1], events), seen ^ 1)
             if not next_layer:
                 raise ReplayError("could not extract a symbolic path")
             if len(layers) >= 512:
                 raise Unsupported("symbolic witness exceeds the replay limit")
             layers.append(next_layer)
             seen = bdd.either(seen, next_layer)
-        point = self._cube(bdd.pick(end))
+        point = self._witness_point(end)
         destination = point
         actions = self.event_actions
         path = []
         for layer in reversed(layers[:-1]):
-            for i, action in enumerate(actions):
-                pre = bdd.both(layer, bdd.image(point, self.events, backward=True, index=i))
+            for i in self.witness_events:
+                pre = bdd.both(layer, bdd.image(point, events, backward=True, index=i))
                 if pre:
-                    point = self._cube(bdd.pick(pre))
-                    path.append(action)
+                    point = self._witness_point(pre)
+                    path.append(actions[i])
                     break
             else:
                 raise ReplayError("no predecessor for a symbolic witness")
@@ -708,6 +778,14 @@ class Graph:
             if bdd.both(point, code):
                 return self._replay(i, path[::-1], destination)
         raise ReplayError("symbolic path has no initial root")
+
+    def _witness_point(self, states: int) -> int:
+        bdd = self.bdd
+        # Preserve field-order tie breaking even with interleaved BDD bits.
+        for level in self.witness_levels:
+            bit = bdd.var(2 * level)
+            states = bdd.both(states, bit ^ 1) or bdd.both(states, bit)
+        return self._cube(bdd.pick(states))
 
     def _cube(self, bits: tuple[int, ...]) -> int:
         return self.bdd.all(

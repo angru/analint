@@ -122,6 +122,7 @@ class Code(StrEnum):
     EXCLUDED_ACTIONS = "check.excluded_actions"
     # Symbolic backend
     FAST_UNAVAILABLE = "fast.unavailable"
+    FAST_INFERENCE_TIMEOUT = "fast.inference_timeout"
     FAST_REPLAY_FAILED = "fast.replay_failed"
     # TLC backend
     TLC_UNAVAILABLE = "tlc.unavailable"

@@ -5,6 +5,19 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.7.0
+
+- Update JSON consumers to expect `backend: "bdd"` for BDD results. The
+  previous value was `"fast"`. Portfolio results also report ordered engine
+  `attempts`.
+- `analint check --fast` writes learned engine routes to `analint.lock` beside
+  the spec entry point. Commit the lockfile to share routes. A plain
+  `analint check` with a lockfile tries the recorded engines first.
+  Runs with `--engine`, `--profile`, or `--max-states` leave the lockfile
+  read-only. Use `--locked` in CI to require current routes.
+- Install `analint[smt]` to enable the Z3-backed SMT-BMC engine.
+  See [engine routing](cli.md#choosing-verification-engines) for configuration.
+
 ## Migrating to 0.6.0
 
 - An `Expect.FAIL` scenario now fails with an evaluation error if its `given`

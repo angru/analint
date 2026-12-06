@@ -5,6 +5,17 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.6.0
+
+- An `Expect.FAIL` scenario now fails with an evaluation error if its `given`
+  omits an entity needed to evaluate a precondition. To test a refusal, supply
+  the required entity snapshot and choose values that make the precondition
+  false. (#144)
+- Entity classes may no longer define or inherit custom copy or state hooks,
+  such as `__copy__` or `__getstate__`. Remove those hooks from entity classes
+  and their base classes. Move custom serialization outside the entity class.
+  (#139)
+
 ## Migrating to 0.5.0
 
 - Invariants check reachable states. Exploration continues through invariant

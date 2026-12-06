@@ -10,6 +10,7 @@ from collections.abc import Callable
 from typing import Any
 
 from analint.models.action import Action
+from analint.models.entity import all_fields
 from analint.models.invariant import Invariant
 from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
 from analint.models.root import Query
@@ -24,15 +25,36 @@ from analint.validator.explorer import (
 )
 from analint.validator.kernel import EnsurePlan, Outcome, ensure_witness
 from analint.validator.rule_checker import evaluate
-from analint.validator.slicing import Slice, SliceAnalysis, _Unsliceable, _value
+from analint.validator.slicing import Slice, SliceAnalysis, _entity_cls, _Unsliceable, _value
 from analint.validator.structural import _collect_field_refs, _describe
 
-from .circuits import field_var
-from .graph import DomainInferenceTimeout, Graph, Witness
+from .circuits import DOMAIN_LIMIT, field_var
+from .graph import DomainInferenceTimeout, Graph, Witness, _root_atom
 from .native import LimitReached, ReplayError, Unsupported
 
 logger = logging.getLogger(__name__)
 ARENA_CACHE_BYTES = 512 * 1024**2
+
+
+def _check_root_domains(piece: Slice, roots: list[dict]) -> None:
+    if len(roots) <= DOMAIN_LIMIT:
+        return
+    variables = piece.vars
+    if variables is None:
+        variables = frozenset(
+            (key, name) for key in roots[0] for name in all_fields(_entity_cls(key))
+        )
+    # Each projected root must be representable, regardless of the declared
+    # field range or how subsequent actions change the domain.
+    for var in variables:
+        values = set()
+        for root in roots:
+            try:
+                values.add(_root_atom(root, var))
+            except Unsupported:
+                break
+            if len(values) > DOMAIN_LIMIT:
+                raise Unsupported(f"initial values exceed the finite domain limit for {var[1]}")
 
 
 class Summary(Exploration):
@@ -370,6 +392,7 @@ class FastRun:
         graph: Graph | Exception
         try:
             roots, numbers = analysis.project_roots(piece, initials)
+            _check_root_domains(piece, roots)
             graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             # Keep the error type for fallback reporting, without retaining its arena.

@@ -30,7 +30,7 @@ from analint import (
     Unreachable,
 )
 from analint.backends.fast import graph, native
-from analint.backends.fast.circuits import Circuits
+from analint.backends.fast.circuits import DOMAIN_LIMIT, Circuits
 from analint.backends.fast.native import BDD, Unsupported, load
 from analint.cli import app
 from analint.reporter.base import Code
@@ -39,6 +39,41 @@ from analint.validator.engine import validate, validate_spec
 from analint.validator.selection import SelectionError
 
 CLOAK = Path(__file__).parent.parent / "examples" / "cloak"
+
+
+@pytest.mark.parametrize("wide", [False, True])
+def test_fast_checks_root_domain_before_building_graph(monkeypatch, wide):
+    class Counter(Entity):
+        value: int = Field(0, ge=0, le=10 * DOMAIN_LIMIT)
+
+    if wide:
+        query = AlwaysHolds(
+            Counter.value < DOMAIN_LIMIT,
+            given_any=[[Counter(value=value)] for value in range(DOMAIN_LIMIT + 1)],
+            id="check",
+        )
+
+        def unexpected_graph(*args, **kwargs):
+            pytest.fail("the wide slice should fall back before graph construction")
+
+        monkeypatch.setattr(native, "load", lambda: object())
+        monkeypatch.setattr(graph.Graph, "__init__", unexpected_graph)
+    else:
+        query = Reachable(Counter.value == 1, id="check")
+
+    spec = Spec(
+        id="counter",
+        name="Counter",
+        actions=[Action(id="increment", pre=[Counter.value == 0], effect=[Add(Counter.value, 1)])],
+        queries=[query],
+    )
+    stock = validate_spec(spec, checks=["check"])
+    result = validate_spec(spec, fast=True, checks=["check"])
+
+    assert result.verdict == stock.verdict
+    [checked] = result.query_results
+    assert checked.status == stock.query_results[0].status
+    assert checked.backend == (None if wide else "fast")
 
 
 def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(

@@ -196,9 +196,10 @@ class BDD:
     def memory(self) -> int:
         return self.lib.bdd_memory(self.handle)
 
-    def ensure(self) -> None:
+    def ensure(self, operation: str | None = None) -> None:
         if self.lib.bdd_exhausted():
-            raise LimitReached("native BDD node or time limit reached")
+            detail = f" during {operation}" if operation else ""
+            raise LimitReached(f"native BDD node or time limit reached{detail}")
 
     def checked(self, items: Iterable[T]) -> Iterable[T]:
         for i, item in enumerate(items):
@@ -266,7 +267,7 @@ class BDD:
             self.image_events = events
         first, end = (0, len(events)) if index is None else (index, index + 1)
         result = self.lib.bdd_image(seed, events, len(events), first, end, int(backward))
-        self.ensure()
+        self.ensure("witness layer expansion" if index is None else "witness path reconstruction")
         return result
 
     def project(self, states: int, keep: set[int]) -> int:
@@ -279,7 +280,7 @@ class BDD:
     def pick(self, states: int) -> tuple[int, ...]:
         bits = (Byte * self.bits)()
         success = self.lib.bdd_pick(states, bits, len(bits))
-        self.ensure()
+        self.ensure("witness state selection")
         if not success:
             raise ReplayError("could not select a state from the witness set")
         return tuple(bits)

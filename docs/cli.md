@@ -71,9 +71,12 @@ The symbolic backend reuses completed coverage summaries and keeps recent BDDs
 in a memory-bounded cache within each run. Integer domains can retain coarse or
 sparse values throughout inference. If inference times out, analint prints one
 stderr notice for the run and records `fast.inference_timeout` in JSON. It can
-still check smaller slices symbolically. Unsupported slices and other symbolic
-resource limits use the standard checker for the affected check.
-`--max-states` applies to that fallback.
+still check smaller slices symbolically. The backend meets a bounded forward
+prefix with backward witness layers within the reached states, then replays a
+shortest path from an admissible root. If a native BDD limit forces fallback,
+analint prints one stderr notice per run and records a `fast.limit_reached`
+warning with the check location and reason. Unsupported slices also use the
+standard checker. `--max-states` applies to these fallbacks.
 `--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
 `--cache` and the `--explain-*` options. Use `analint trace` for standard
 checker traces.

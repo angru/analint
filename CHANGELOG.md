@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
+## [Unreleased]
+
+### Fixed
+
+- `--fast` extracts long reachability witnesses by meeting a bounded forward
+  prefix with backward layers in the reached set. Native BDD limits that force
+  stock fallback add `fast.limit_reached` and one stderr notice per run. (#150)
+
 ## [0.6.0] — 2026-12-06
 
 ### Added

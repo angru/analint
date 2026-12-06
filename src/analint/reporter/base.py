@@ -124,6 +124,7 @@ class Code(StrEnum):
     FAST_UNAVAILABLE = "fast.unavailable"
     FAST_INFERENCE_TIMEOUT = "fast.inference_timeout"
     FAST_REPLAY_FAILED = "fast.replay_failed"
+    FAST_LIMIT_REACHED = "fast.limit_reached"
     # TLC backend
     TLC_UNAVAILABLE = "tlc.unavailable"
     TLC_NO_INVARIANT_FORM = "tlc.no_invariant_form"

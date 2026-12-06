@@ -73,16 +73,22 @@ model before applying `--check`. Conflicts at equal specificity and selectors
 that match no eligible check are usage errors (exit 2).
 
 `auto` and `bdd` both try BDD then stock. `stock` goes directly to stock.
-`smt-bmc` is reserved and currently reports an unavailable attempt. A profile
-rule with a concrete engine and `strict = true` reports `INCONCLUSIVE` if
-that engine cannot decide. `--strict` continues to treat warnings as errors.
+An explicit `smt-bmc` preference tries Z3 on PATH before BDD and stock. It
+searches for a `Reachable` equality witness from one root on a single integer
+field with hard `ge` and `le` bounds. Actions add integer constants and may have
+simple comparison guards. The search defaults to 24 edges and two seconds
+per check. Set `max_depth` and `timeout_seconds` in the profile to adjust these
+bounds. A witness must replay through the transition kernel. Exhausting the
+depth or time budget leaves the query undecided by Z3. A profile rule with a
+concrete engine and `strict = true` reports `INCONCLUSIVE` if that engine cannot
+decide. `--strict` continues to treat warnings as errors.
 BDD attempts have a 20-second per-check deadline by default, with tighter
 internal limits. Use `timeout_seconds` on a BDD or auto profile rule to adjust
 that deadline. Stock exploration uses `--max-states` and can also stop at a
 per-check `timeout_seconds` on an explicit stock rule.
 
 Profiles and engine overrides apply only with `--fast`. In portfolio mode,
-decided query and invariant results have `backend: "bdd"` or `backend: "stock"`.
+decided query and invariant results report `backend` as `"bdd"`, `"stock"`, or `"smt-bmc"`.
 Their ordered `attempts` list records each engine, rule source, outcome, reason,
 elapsed milliseconds, and bounds. Terminal output summarizes engine fallbacks
 on one line.

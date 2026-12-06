@@ -329,8 +329,10 @@ in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable
 before filtering with `--check`. Exact matches take precedence within a source.
 Unmatched or conflicting rules are usage errors. Plain checks ignore profiles.
 Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
-mode report `backend: "bdd"` or `"stock"` on decided results.
-`smt-bmc` is reserved and currently unavailable. The wheel ships the C
+mode report the deciding engine in `backend`. Explicit `smt-bmc` uses Z3 on
+PATH to search for bounded `Reachable` witnesses on a single integer counter.
+Replay must admit every edge and reach the goal. Action defect and change-rule
+coverage use the existing verification pipeline. The wheel ships the C
   source and builds the core into a private, per-user cache on demand. An OS
   error using the default cache retries in `$TMPDIR/analint-fast-<uid>`.
   An explicit `ANALINT_FAST_CACHE_DIR` is used as the sole cache location.

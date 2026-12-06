@@ -1,13 +1,15 @@
 """Phase 1 engine routing through the normal verification entry points."""
 
 import json
+import shutil
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
 from analint.backends.fast import check as fast_check
 from analint.backends.fast import graph as fast_graph
-from analint.backends.fast import native
+from analint.backends.fast import native, smt_bmc
 from analint.backends.fast.graph import Graph
 from analint.cli import app
 
@@ -137,7 +139,8 @@ def test_engine_usage_errors_resolve_before_check_filter(spec_file, rules, optio
     assert message in report["error"]
 
 
-def test_unavailable_smt_has_ordered_fallback_or_strict_inconclusive(spec_file):
+def test_unavailable_smt_has_ordered_fallback_or_strict_inconclusive(spec_file, monkeypatch):
+    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
     profile = spec_file.with_name("analint.toml")
     profile.write_text(
         '[fast.engines]\ncan_reach = "smt-bmc"\n'
@@ -399,3 +402,114 @@ def test_native_resource_limit_stays_cacheable_under_route_budget():
     with pytest.raises(native.LimitReached) as exc:
         bdd.ensure()
     assert type(exc.value) is native.LimitReached
+
+
+WIDE_MODEL = """\
+from analint import Action, Add, Entity, Field, Reachable, Spec
+
+class Wallet(Entity):
+    balance: int = Field(0, ge=0, le=10**12)
+
+cent = Action(pre=[Wallet.balance < 10**12], effect=[Add(Wallet.balance, 1)])
+bundle = Action(pre=[Wallet.balance <= 10**12 - 97], effect=[Add(Wallet.balance, 97)])
+batch = Action(pre=[Wallet.balance <= 5*10**11], effect=[Add(Wallet.balance, 5*10**11)])
+funded = Reachable(Wallet.balance == 5*10**11 + 1)
+spec = Spec(id="wallet", name="Wallet", actions=[cent, bundle, batch], queries=[funded])
+"""
+
+
+@pytest.fixture
+def wide_spec(spec_file):
+    spec_file.write_text(WIDE_MODEL)
+    return spec_file
+
+
+@pytest.mark.parametrize("real_solver", [False, True])
+def test_smt_wide_balance_cli(wide_spec, monkeypatch, real_solver):
+    if real_solver:
+        if shutil.which("z3") is None:
+            pytest.skip("Z3 executable unavailable")
+    else:
+        monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+
+        def solve(args, *, input, timeout, **kwargs):
+            assert args == ["z3", "-in", "-smt2"]
+            assert 0 < timeout <= 2
+            assert "(assert (<= 0 b0 1000000000000))" in input
+            assert "(assert (= b0 0))" in input
+            if "(declare-const b2 Int)" not in input:
+                return SimpleNamespace(stdout="unsat")
+            assert "(= b2 (+ b1 500000000000))" in input
+            assert "(<= b1 999999999903)" in input
+            assert "(assert (= b2 500000000001))" in input
+            return SimpleNamespace(
+                stdout="sat\n((a0 2) (a1 0))" if "(get-value" in input else "sat"
+            )
+
+        monkeypatch.setattr(smt_bmc, "run", solve)
+
+    options = ("--fast", "--max-states", "2")
+    row = rows(check(wide_spec, *options, "--engine", "funded=smt-bmc"))["funded"]
+    assert row["backend"] == "smt-bmc"
+    assert sorted(row["trace"]) == ["batch", "cent"]
+    assert [a["outcome"] for a in row["attempts"]] == ["decided"]
+
+    wide_spec.with_name("analint.toml").write_text(
+        '[fast.engines]\nfunded = {engine = "smt-bmc", strict = true, max_depth = 1}\n'
+    )
+    row = rows(check(wide_spec, *options, exit_code=4))["funded"]
+    assert row["status"] == "INCONCLUSIVE"
+    [attempt] = row["attempts"]
+    assert attempt["outcome"] == "limit_reached"
+    assert attempt["bounds"]["max_depth"] == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "timeout", "outcome"),
+    [
+        ("sat\n((a0 0))", 2, "replay_failed"),
+        ("sat", 1e-12, "limit_reached"),
+    ],
+)
+def test_strict_smt_rejects_bad_witness_or_timeout(
+    wide_spec, monkeypatch, answer, timeout, outcome
+):
+    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+
+    def solve(*args, input, **kwargs):
+        if "(declare-const a0 Int)" not in input:
+            return SimpleNamespace(stdout="unsat")
+        return SimpleNamespace(stdout=answer if "(get-value" in input else "sat")
+
+    monkeypatch.setattr(smt_bmc, "run", solve)
+    wide_spec.with_name("analint.toml").write_text(
+        '[fast.engines]\nfunded = {engine = "smt-bmc", strict = true, '
+        f"timeout_seconds = {timeout}}}\n"
+    )
+    row = rows(check(wide_spec, "--fast", "--max-states", "2", exit_code=4))["funded"]
+    assert row["status"] == "INCONCLUSIVE"
+    [attempt] = row["attempts"]
+    assert attempt["outcome"] == outcome
+
+
+def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch):
+    wide_spec.write_text(
+        WIDE_MODEL.replace(
+            "spec = Spec(",
+            "overflow = Action(effect=[Add(Wallet.balance, 10**12 + 1)])\nspec = Spec(",
+        ).replace("actions=[cent, bundle, batch]", "actions=[cent, bundle, batch, overflow]")
+    )
+    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+
+    def solve(*args, input, **kwargs):
+        if "(declare-const a1 Int)" not in input:
+            return SimpleNamespace(stdout="unsat")
+        return SimpleNamespace(stdout="sat\n((a0 0) (a1 2))" if "(get-value" in input else "sat")
+
+    monkeypatch.setattr(smt_bmc, "run", solve)
+    report = check(
+        wide_spec, "--fast", "--engine", "funded=smt-bmc", "--max-states", "2", exit_code=1
+    )
+    row = rows(report)["funded"]
+    assert row["status"] == "PASS" and row["backend"] == "smt-bmc"
+    assert any(f["location"] == "action:overflow" for f in report["exploration"])

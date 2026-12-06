@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
+## [Unreleased]
+
+### Added
+
+- `check --fast` routes queries and invariants through BDD and stock per check.
+  Configure preferences in `analint.toml` or with `--profile` and repeatable
+  `--engine` overrides. Strict profile rules stop at an inconclusive engine
+  attempt. JSON reports ordered attempts and terminal output summarizes fallback. (#135)
+
+### Changed
+
+- In `--fast` JSON output, the deciding backends are now `"bdd"` and
+  `"stock"`. Symbolic results previously used `"fast"`. (#135)
+
 ## [0.6.1] — 2026-12-06
 
 ### Fixed

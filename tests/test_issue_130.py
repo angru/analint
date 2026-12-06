@@ -52,7 +52,7 @@ def check(request):
         (query,) = result.query_results
         assert query.query_id == "goal"
         if tlc or mode == "fast":
-            assert query.backend == ("tlc" if tlc else "fast"), query.findings
+            assert query.backend == ("tlc" if tlc else "bdd"), query.findings
         assert result.verdict == query.status
         return query
 

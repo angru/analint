@@ -73,7 +73,7 @@ def check(spec, backend):
 
 def query_statuses(result, backend):
     assert not [f for f in result.structural_findings if f.severity.value == "ERROR"]
-    expected_backend = backend if backend in {"fast", "tlc"} else None
+    expected_backend = {"fast": "bdd", "tlc": "tlc"}.get(backend)
     assert {item.backend for item in result.query_results} == {expected_backend}
     return {item.query_id: item.status for item in result.query_results}
 

@@ -73,7 +73,7 @@ def test_fast_checks_root_domain_before_building_graph(monkeypatch, wide):
     assert result.verdict == stock.verdict
     [checked] = result.query_results
     assert checked.status == stock.query_results[0].status
-    assert checked.backend == (None if wide else "fast")
+    assert checked.backend == ("stock" if wide else "bdd")
 
 
 def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
@@ -95,7 +95,7 @@ def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
     monkeypatch.setattr(explorer, "run_query", check_stderr_then_run)
     result = validate(CLOAK, fast=True, checks=requested)
     assert [(q.query_id, q.status, q.backend) for q in result.query_results] == [
-        (q.query_id, q.status, q.backend) for q in stock.query_results
+        (q.query_id, q.status, "stock") for q in stock.query_results
     ]
     assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
 
@@ -111,7 +111,7 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
     report = json.loads(cli.stdout)
     [query] = report["queries"]
     assert query["status"] == "PASS"
-    assert "backend" not in query
+    assert query["backend"] == "stock"
     assert any(f["code"] == "fast.unavailable" for f in report["exploration"])
     assert report["summary"]["warnings"] == 1
 
@@ -129,7 +129,9 @@ def test_fast_cli_reports_domain_timeout_once(monkeypatch):
     [notice] = cli.stderr.splitlines()
     assert "finite domain inference timed out" in notice
     report = json.loads(cli.stdout)
-    assert all(query["status"] == "PASS" and "backend" not in query for query in report["queries"])
+    assert all(
+        query["status"] == "PASS" and query["backend"] == "stock" for query in report["queries"]
+    )
     assert [finding["code"] for finding in report["exploration"]] == ["fast.inference_timeout"]
 
 
@@ -137,7 +139,7 @@ def test_fast_selection_and_incompatible_options():
     requested = ["win_is_reachable"]
     result = validate(CLOAK, fast=True, checks=requested)
     assert [(q.query_id, q.status, q.backend) for q in result.query_results] == [
-        ("win_is_reachable", "PASS", "fast")
+        ("win_is_reachable", "PASS", "bdd")
     ]
     with pytest.raises(SelectionError, match="incompatible"):
         validate(CLOAK, fast=True, sliced=False)
@@ -164,7 +166,7 @@ def test_fast_preserves_separate_roots_across_a_terminal_lock():
     )
     [result] = validate_spec(spec, fast=True).query_results
     assert result.status == validate_spec(spec).query_results[0].status == "FAIL"
-    assert result.backend == "fast"
+    assert result.backend == "bdd"
     assert any(
         finding.code == Code.INITIAL_STATE and "Ticket.phase='closed'" in finding.message
         for finding in result.findings
@@ -181,7 +183,7 @@ def test_failed_symbolic_witness_replay_uses_stock(monkeypatch):
     monkeypatch.setattr(Graph, "_replay", broken_replay)
     result = validate(CLOAK, fast=True, checks=["win_is_reachable"])
     [query] = result.query_results
-    assert (query.status, query.backend) == ("PASS", None)
+    assert (query.status, query.backend) == ("PASS", "stock")
     assert any(f.code is Code.FAST_REPLAY_FAILED for f in result.exploration_findings)
 
 
@@ -236,7 +238,7 @@ def test_fast_falls_back_when_an_excluded_action_prevents_a_decision(with_query)
     expected = {"bounded": "PASS", **({"finishes": "FAIL"} if with_query else {})}
     stock, fast = validate_spec(spec), validate_spec(spec, fast=True)
     assert _statuses(stock) == _statuses(fast) == expected
-    assert fast.invariant_results[0].backend is None
+    assert fast.invariant_results[0].backend == "stock"
 
 
 def test_fast_selected_unsupported_query_uses_stock():
@@ -253,7 +255,7 @@ def test_fast_selected_unsupported_query_uses_stock():
     stock = validate_spec(spec, checks=["safe"])
     fast = validate_spec(spec, checks=["safe"], fast=True)
     assert _statuses(fast) == _statuses(stock) == {"safe": "PASS"}
-    assert fast.query_results[0].backend is None
+    assert fast.query_results[0].backend == "stock"
     assert fast.selection == {
         **stock.selection,
         "options": {**stock.selection["options"], "fast": True},
@@ -304,9 +306,9 @@ def test_symbolic_graph_survives_time_spent_in_stock(monkeypatch):
     monkeypatch.setattr(explorer, "run_query", slow_stock)
     result = validate_spec(spec, fast=True)
     assert [(q.status, q.backend) for q in result.query_results] == [
-        ("PASS", "fast"),
+        ("PASS", "bdd"),
         ("INCONCLUSIVE", None),
-        ("PASS", "fast"),
+        ("PASS", "bdd"),
     ]
 
 
@@ -379,7 +381,7 @@ def test_native_cache_rebuilds_an_unloadable_library(tmp_path):
 def test_fast_warns_and_falls_back_on_unresolvable_cache_path(monkeypatch):
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", "~analint-no-such-user/cache")
     result = validate(CLOAK, fast=True, checks=["win_is_reachable"])
-    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", None)]
+    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "stock")]
     assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
 
 
@@ -429,8 +431,10 @@ def test_mixed_models_preserve_stock_decisions(seed):
     )
     stock = _statuses(validate_spec(spec))
     fast = validate_spec(spec, fast=True)
-    assert fast.query_results[0].backend == "fast"
-    assert fast.query_results[1].backend is None
+    assert fast.query_results[0].backend == "bdd"
+    fallback = fast.query_results[1]
+    assert fallback.backend == (None if fallback.status == "INCONCLUSIVE" else "stock")
+    assert [attempt.engine for attempt in fallback.attempts] == ["bdd", "stock"]
     for check, status in _statuses(fast).items():
         if stock[check] != "INCONCLUSIVE":
             assert status == stock[check]
@@ -453,7 +457,7 @@ def test_earlier_checks_do_not_use_up_the_limit_of_later_ones():
     for order in (queries, queries[::-1]):
         spec = Spec(id="boxes", name="Boxes", actions=actions, queries=order)
         result = validate_spec(spec, fast=True)
-        assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "fast")] * 16
+        assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "bdd")] * 16
         assert sum(q.elapsed_ms for q in result.query_results) > 10
 
 
@@ -505,7 +509,7 @@ def test_fast_replays_a_long_counter_witness():
     )
 
     [query] = validate_spec(spec, fast=True, max_states=2, checks=["at_limit"]).query_results
-    assert (query.status, query.backend) == ("PASS", "fast")
+    assert (query.status, query.backend) == ("PASS", "bdd")
     assert query.trace == (["increment"] * 31 + ["carry"]) * 31 + ["increment"] * 31
 
 
@@ -528,7 +532,7 @@ def test_fast_reports_each_witness_limit_with_one_stderr_notice(monkeypatch, cap
 
     monkeypatch.setattr(BDD, "image", hit_limit)
     result = validate_spec(spec, fast=True)
-    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", None)] * 2
+    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", "stock")] * 2
     [notice] = capsys.readouterr().err.splitlines()
     assert "limit reached" in notice and "using stock" in notice
     limits = [f for f in result.exploration_findings if f.code == Code.FAST_LIMIT_REACHED]

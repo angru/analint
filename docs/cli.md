@@ -43,26 +43,59 @@ checking. Incomplete coverage reports `transition.ensure_not_checked` and
 prevents an overall PASS. TLC can decide supported state properties while
 change-rule coverage remains incomplete.
 
-### Exact symbolic checks
+### Choosing verification engines
 
 ```bash
 analint check ./my-spec --fast
 ```
 
-The symbolic backend checks finite models using binary decision diagrams (BDDs)
-and replays reported traces through the transition kernel. It supports
-`--check` and uses the normal sliced verdict as its reference. JSON reports mark
-its results with `backend: "fast"`.
+With `--fast`, each invariant and query tries binary decision diagrams (BDDs)
+before stock exploration. The BDD engine replays witnesses through the
+transition kernel. Scenario and flow execution, action defect coverage, and
+change-rule coverage still run under their own rules.
+
+An optional `analint.toml` beside the resolved spec entry point sets preferences.
+Use `--profile PATH` to replace that file for the run, and repeat
+`--engine SELECTOR=ENGINE` to override preferences from the command line.
+
+```toml
+[fast.engines]
+"invariant:*" = "bdd"
+"query:Reachable" = "auto"
+"query:refund_possible" = { engine = "bdd", strict = true, timeout_seconds = 8 }
+```
+
+Engine selectors accept bare and qualified query and invariant IDs, plus
+`contract:ID`, `invariant:*`, and query-type groups such as `query:Reachable`.
+Within each source, an exact ID takes precedence over a group. Command-line
+rules take precedence over profile rules. Resolve selectors against the composed
+model before applying `--check`. Conflicts at equal specificity and selectors
+that match no eligible check are usage errors (exit 2).
+
+`auto` and `bdd` both try BDD then stock. `stock` goes directly to stock.
+`smt-bmc` is reserved and currently reports an unavailable attempt. A profile
+rule with a concrete engine and `strict = true` reports `INCONCLUSIVE` if
+that engine cannot decide. `--strict` continues to treat warnings as errors.
+BDD attempts have a 20-second per-check deadline by default, with tighter
+internal limits. Use `timeout_seconds` on a BDD or auto profile rule to adjust
+that deadline. Stock exploration uses `--max-states` and can also stop at a
+per-check `timeout_seconds` on an explicit stock rule.
+
+Profiles and engine overrides apply only with `--fast`. In portfolio mode,
+decided query and invariant results have `backend: "bdd"` or `backend: "stock"`.
+Their ordered `attempts` list records each engine, rule source, outcome, reason,
+elapsed milliseconds, and bounds. Terminal output summarizes engine fallbacks
+on one line.
 
 On first use, analint builds its bundled C source with the system compiler on
 macOS and Linux. It keeps the library in a private per-user cache. If using the
 default cache raises an OS error, analint tries `$TMPDIR/analint-fast-<uid>`
 (using the system temp directory when `TMPDIR` is unset). Set
 `ANALINT_FAST_CACHE_DIR` to choose an owned, mode-0700 directory. An error in
-that directory goes straight to the standard checker.
+that directory makes the BDD engine unavailable.
 
 If the native core cannot be built or loaded, analint prints one warning to
-stderr before running checks and uses the standard checker. The warning
+stderr when first trying BDD. The warning
 includes the first line of any compiler diagnostic. The terminal summary
 counts the warning and labels it `fast backend unavailable`. JSON includes
 the same warning as `fast.unavailable` in `exploration`.
@@ -75,8 +108,7 @@ still check smaller slices symbolically. The backend meets a bounded forward
 prefix with backward witness layers within the reached states, then replays a
 shortest path from an admissible root. If a native BDD limit forces fallback,
 analint prints one stderr notice per run and records a `fast.limit_reached`
-warning with the check location and reason. Unsupported slices also use the
-standard checker. `--max-states` applies to these fallbacks.
+warning with the check location and reason.
 `--fast` is incompatible with `--no-slice`, `--tlc`, `--tlc-timeout`,
 `--cache` and the `--explain-*` options. Use `analint trace` for standard
 checker traces.
@@ -383,7 +415,8 @@ with severity `ERROR` and fails the scenario or flow.
 | `flow.` | `flow.step_not_run`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
 | `query.` | `query.invalid`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
-| `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed` |
+| `engine.` | `engine.inconclusive` |
+| `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed`, `fast.limit_reached` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
 
 ## show

@@ -34,6 +34,13 @@ class Selection:
     scope: dict[str, Any] | None
 
 
+def exact_checks(groups: dict, selector: str) -> list:
+    prefix, separator, name = selector.partition(":")
+    if separator and prefix in groups:
+        return [obj for obj in groups[prefix] if obj.id == name]
+    return [obj for group in groups.values() for obj in group if obj.id == selector]
+
+
 def select_checks(
     spec: Spec,
     checks: list[str] | None,
@@ -48,11 +55,7 @@ def select_checks(
     chosen: set[int] = set()
     if checks is not None:
         for selector in checks:
-            prefix, separator, name = selector.partition(":")
-            if separator and prefix in groups:
-                matches = [obj for obj in groups[prefix] if obj.id == name]
-            else:
-                matches = [obj for group in groups.values() for obj in group if obj.id == selector]
+            matches = exact_checks(groups, selector)
             if not matches:
                 raise SelectionError(
                     f"unknown check '{selector}'; use a flow, query or invariant id"

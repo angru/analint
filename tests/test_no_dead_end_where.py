@@ -100,7 +100,7 @@ def test_where_inapplicable_event_field_reports_vacuous(sliced: bool, fast: bool
     result = validate_spec(spec, sliced=sliced, fast=fast)
     [qr] = result.query_results
     if fast:
-        assert qr.backend == "fast"
+        assert qr.backend == "bdd"
     assert qr.status == "FAIL"
     assert Code.QUERY_VACUOUS in {f.code for f in qr.findings}
 
@@ -149,7 +149,7 @@ def test_where_with_scoped_create_and_explain_and_trace(
     )
     [qr] = result.query_results
     if fast:
-        assert qr.backend == "fast"
+        assert qr.backend == "bdd"
     assert qr.status == "FAIL"
     assert qr.trace == ["spawn", "stick"]
     assert Code.DEAD_END in {f.code for f in qr.findings}

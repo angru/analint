@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import asdict
 
 from analint.reporter.base import Code, Finding, Severity, ValidationResult
 
@@ -88,6 +89,11 @@ def result_to_dict(
                     else {}
                 ),
                 **({"backend": qr.backend} if qr.backend is not None else {}),
+                **(
+                    {"attempts": [asdict(attempt) for attempt in qr.attempts]}
+                    if qr.attempts is not None
+                    else {}
+                ),
                 "findings": _findings(qr.findings, compact),
             }
             for qr in result.query_results
@@ -108,6 +114,11 @@ def result_to_dict(
                     else {}
                 ),
                 **({"backend": ir.backend} if ir.backend is not None else {}),
+                **(
+                    {"attempts": [asdict(attempt) for attempt in ir.attempts]}
+                    if ir.attempts is not None
+                    else {}
+                ),
                 "findings": _findings(ir.findings, compact),
             }
             for ir in result.invariant_results

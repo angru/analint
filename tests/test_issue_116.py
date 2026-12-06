@@ -130,7 +130,7 @@ def test_seeded_multi_root_reachability(sliced: bool, fast: bool) -> None:
         [query] = result.query_results
         case = (roots, increments, goal, fault, closures)
         if fast:
-            assert query.backend == "fast", (case, query.findings)
+            assert query.backend == "bdd", (case, query.findings)
         if witnesses == len(roots):
             assert result.verdict == "PASS", (case, query.findings)
             _assert_witness(result, error=error)
@@ -182,7 +182,7 @@ def test_presence_fault_on_a_branch_after_the_witness(sliced: bool, fast: bool, 
         spec, sliced=sliced, fast=fast, tlc=tlc, max_states=budget, tlc_timeout=20 if tlc else None
     )
     if tlc or fast:
-        assert result.query_results[0].backend == ("tlc" if tlc else "fast"), result.query_results[
+        assert result.query_results[0].backend == ("tlc" if tlc else "bdd"), result.query_results[
             0
         ].findings
     assert _assert_witness(result, error=True).trace == ["up", "up"]

@@ -39,7 +39,7 @@ def _query_result(result: ValidationResult, *, symbolic: bool = False) -> QueryR
     assert not [f for f in result.structural_findings if f.severity == Severity.ERROR]
     [query] = result.query_results
     if symbolic:
-        assert query.backend == "fast", (query, result.exploration_findings)
+        assert query.backend == "bdd", (query, result.exploration_findings)
     return query
 
 

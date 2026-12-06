@@ -109,7 +109,7 @@ def test_projected_failure_identifies_the_original_root(actionless_slice, fast):
     [query] = result.query_results
     assert query.status == "FAIL" and query.trace == []
     assert query.states_explored == 1
-    assert query.backend == ("fast" if fast else None)
+    assert query.backend == ("bdd" if fast else None)
     messages = {f.code: f.message for f in query.findings}
     assert "init #1" in messages[Code.NOT_REACHABLE]
     assert messages[Code.INITIAL_STATE] == "init #1: Box.done=False, Box.irrelevant=False"

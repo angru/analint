@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter
+from itertools import pairwise
+
 from rich.console import Console
 from rich.markup import escape
 
@@ -331,6 +334,23 @@ def _slice_note(piece: dict | None) -> str:
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:
+    fallbacks: Counter[str] = Counter()
+    for checked in [*result.query_results, *result.invariant_results]:
+        attempts = checked.attempts or []
+        fallbacks.update(
+            {
+                attempt.engine
+                for previous, attempt in pairwise(attempts)
+                if attempt.source == "auto"
+                and previous.outcome != "decided"
+                and previous.engine != attempt.engine
+            }
+        )
+    if fallbacks:
+        summary = ", ".join(
+            f"{engine} for {count} check(s)" for engine, count in sorted(fallbacks.items())
+        )
+        console.print(f"  Engine fallback to {summary}")
     passed = result.passed_count
     failed = result.failed_count
     warnings = result.warning_count

@@ -4,6 +4,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from types import ModuleType
@@ -19,16 +20,18 @@ from analint.loader.python_loader import (
 )
 from analint.models.action import Action
 from analint.models.invariant import Invariant
-from analint.models.query import query_budget
+from analint.models.query import DeadActions, query_budget
 from analint.models.root import Query, Spec
 from analint.reporter.base import (
     Code,
     Finding,
     InvariantResult,
+    QueryResult,
     QueryStatus,
     Severity,
     ValidationResult,
 )
+from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_work
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import SelectionError, select_checks
@@ -166,6 +169,8 @@ def validate(
     explain_slice: bool = False,
     explain_work: bool = False,
     fast: bool = False,
+    profile: Path | None = None,
+    engines: list[str] | None = None,
 ) -> ValidationResult:
     """``checks`` selects flow/query/invariant ids (or KIND:ID). None retains
     the full check; [] or unknown/ambiguous ids raise SelectionError. Selection
@@ -185,9 +190,15 @@ def validate(
     ``cache`` memoises explorations on disk (``validator/exploration_cache.py``):
     the result is the one a fresh run gives.
 
-    ``fast`` tries exact symbolic verification before stock exploration. The
-    state budget applies only to checks using stock."""
+    ``fast`` routes each invariant and query through BDD and stock. Use
+    ``profile`` to replace the adjacent analint.toml and ``engines`` to supply
+    invocation-specific SELECTOR=ENGINE overrides."""
     prepared = prepare_model(path, what_if=extra)
+    default_profile = (
+        resolve_entry(path).with_name("analint.toml")
+        if fast and prepared.spec is not None and profile is None
+        else None
+    )
     return _validate_prepared(
         prepared,
         scenario_ids=scenario_ids,
@@ -201,6 +212,9 @@ def validate(
         explain_slice=explain_slice,
         explain_work=explain_work,
         fast=fast,
+        profile=profile,
+        default_profile=default_profile,
+        engines=engines,
     )
 
 
@@ -218,6 +232,8 @@ def validate_spec(
     explain_slice: bool = False,
     explain_work: bool = False,
     fast: bool = False,
+    profile: Path | None = None,
+    engines: list[str] | None = None,
 ) -> ValidationResult:
     """Verify a reusable Spec with invocation-only selection/settings.
 
@@ -238,6 +254,8 @@ def validate_spec(
         explain_slice=explain_slice,
         explain_work=explain_work,
         fast=fast,
+        profile=profile,
+        engines=engines,
     )
 
 
@@ -255,6 +273,9 @@ def _validate_prepared(
     explain_slice: bool = False,
     explain_work: bool = False,
     fast: bool = False,
+    profile: Path | None = None,
+    default_profile: Path | None = None,
+    engines: list[str] | None = None,
     decided: dict[str, Exploration] | None = None,
 ) -> ValidationResult:
     from analint.validator.exploration_cache import use_store
@@ -267,6 +288,13 @@ def _validate_prepared(
         raise SelectionError(
             "--fast is incompatible with --no-slice, --tlc, --cache and --explain-*"
         )
+    fast_run = None
+    if fast and prepared.spec is not None and not prepared.has_structural_errors:
+        from analint.backends.fast.check import FastRun
+        from analint.validator.engine_routes import resolve_routes
+
+        routes = resolve_routes(prepared.spec, profile, default_profile, engines)
+        fast_run = FastRun(prepared.spec.id, selected=checks is not None, routes=routes)
     with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
         result = _run_checks(
             prepared,
@@ -280,7 +308,7 @@ def _validate_prepared(
             cache,
             decided,
             explain_slice,
-            fast,
+            fast_run,
         )
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
@@ -299,7 +327,7 @@ def _run_checks(
     cache: bool,
     decided: dict[str, Exploration] | None,
     explain_slice: bool,
-    fast: bool,
+    fast_run: FastRun | None,
 ) -> ValidationResult:
     spec, load_errors = prepared.spec, prepared.load_errors
 
@@ -325,28 +353,6 @@ def _run_checks(
     work = current_work.get()
     selection = select_checks(spec, checks, scenario_ids, tags)
     rule_actions = tuple(action for action in spec.actions if action.ensures)
-    fast_run = None
-    if fast:
-        from analint.backends.fast.check import FastRun
-        from analint.backends.fast.native import NativeUnavailable, load
-
-        try:
-            fast_run = FastRun(load(), selected=checks is not None)
-        except NativeUnavailable as exc:
-            reason = " ".join(str(exc).splitlines())
-            message = (
-                f"analint: fast backend unavailable ({reason}); running the stock checker. "
-                "Set ANALINT_FAST_CACHE_DIR to a writable directory or install a C compiler."
-            )
-            print(message, file=sys.stderr, flush=True)
-            result.exploration_findings.append(
-                Finding(
-                    Severity.WARNING,
-                    f"spec:{spec.id}",
-                    message,
-                    Code.FAST_UNAVAILABLE,
-                )
-            )
     result.selection = selection.scope
     if result.selection is not None:
         result.selection["options"] = {
@@ -356,7 +362,7 @@ def _run_checks(
             "tlc_timeout": tlc_timeout,
             "cache": cache,
         }
-        if fast:
+        if fast_run is not None:
             result.selection["options"]["fast"] = True
         result.selection["budgets"] = {
             "canonical": max_states or spec.max_states,
@@ -528,7 +534,15 @@ def _run_checks(
             )
 
             if analysis is not None and canonical_initials is not None:
-                cover = fast_run.cover if fast_run is not None else cover_actions
+                cover = (
+                    fast_run.cover
+                    if fast_run is not None
+                    and any(
+                        fast_run.route(inv).preference.engine != "stock"
+                        for inv in selection.invariants
+                    )
+                    else cover_actions
+                )
                 cover(
                     analysis,
                     canonical_initials,
@@ -611,33 +625,97 @@ def _run_checks(
                 else None
             )
             query_result = None
-            if fast_run is not None and analysis is not None and initial_state[0] is not None:
+            route = None
+            budget = query_budget(query, spec.max_states, max_states)
+            initials = initial_state[0]
+            if fast_run is not None and analysis is not None and initials is not None:
                 from analint.backends.fast.check import run_query_fast
 
                 started = perf_counter()
-                query_result = run_query_fast(
-                    fast_run,
-                    query,
-                    analysis,
-                    initial_state[0],
-                    query_budget(query, spec.max_states, max_states),
-                    explorations,
-                    actions,
+                route = fast_run.route(query)
+                query_result = fast_run.decide(
+                    route,
+                    partial(
+                        run_query_fast, fast_run, query, analysis, initials, budget, explorations
+                    ),
                 )
+                if (
+                    route.strict
+                    and route.attempts
+                    and (query_result is None or query_result.backend is None)
+                ):
+                    if query_result is None:
+                        query_result = QueryResult(query.id, type(query).__name__)
+                    route.stop(query_result, f"query:{query.id}")
                 if query_result is not None:
+                    canonical = not (query.given or query.given_any or query.initial is not None)
+                    if not isinstance(query, DeadActions):
+                        fast_run.cover(
+                            analysis,
+                            initials,
+                            budget,
+                            explorations,
+                            canonical=canonical,
+                            actions=actions,
+                            limit_projection_work=not canonical and actions is None,
+                        )
+                    elif query_result.backend is None:
+                        cover_actions(analysis, initials, budget, explorations, actions=actions)
                     query_result.exploration_limited = query_has_limits(query, spec, analysis)
                 setup_ms += (perf_counter() - started) * 1000
             if query_result is None:
-                query_result = run_query(
-                    query,
-                    spec,
-                    explorations,
-                    max_states=max_states,
-                    analysis=analysis,
-                    explorations=native_graphs,
-                    initial_state=initial_state,
-                    coverage_actions=actions,
-                )
+                stock_started = perf_counter()
+                try:
+                    with stock_time_limit(route):
+                        if (
+                            isinstance(query, DeadActions)
+                            and fast_run is not None
+                            and route is not None
+                            and route.bdd_ran
+                            and analysis is not None
+                            and initials is not None
+                        ):
+                            query_result = fast_run.dead_actions(
+                                query, analysis, initials, budget, explorations
+                            )
+                            assert query_result is not None
+                            query_result.exploration_limited = query_has_limits(
+                                query, spec, analysis
+                            )
+                            query_result.elapsed_ms = (perf_counter() - stock_started) * 1000
+                        else:
+                            query_result = run_query(
+                                query,
+                                spec,
+                                explorations,
+                                max_states=max_states,
+                                analysis=analysis,
+                                explorations=native_graphs,
+                                initial_state=initial_state,
+                                coverage_actions=actions,
+                            )
+                except StockTimeout:
+                    assert route is not None and analysis is not None and initials is not None
+                    elapsed_ms = (perf_counter() - stock_started) * 1000
+                    query_result = route.stock_timed_out(
+                        QueryResult(
+                            query.id,
+                            type(query).__name__,
+                            elapsed_ms=elapsed_ms,
+                            exploration_limited=query_has_limits(query, spec, analysis),
+                        ),
+                        f"query:{query.id}",
+                        stock_ms=elapsed_ms,
+                        budget=budget,
+                    )
+                    cover_actions(analysis, initials, budget, explorations, actions=actions)
+                else:
+                    if route is not None:
+                        route.finish(
+                            query_result, stock_ms=query_result.elapsed_ms or 0.0, budget=budget
+                        )
+                    elif fast_run is not None:
+                        query_result.attempts = []
             if work is not None and native_graphs is not None:
                 work.link(f"query:{query.id}", native_graphs.get(query.id))
             del native_graphs
@@ -858,6 +936,10 @@ def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> 
         (other, first) if priority[other.status] > priority[first.status] else (first, other)
     )
     primary.elapsed_ms = (first.elapsed_ms or 0.0) + (other.elapsed_ms or 0.0)
+    if first.attempts is not None or other.attempts is not None:
+        primary.attempts = [*(first.attempts or ()), *(other.attempts or ())]
+        if primary.status == QueryStatus.PASS and other.backend == "stock":
+            primary.backend = "stock"
     primary.findings.extend(
         f
         for f in secondary.findings

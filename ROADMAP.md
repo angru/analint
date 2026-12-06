@@ -691,6 +691,59 @@ remains deferred. Reuse the current generated workloads and broker models; recor
 cold/warm mode and memory. Keep normal tests free of timing gates. New backends,
 POR and native rewrites still require the measured triggers documented in P5.
 
+#### Broker M6 stock traversal baseline ([#106](https://github.com/angru/analint/issues/106))
+
+Measured on `6bd160c` with CPython 3.14.10 on macOS arm64. Both commands
+start from M6's three canonical roots (one per client region) with a 2,000-state
+budget. Sliced verification can project and deduplicate roots, and its
+internal action proofs can use a smaller budget. The runs used no disk
+exploration cache, TLC, or symbolic backend.
+
+```sh
+.venv/bin/python -m cProfile -o .cache/m6-check.prof .venv/bin/analint check benchmarks/broker/m6.py --max-states 2000 -f json
+.venv/bin/python -m cProfile -o .cache/m6-explore.prof .venv/bin/analint explore benchmarks/broker/m6.py --max-states 2000 -f json
+.venv/bin/python scripts/bench_broker.py --increment m6 --max-states 2000 --repeats 3 --json
+```
+
+| Mode | BFS states built | Complete / capped graphs | Median seconds | States/s |
+|---|---:|---:|---:|---:|
+| Stock check, sliced | 67,090 | 41 / 112 | 1.644 | 40,818 |
+| Stock check, whole model | 2,000 | 0 / 1 | 0.172 | 11,642 |
+| Explore, whole model | 2,000 | 0 / 1 | 0.275 | 7,273 |
+
+Check timings are unprofiled medians from the benchmark with the import
+closure preloaded. State counts and graph completeness come from separate
+matching CLI checks with `--explain-work` and `--no-slice` for the whole-model
+run. Throughput divides states built across all BFS runs by end-to-end time,
+counting shared graphs once and counting states in separate graphs separately.
+Explore is the median of three unprofiled CLI invocations including startup
+and JSON output. Both check modes returned INCONCLUSIVE. Slicing proved 10
+of 30 properties and left 20 inconclusive. The shared whole-model graph left
+all 30 inconclusive. The larger throughput for sliced check covers a mix of
+smaller graphs, including 145 internal traversals at a 500-state budget.
+
+| cProfile entry | Sliced check, seconds | Explore, seconds |
+|---|---:|---:|
+| Total profiled time | 6.880 | 0.477 |
+| BFS (`_explore`) | 4.739 | 0.190 |
+| Transition attempts (`step`, including guard evaluation) | 3.223 | 0.066 |
+| Effect application (`_apply_effects`) | 0.299 | 0.009 |
+| Successor key construction (`_successor_key`) | 0.403 | 0.008 |
+| Slot interning (`_intern`) | 0.190 | 0.001 |
+| Compiled predicate calls (`compile_predicate` wrapper) | 1.626 | 0.068 |
+| Invariant reporting during BFS | 0.037 | 0.079 |
+| Slice analysis initialization and closure | 0.049 | — |
+| Projected model construction (`derive`) | 1.058 | — |
+
+Function timings are cumulative and overlap. Effect application is inside
+`step`, interning is mostly inside successor key construction, and compiled
+predicate calls include guard and invariant evaluation. Interning accounts for
+about 4% of profiled BFS time in sliced check. Transition attempts account for
+most of that BFS time, and projected model construction accounts for about
+15% of the full check profile. Whole-model explore spends more BFS time on
+invariant reporting than on transition attempts. The 2,000-state cap limits
+these observations to the recorded prefixes.
+
 ---
 
 ## Сценарии использования (от них выведены фазы)

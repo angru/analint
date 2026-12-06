@@ -400,7 +400,6 @@ class Graph:
                 locks[lc.entity_cls].append(lc.field_name)
         selected = set(variables or ())
         rules = []
-        self.unchanged_limits = {}
         for action, limits in zip(spec.actions, build_limit_plans(spec), strict=True):
             foreign = {
                 ref.entity_cls.__name__
@@ -422,9 +421,6 @@ class Graph:
             if any(not plain for _, plain in plan.copy_types.values()):
                 raise Unsupported("custom entity copy behaviour")
             changed = tuple(pred for pred, _ in limits.changed_state) if limits else ()
-            self.unchanged_limits[id(action)] = tuple(
-                pred for pred in spec.explore_states if all(pred is not item for item in changed)
-            )
             rules.append(Rule(action, _updates(action), reads, plan, changed))
         inv_reads = []
         for inv in spec.invariants:
@@ -663,27 +659,14 @@ class Graph:
         bdd = self.bdd
         relations = []
         names = {}
-        limit_masks = (
-            {id(pred): self.circuits.predicate(pred)[0] for pred in self.spec.explore_states}
-            if witness
-            else {}
-        )
         for rule in bdd.checked(self.transitions):
             parts = [part for var, part in rule.parts.items() if keep is None or var in keep]
             if parts:
                 relation = bdd.all((rule.gate, *(part for part, _ in parts)))
                 if witness:
-                    # Preserve the event ordering before redundant guards were
-                    # dropped. These guards hold throughout every witness.
-                    relation = bdd.all(
-                        (
-                            relation,
-                            *(
-                                limit_masks[id(pred)]
-                                for pred in self.unchanged_limits[id(rule.action)]
-                            ),
-                        )
-                    )
+                    # Restrict the source before taking preimages so states
+                    # outside the forward closure contribute no intermediate sets.
+                    relation = bdd.both(relation, self.reached)
                 writes = set().union(*(bits for _, bits in parts))
                 if relation:
                     names[(relation, frozenset(writes))] = rule.action
@@ -751,33 +734,54 @@ class Graph:
             self.trace_events = self._events(witness=True)
         events = self.trace_events
         roots = self.root_set if allowed_roots is None else allowed_roots
-        layers = [roots]
+        forward = [roots]
         seen = roots
-        while not (end := bdd.both(layers[-1], target)):
-            next_layer = bdd.both(bdd.image(layers[-1], events), seen ^ 1)
+        # A few forward layers save the broadest preimages near the roots.
+        # Keep this prefix bounded so unrelated branches cannot dominate it.
+        for _ in range(4):
+            if bdd.both(forward[-1], target):
+                break
+            next_layer = bdd.both(bdd.image(forward[-1], events), seen ^ 1)
+            bdd.ensure("witness layer expansion")
             if not next_layer:
                 raise ReplayError("could not extract a symbolic path")
-            if len(layers) >= 512:
-                raise Unsupported("symbolic witness exceeds the replay limit")
-            layers.append(next_layer)
+            forward.append(next_layer)
             seen = bdd.either(seen, next_layer)
-        point = self._witness_point(end)
-        destination = point
-        actions = self.event_actions
+
+        reverse = [target]
+        seen = target
+        while not (meeting := bdd.both(forward[-1], reverse[-1])):
+            next_layer = bdd.both(bdd.image(reverse[-1], events, backward=True), seen ^ 1)
+            bdd.ensure("witness layer expansion")
+            if not next_layer:
+                raise ReplayError("could not extract a symbolic path")
+            reverse.append(next_layer)
+            seen = bdd.either(seen, next_layer)
+
+        middle = self._witness_point(meeting)
+        source, prefix = self._walk_layers(middle, forward, backward=True)
+        destination, suffix = self._walk_layers(middle, reverse, backward=False)
+        for i, code in enumerate(self.root_codes):
+            if bdd.both(source, code):
+                return self._replay(i, prefix[::-1] + suffix, destination)
+        raise ReplayError("symbolic path has no initial root")
+
+    def _walk_layers(
+        self, point: int, layers: list[int], *, backward: bool
+    ) -> tuple[int, list[Action]]:
+        bdd = self.bdd
         path = []
         for layer in reversed(layers[:-1]):
             for i in self.witness_events:
-                pre = bdd.both(layer, bdd.image(point, events, backward=True, index=i))
-                if pre:
-                    point = self._witness_point(pre)
-                    path.append(actions[i])
+                adjacent = bdd.image(point, self.trace_events, index=i, backward=backward)
+                if selected := bdd.both(layer, adjacent):
+                    point = self._witness_point(selected)
+                    path.append(self.event_actions[i])
                     break
             else:
-                raise ReplayError("no predecessor for a symbolic witness")
-        for i, code in enumerate(self.root_codes):
-            if bdd.both(point, code):
-                return self._replay(i, path[::-1], destination)
-        raise ReplayError("symbolic path has no initial root")
+                bdd.ensure("witness path reconstruction")
+                raise ReplayError("missing edge in a symbolic witness")
+        return point, path
 
     def _witness_point(self, states: int) -> int:
         bdd = self.bdd

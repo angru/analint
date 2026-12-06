@@ -448,3 +448,54 @@ def test_stock_fallback_can_rely_on_actions_assessed_symbolically():
     )
     assert _statuses(validate_spec(spec)) == {"bounded": "PASS"}
     assert _statuses(validate_spec(spec, fast=True)) == {"bounded": "PASS"}
+
+
+def test_fast_replays_a_long_counter_witness():
+    class Counter(Entity):
+        low: int = Field(0, ge=0, le=31)
+        high: int = Field(0, ge=0, le=31)
+
+    spec = Spec(
+        id="long_counter",
+        name="Long counter",
+        actions=[
+            Action(id="increment", pre=[Counter.low < 31], effect=[Add(Counter.low, 1)]),
+            Action(
+                id="carry",
+                pre=[Counter.low == 31, Counter.high < 31],
+                effect=[Set(Counter.low, 0), Add(Counter.high, 1)],
+            ),
+        ],
+        queries=[Reachable(And(Counter.high == 31, Counter.low == 31), id="at_limit")],
+    )
+
+    [query] = validate_spec(spec, fast=True, max_states=2, checks=["at_limit"]).query_results
+    assert (query.status, query.backend) == ("PASS", "fast")
+    assert query.trace == (["increment"] * 31 + ["carry"]) * 31 + ["increment"] * 31
+
+
+def test_fast_reports_each_witness_limit_with_one_stderr_notice(monkeypatch, capsys):
+    class Counter(Entity):
+        value: int = Field(0, ge=0, le=2, saturate=True)
+
+    spec = Spec(
+        id="limited_counter",
+        name="Limited counter",
+        actions=[Action(id="increment", effect=[Add(Counter.value, 1)])],
+        queries=[
+            Reachable(Counter.value == 1, id="first"),
+            Reachable(Counter.value == 2, id="second"),
+        ],
+    )
+
+    def hit_limit(self, *args, **kwargs):
+        raise native.LimitReached("native BDD node or time limit reached during witness search")
+
+    monkeypatch.setattr(BDD, "image", hit_limit)
+    result = validate_spec(spec, fast=True)
+    assert [(q.status, q.backend) for q in result.query_results] == [("PASS", None)] * 2
+    [notice] = capsys.readouterr().err.splitlines()
+    assert "limit reached" in notice and "using stock" in notice
+    limits = [f for f in result.exploration_findings if f.code == Code.FAST_LIMIT_REACHED]
+    assert [f.location for f in limits] == ["query:first", "query:second"]
+    assert all("during witness search" in f.message for f in limits)

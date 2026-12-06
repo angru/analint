@@ -330,8 +330,12 @@ check. Label only symbolic results with `backend: "fast"`. The wheel ships the C
   and record it as `fast.unavailable` in the result. Include the first compiler
   diagnostic line when available. A finite-domain inference timeout emits
   one stderr notice per run and records `fast.inference_timeout`. Smaller
-  symbolic slices and stock fallback remain available. Keep integer sumsets
-  exact, including holes, and retain coverage summaries after arena eviction.
+  symbolic slices and stock fallback remain available. Build witnesses by
+  meeting a bounded forward prefix with backward layers in the reached set,
+  then replay the path through the kernel. When a native limit forces stock
+  fallback, report `fast.limit_reached` at each affected check and emit one
+  stderr notice per run. Keep integer sumsets exact, including holes, and
+  retain coverage summaries after arena eviction.
 
 ### Bounded multiplicity
 

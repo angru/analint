@@ -335,7 +335,7 @@ class FastRun:
     def __init__(self, library: ctypes.CDLL, *, selected: bool) -> None:
         self.library = library
         self.selected = selected
-        self.cache: OrderedDict[tuple, Graph | str] = OrderedDict()
+        self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
         self.warnings: list[Finding] = []
 
     def _warn(self, location: str, exc: ReplayError) -> None:
@@ -348,21 +348,36 @@ class FastRun:
         if finding not in self.warnings:
             self.warnings.append(finding)
 
-    def _graph(self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]) -> Graph | str:
+    def _warn_limit(self, location: str, reason: str) -> None:
+        message = f"fast limit reached for {location}, using stock: {reason}"
+        finding = Finding(Severity.WARNING, location, message, Code.FAST_LIMIT_REACHED)
+        if not any(warning.code == finding.code for warning in self.warnings):
+            print(
+                f"analint: {message}. See the report for affected checks.",
+                file=sys.stderr,
+                flush=True,
+            )
+        if finding not in self.warnings:
+            self.warnings.append(finding)
+
+    def _graph(
+        self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
+    ) -> Graph | Exception:
         key = (piece.key, analysis.roots_key(initials))
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        graph: Graph | str
+        graph: Graph | Exception
         try:
             roots, numbers = analysis.project_roots(piece, initials)
             graph = Graph(self.library, analysis.sliced_spec(piece), roots, numbers, piece.vars)
         except (Unsupported, _Unsliceable, RecursionError) as exc:
-            graph = str(exc) or type(exc).__name__
+            # Keep the error type for fallback reporting, without retaining its arena.
+            graph = exc.with_traceback(None)
             if isinstance(exc, DomainInferenceTimeout) and not any(
                 finding.code == Code.FAST_INFERENCE_TIMEOUT for finding in self.warnings
             ):
-                message = f"analint: {graph}. Trying symbolic slices or the stock checker."
+                message = f"analint: {exc}. Trying symbolic slices or the stock checker."
                 print(message, file=sys.stderr, flush=True)
                 self.warnings.append(
                     Finding(
@@ -414,7 +429,9 @@ class FastRun:
     ) -> tuple[Any, Graph, Slice] | None:
         extra = self._whole_graph(analysis, initials) if whole and not self.selected else None
         graph = extra or self._graph(analysis, piece, initials)
-        if isinstance(graph, str):
+        if isinstance(graph, Exception):
+            if isinstance(graph, LimitReached):
+                self._warn_limit(location, f"graph construction: {graph}")
             logger.debug("%s: fast graph unavailable, using stock: %s", location, graph)
             return None
         used = analysis.whole if extra is not None else piece
@@ -443,6 +460,8 @@ class FastRun:
             )
             if extra is not None and piece.key != used.key and not same_graph:
                 return self._run(analysis, piece, initials, location, decide, whole=False)
+            if isinstance(exc, LimitReached):
+                self._warn_limit(location, str(exc))
             logger.debug("%s: fast check fell back to stock: %s", location, exc)
         return None
 
@@ -542,8 +561,8 @@ class FastRun:
             result = _query_result(graph, query, multi_root=len(initials) > 1)
             return result, self._diagnostics(graph)
 
-        # Witness extraction visits each transition at each breadth-first layer.
-        # Keep unrelated transitions out of that search even with a whole graph.
+        # Use the exact slice for Reachable to keep unrelated transitions
+        # out of its witness search.
         # Own-root queries must not share the canonical-invariant whole graph.
         attempt = self._run(
             analysis,

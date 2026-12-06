@@ -66,6 +66,7 @@ from analint.validator.rule_checker import (
     resolve,
 )
 from analint.validator.structural import (
+    _COPY_HOOKS,
     _asserted_present,
     _collect_field_refs,
     _describe,
@@ -142,25 +143,6 @@ class _Plan:
     copy_types: dict  # target -> (declared type, eligible for a dict-only copy)
     changed: frozenset  # context slots any effect can write
     single_target: Any  # one possible changed slot, or None
-
-
-_COPY_HOOKS = frozenset(
-    {
-        "__copy__",
-        "__reduce__",
-        "__reduce_ex__",
-        "__getstate__",
-        "__setstate__",
-        "__getnewargs__",
-        "__getnewargs_ex__",
-        "__new__",
-        "__getattribute__",
-        "__getattr__",
-        "__setattr__",
-        "__class__",
-        "__slots__",
-    }
-)
 
 
 def _has_plain_copy(cls: type) -> bool:

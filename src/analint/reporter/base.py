@@ -50,6 +50,7 @@ class Code(StrEnum):
     UNREGISTERED = "structural.unregistered"
     STALE_REFERENCE = "structural.stale_reference"
     INVALID_ENTRY = "structural.invalid_entry"
+    ENTITY_STATE_HOOK = "structural.entity_state_hook"
     SCOPE_MISUSE = "structural.scope_misuse"
     UNBOUND_VARIABLE = "structural.unbound_variable"
     EFFECT_CONFLICT = "structural.effect_conflict"

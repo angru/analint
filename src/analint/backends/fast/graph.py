@@ -22,6 +22,7 @@ from analint.models.root import Spec
 from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
 from analint.validator.exploration_limits import build_limit_plans, check_roots, step_explored
+from analint.validator.explorer import action_exclusion
 from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, build_plan
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import (
@@ -87,6 +88,7 @@ def _constraint(spec: FieldSpec | None, value: Any) -> tuple[Any, bool]:
 
 
 def _updates(action: Action) -> list[Update]:
+    """Lower simultaneous field and presence writes for the symbolic backends."""
     writes = []
     for effect in action.effect:
         if isinstance(effect, (Set, Add, Subtract)):
@@ -98,6 +100,8 @@ def _updates(action: Action) -> list[Update]:
                 op = _AddExpr if isinstance(effect, Add) else _SubExpr
                 expression = op(effect.field, effect.amount)
             writes.append(Update(var, expression, desc.spec))
+        elif not isinstance(effect, (Create, Delete)):
+            raise Unsupported(f"unsupported effect {type(effect).__name__}")
     for effect in action.effect:
         if isinstance(effect, Create):
             writes.append(Update((effect.target, PRESENT), True))
@@ -411,18 +415,8 @@ class Graph:
         selected = set(variables or ())
         rules = []
         for action, limits in zip(spec.actions, build_limit_plans(spec), strict=True):
-            foreign = {
-                ref.entity_cls.__name__
-                for pred in action.pre
-                for ref in _collect_field_refs(pred)
-                if ref.entity_cls not in states
-            }
-            if foreign:
-                self.excluded[action.id] = (
-                    f"preconditions reference {', '.join(sorted(foreign))}, which is "
-                    "not part of the explored state (event payloads are outside the engine's "
-                    "state model)"
-                )
+            if reason := action_exclusion(action, states):
+                self.excluded[action.id] = reason
                 continue
             reads, lock_reads = _action_vars(action, locks)
             reads |= lock_reads

@@ -11,6 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from analint.backends.fast import check as fast_check
+from analint.backends.fast import smt_bmc
 from analint.backends.fast.native import LimitReached
 from analint.cli import app
 from analint.validator import engine_lock
@@ -45,6 +46,11 @@ def entry(tmp_path):
         '[fast.engines]\n"invariant:*" = "stock"\n"query:Reachable" = "stock"\nlive = "stock"\n'
     )
     return path
+
+
+@pytest.fixture
+def no_solver(monkeypatch):
+    monkeypatch.setitem(sys.modules, "analint.backends.fast.smt_relation", None)
 
 
 def check(entry, *options, code=0):
@@ -151,7 +157,7 @@ def test_invalid_lock_is_preserved_and_locked_is_usage_error(entry):
     assert path.read_text() == "invalid TOML"
 
 
-def test_locked_bdd_cannot_fall_back(entry, monkeypatch):
+def test_locked_bdd_cannot_fall_back(entry, monkeypatch, no_solver):
     entry.with_name("analint.toml").unlink()
     check(entry, "--fast", "--check", "target")
     lock = entry.with_name("analint.lock")
@@ -172,13 +178,18 @@ def test_locked_bdd_cannot_fall_back(entry, monkeypatch):
     assert lock.read_bytes() == original
     normal = runner.invoke(app, args)
     assert normal.exit_code == 0, normal.output
-    assert routes(json.loads(normal.stdout)) == {"target": [("bdd", "lock"), ("stock", "auto")]}
+    row = json.loads(normal.stdout)["queries"][0]
+    assert [(a["engine"], a["source"], a["outcome"]) for a in row["attempts"]] == [
+        ("bdd", "lock", "unsupported"),
+        ("smt-bmc", "auto", "unavailable"),
+        ("stock", "auto", "decided"),
+    ]
     rerun = runner.invoke(app, [*args, "--locked"])
     assert rerun.exit_code == 0, rerun.output
     assert routes(json.loads(rerun.stdout)) == {"target": [("stock", "lock")]}
 
 
-def test_learning_a_fallback_preserves_strict_verdict(entry, monkeypatch):
+def test_learning_a_fallback_preserves_strict_verdict(entry, monkeypatch, no_solver):
     entry.with_name("analint.toml").unlink()
 
     def limit(*args, **kwargs):
@@ -192,8 +203,51 @@ def test_learning_a_fallback_preserves_strict_verdict(entry, monkeypatch):
     assert cold.exit_code == warm.exit_code == 0
     cold_report, warm_report = json.loads(cold.stdout), json.loads(warm.stdout)
     assert any(f["code"] == "fast.limit_reached" for f in cold_report["exploration"])
-    assert routes(cold_report) == {"target": [("bdd", "auto"), ("stock", "auto")]}
+    assert routes(cold_report) == {
+        "target": [("bdd", "auto"), ("smt-bmc", "auto"), ("stock", "auto")]
+    }
     assert routes(warm_report) == {"target": [("stock", "lock")]}
+
+
+@pytest.mark.parametrize("replay_failed", [False, True])
+def test_stock_fallback_learning_after_smt_failure(entry, monkeypatch, replay_failed):
+    entry.write_text(
+        MODEL.replace(
+            'name="Counter", actions=[step]', 'name="Counter", actions=[step], max_states=2'
+        )
+    )
+    entry.with_name("analint.toml").write_text('[fast.engines]\ntarget = "smt-bmc"\n')
+
+    def unsupported(*args):
+        args[-1].failure = "unsupported", "planted BDD limit"
+        return None
+
+    def fail_smt(*args):
+        if replay_failed:
+            raise smt_bmc.ReplayError("planted mismatch")
+        raise TimeoutError("planted timeout")
+
+    monkeypatch.setattr(fast_check, "run_query_fast", unsupported)
+    monkeypatch.setattr(smt_bmc, "_reachable", fail_smt)
+    runner = CliRunner()
+    args = ["check", str(entry), "-f", "json", "--check", "target"]
+    cold = runner.invoke(app, [*args, "--fast"])
+    assert cold.exit_code == 4, cold.output
+    cold_report = json.loads(cold.stdout)
+    assert routes(cold_report) == {
+        "target": [("smt-bmc", "profile"), ("bdd", "auto"), ("stock", "auto")]
+    }
+    [row] = cold_report["queries"]
+    assert row["attempts"][0]["outcome"] == ("replay_failed" if replay_failed else "limit_reached")
+    assert row["attempts"][-1]["outcome"] == "inconclusive"
+    if replay_failed:
+        locked = runner.invoke(app, [*args, "--locked"])
+        assert locked.exit_code == 2, locked.output
+    else:
+        for options in ([], [], ["--locked"]):
+            warm = runner.invoke(app, [*args, *options])
+            assert warm.exit_code == 4, warm.output
+            assert routes(json.loads(warm.stdout)) == {"target": [("stock", "lock")]}
 
 
 def test_library_only_writes_with_explicit_opt_in(entry):

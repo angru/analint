@@ -46,7 +46,7 @@ else:
 
 VERSION = 1
 # Bump when routing, compatibility or default engine budgets change.
-POLICY = 2
+POLICY = 3
 FILENAME = "analint.lock"
 ROUTES = {"bdd", "smt-bmc", "stock", "portfolio"}
 _KEY = re.compile(r"(?:invariant|query):.+\|sha256:[0-9a-f]{64}", re.DOTALL)
@@ -246,13 +246,21 @@ class EngineLock:
         if not self.write or key is None or not route.attempts:
             return
         last = route.attempts[-1]
-        if (last.engine == "stock" or last.outcome != "decided") and any(
-            a.outcome in ("unavailable", "replay_failed") for a in route.attempts
-        ):
+        if any(attempt.outcome == "replay_failed" for attempt in route.attempts):
             return
-        # These checks have no single decisive engine to pin. Re-run the
-        # configured portfolio, including in --locked mode.
-        self.learned[key] = last.engine if last.outcome == "decided" and not mixed else "portfolio"
+        # Keep a bounded stock fallback after an unsuccessful SMT search.
+        # Stock still rechecks the obligation and can report INCONCLUSIVE.
+        stock_fallback = last.engine == "stock" and (
+            route.lock_engine == "stock"
+            or any(
+                attempt.engine == "smt-bmc" and attempt.outcome in ("limit_reached", "unsupported")
+                for attempt in route.attempts
+            )
+        )
+        if not mixed and (last.outcome == "decided" or stock_fallback):
+            self.learned[key] = last.engine
+        else:
+            self.learned[key] = "portfolio"
 
     def save(self) -> None:
         if not self.write:

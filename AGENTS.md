@@ -337,11 +337,16 @@ before filtering with `--check`. Exact matches take precedence within a source.
   portable keys. Bump `engine_lock.POLICY` on routing or default-budget changes.
   Library runs only write routes when explicitly requested.
 Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
-mode report the deciding engine in `backend`. Explicit `smt-bmc` uses Z3 on
-PATH to search for bounded `Reachable` witnesses on a single integer counter.
-Replay must admit every edge and reach the goal. Action defect and change-rule
-coverage use the existing verification pipeline. The wheel ships the C
-  source and builds the core into a private, per-user cache on demand. An OS
+mode report the deciding engine in `backend`. The optional `analint[smt]` extra
+supplies Z3 for bounded `Reachable` and `DeadActions` firing witnesses. Auto
+routes eligible checks through BDD, SMT-BMC and stock, with SMT first when a
+fine additive step predicts a wide BDD domain. The default SMT budget is 24
+edges and two seconds per check. Keep its scalar, presence and definedness
+encoding aligned with the kernel. Replay must match every projected state and
+admit every edge. Reachable needs a total goal and a witness from each projected
+root. SMT firings are positive evidence only. Exact coverage decides dead
+actions, and defect and change-rule coverage use the existing pipeline. The
+  wheel ships the C source and builds the core into a private, per-user cache on demand. An OS
   error using the default cache retries in `$TMPDIR/analint-fast-<uid>`.
   An explicit `ANALINT_FAST_CACHE_DIR` is used as the sole cache location.
   If the core is unavailable, emit one stderr warning on first use

@@ -4,7 +4,7 @@ import json
 import sys
 from dataclasses import asdict
 
-from analint.reporter.base import Code, Finding, Severity, ValidationResult
+from analint.reporter.base import Code, EngineAttempt, Finding, Severity, ValidationResult
 
 
 def report_json(result: ValidationResult, strict: bool = False, *, compact: bool = False) -> None:
@@ -89,11 +89,7 @@ def result_to_dict(
                     else {}
                 ),
                 **({"backend": qr.backend} if qr.backend is not None else {}),
-                **(
-                    {"attempts": [asdict(attempt) for attempt in qr.attempts]}
-                    if qr.attempts is not None
-                    else {}
-                ),
+                **({"attempts": _attempts(qr.attempts)} if qr.attempts is not None else {}),
                 "findings": _findings(qr.findings, compact),
             }
             for qr in result.query_results
@@ -114,11 +110,7 @@ def result_to_dict(
                     else {}
                 ),
                 **({"backend": ir.backend} if ir.backend is not None else {}),
-                **(
-                    {"attempts": [asdict(attempt) for attempt in ir.attempts]}
-                    if ir.attempts is not None
-                    else {}
-                ),
+                **({"attempts": _attempts(ir.attempts)} if ir.attempts is not None else {}),
                 "findings": _findings(ir.findings, compact),
             }
             for ir in result.invariant_results
@@ -159,3 +151,11 @@ def result_to_dict(
             "flows_failed": sum(1 for fr in result.flow_results if not fr.passed),
         },
     }
+
+
+def _attempts(attempts: list[EngineAttempt]) -> list[dict]:
+    rows = [asdict(attempt) for attempt in attempts]
+    for row in rows:
+        if not row["fired"]:
+            del row["fired"]
+    return rows

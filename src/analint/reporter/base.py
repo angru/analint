@@ -174,6 +174,7 @@ class EngineAttempt:
     reason: str | None
     elapsed_ms: float
     bounds: dict[str, int | float]
+    fired: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass

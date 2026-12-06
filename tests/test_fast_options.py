@@ -41,6 +41,12 @@ from analint.validator.selection import SelectionError
 CLOAK = Path(__file__).parent.parent / "examples" / "cloak"
 
 
+@pytest.fixture
+def no_smt_solver(monkeypatch):
+    """Keep the stock fallback reachable when the optional SMT extra is installed."""
+    monkeypatch.setitem(sys.modules, "analint.backends.fast.smt_relation", None)
+
+
 @pytest.mark.parametrize("wide", [False, True])
 def test_fast_checks_root_domain_before_building_graph(monkeypatch, wide):
     class Counter(Entity):
@@ -76,6 +82,7 @@ def test_fast_checks_root_domain_before_building_graph(monkeypatch, wide):
     assert checked.backend == ("stock" if wide else "bdd")
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
     tmp_path, monkeypatch, capsys
 ):
@@ -100,6 +107,7 @@ def test_fast_uses_stock_for_selected_checks_when_compiler_is_unavailable(
     assert any(f.code is Code.FAST_UNAVAILABLE for f in result.exploration_findings)
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch):
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setenv("CC", str(tmp_path / "missing-compiler"))
@@ -117,11 +125,16 @@ def test_fast_cli_keeps_fallback_notice_out_of_json_stdout(tmp_path, monkeypatch
     assert any(f["code"] == "fast.unavailable" for f in report["exploration"])
     assert report["summary"]["warnings"] == 1
 
-    cli = CliRunner().invoke(app, args)
+    terminal_entry = tmp_path / "terminal.py"
+    terminal_entry.write_bytes(entry.read_bytes())
+    cli = CliRunner().invoke(
+        app, ["check", str(terminal_entry), "--fast", "--check", "win_is_reachable"]
+    )
     assert cli.exit_code == 0, cli.exception
     assert "fast backend unavailable" in cli.stdout
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_fast_cli_reports_domain_timeout_once(tmp_path, monkeypatch):
     ticks = count()
     monkeypatch.setattr(graph, "monotonic", lambda: float(next(ticks)))
@@ -177,6 +190,7 @@ def test_fast_preserves_separate_roots_across_a_terminal_lock():
     )
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_failed_symbolic_witness_replay_uses_stock(monkeypatch):
     from analint.backends.fast.graph import Graph
     from analint.backends.fast.native import ReplayError
@@ -382,6 +396,7 @@ def test_native_cache_rebuilds_an_unloadable_library(tmp_path):
     assert library.stat().st_mode & 0o777 == 0o500
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_fast_warns_and_falls_back_on_unresolvable_cache_path(monkeypatch):
     monkeypatch.setenv("ANALINT_FAST_CACHE_DIR", "~analint-no-such-user/cache")
     result = validate(CLOAK, fast=True, checks=["win_is_reachable"])
@@ -517,6 +532,7 @@ def test_fast_replays_a_long_counter_witness():
     assert query.trace == (["increment"] * 31 + ["carry"]) * 31 + ["increment"] * 31
 
 
+@pytest.mark.usefixtures("no_smt_solver")
 def test_fast_reports_each_witness_limit_with_one_stderr_notice(monkeypatch, capsys):
     class Counter(Entity):
         value: int = Field(0, ge=0, le=2, saturate=True)

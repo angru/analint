@@ -55,9 +55,9 @@ analint check ./my-spec --locked
 
 The first command enables the portfolio and creates `analint.lock` beside the
 resolved entry point. The portfolio defaults to trying binary decision diagrams
-(BDDs) before stock exploration. It records decisive engine choices for each
-invariant and query. The BDD engine replays witnesses through the transition
-kernel. Scenarios, flows, action defect coverage, and change-rule coverage keep
+(BDDs), optional SMT-BMC for witness checks, and stock exploration. It records
+engine routes for each invariant and query. The BDD engine replays witnesses
+through the transition kernel. Scenarios, flows, action defect coverage, and change-rule coverage keep
 their own verification rules.
 
 A plain check with a lock runs each check on its learned engine. On a miss it
@@ -70,8 +70,15 @@ merge their entries. The lock is sorted and can be committed with the spec.
 Use `--locked` in CI to require current entries for the requested work.
 Missing, stale, and invalid entries are usage errors (exit 2). An engine that
 cannot decide reports `INCONCLUSIVE` without a fallback for that obligation.
-Mixed and inconclusive results record a portfolio entry so verification reruns
-the configured engines. Checks without buildable roots report their usual
+Mixed results and most inconclusive results record a portfolio entry so verification
+reruns the configured engines. When the portfolio ends in stock after SMT exhausts
+its budget or declines the model, the lock can retain stock even if its search is
+inconclusive. Each rerun still checks the obligation under the same budgets.
+An SMT time limit depends on the machine, so a lock learned on a loaded machine
+can pin stock where SMT would decide elsewhere; delete that entry and rerun
+`check --fast` to retry SMT.
+Unavailable engines allow a decisive fallback to be learned. A replay mismatch
+prevents learning a new route. Checks without buildable roots report their usual
 diagnostics and require no route. A complete search that finds an invariant
 never applies can still record its engine.
 Invocation overrides (`--profile`, `--engine`, `--max-states`, and `--what-if`)
@@ -84,7 +91,7 @@ Use `--profile PATH` to replace that file for the run, and repeat
 ```toml
 [fast.engines]
 "invariant:*" = "bdd"
-"query:Reachable" = "auto"
+"query:Reachable" = { engine = "auto", max_depth = 24 }
 "query:refund_possible" = { engine = "bdd", strict = true, timeout_seconds = 8 }
 ```
 
@@ -95,18 +102,26 @@ rules take precedence over profile rules. Resolve selectors against the composed
 model before applying `--check`. Conflicts at equal specificity and selectors
 that match no eligible check are usage errors (exit 2).
 
-`auto` tries BDD first. For an undecided `Reachable` query, it then tries
-SMT-BMC with a half-second deadline before falling back to stock.
-`bdd` tries BDD then stock. `stock` goes directly to stock.
-An explicit `smt-bmc` preference tries Z3 on PATH before BDD and stock. It
-searches for a `Reachable` equality witness from one root on a single integer
-field with hard `ge` and `le` bounds. Actions add integer constants and may have
-simple comparison guards. The search defaults to 24 edges and two seconds
-per check. Set `max_depth` and `timeout_seconds` in the profile to adjust these
-bounds. A witness must replay through the transition kernel. Exhausting the
-depth or time budget leaves the query undecided by Z3. A profile rule with a
-concrete engine and `strict = true` reports `INCONCLUSIVE` if that engine cannot
-decide. `--strict` continues to treat warnings as errors.
+`auto` tries BDD, SMT-BMC and stock for `Reachable` and the live portion of
+`DeadActions`. A pre-flight puts SMT first on slices whose small additive steps
+span a wide integer interval. Other checks try BDD and stock. A concrete
+preference starts with the named engine, and `stock` goes directly to stock.
+
+Install `analint[smt]` to enable the optional Z3 solver. SMT-BMC accepts integer,
+boolean and enum fields, bounded slot presence, guarded `If`, finite `Lookup`,
+finite quantifiers and counts, linear arithmetic, and multiplication and Python
+floor division with a small finite operand. It applies the same exploration limits and simultaneous effects
+as the stock checker. `Reachable` requires a replayed witness from each distinct
+root and a proof that its goal predicate is total. `DeadActions` merges replayed
+firings, including self-loops, with exact coverage. A dead verdict requires
+complete exact coverage for that action.
+
+SMT-BMC defaults to 24 edges and two seconds per check. Set `max_depth` and
+`timeout_seconds` on an `auto` or `smt-bmc` profile rule to adjust those bounds.
+An exhausted budget, an unsupported model or a missing solver leaves the
+obligation open for the next engine. A concrete rule with `strict = true`
+reports `INCONCLUSIVE` if that engine cannot decide. `--strict` continues to
+treat warnings as errors.
 BDD attempts have a 20-second per-check deadline by default, with tighter
 internal limits. Use `timeout_seconds` on a BDD or auto profile rule to adjust
 that deadline. Stock exploration uses `--max-states` and can also stop at a
@@ -116,7 +131,9 @@ Profiles and engine overrides apply in portfolio mode. In that mode,
 decided query and invariant results report `backend` as `"bdd"`, `"stock"`, or `"smt-bmc"`.
 Their ordered `attempts` list records each engine, rule source, outcome, reason,
 elapsed milliseconds, and bounds. A learned route reports `source: "lock"`
-on its first attempt. Terminal output summarizes engine fallbacks on one line.
+on its first attempt. An SMT firing attempt also reports `fired`, mapping
+expanded action IDs to replay lengths. Terminal output summarizes engine
+fallbacks on one line.
 
 On first use, analint builds its bundled C source with the system compiler on
 macOS and Linux. It keeps the library in a private per-user cache. If using the

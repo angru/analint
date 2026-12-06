@@ -677,6 +677,8 @@ def _run_checks(
             )
             query_result = None
             route = None
+            assessed = {}
+            fired: dict[str, int] = {}
             budget = query_budget(query, spec.max_states, max_states)
             initials = initial_state[0]
             if fast_run is not None and analysis is not None and initials is not None:
@@ -686,8 +688,22 @@ def _run_checks(
                 started = perf_counter()
                 piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
                 route = fast_run.obligation(query, analysis, piece, initials, budget)
-                if route.engine == "smt-bmc":
-                    query_result = smt_bmc.attempt(route, query, analysis, initials)
+                eligible = isinstance(query, (Reachable, DeadActions))
+                try_smt = partial(
+                    smt_bmc.attempt,
+                    route,
+                    query,
+                    analysis,
+                    initials,
+                    piece=piece,
+                    coverage=assessed,
+                    fired=fired,
+                )
+                smt_first = route.engine == "smt-bmc" or (
+                    eligible and route.engine == "auto" and fast_run.prefers_smt(analysis, piece)
+                )
+                if smt_first:
+                    query_result = try_smt()
                 if query_result is None:
                     query_result = fast_run.decide(
                         route,
@@ -700,14 +716,21 @@ def _run_checks(
                             initials,
                             budget,
                             explorations,
+                            **(
+                                {"assessed": assessed, "fired": fired}
+                                if isinstance(query, DeadActions)
+                                else {}
+                            ),
                         ),
                     )
                 if (
-                    route.preference.engine == "auto"
-                    and isinstance(query, Reachable)
+                    eligible
+                    and not smt_first
+                    and not route.strict
+                    and route.engine != "stock"
                     and (query_result is None or query_result.backend is None)
                 ):
-                    query_result = smt_bmc.attempt(route, query, analysis, initials)
+                    query_result = try_smt() or query_result
                 if (
                     route.strict
                     and route.attempts
@@ -716,6 +739,8 @@ def _run_checks(
                     if query_result is None:
                         query_result = QueryResult(query.id, type(query).__name__)
                     route.stop(query_result, f"query:{query.id}")
+                elif query_result is not None and query_result.backend is None:
+                    query_result = None
                 if query_result is not None:
                     canonical = not (query.given or query.given_any or query.initial is not None)
                     if not isinstance(query, DeadActions):
@@ -727,6 +752,15 @@ def _run_checks(
                             canonical=canonical,
                             actions=actions,
                             limit_projection_work=not canonical and actions is None,
+                        )
+                    elif query_result.backend == "smt-bmc":
+                        fast_run.cover(
+                            analysis,
+                            initials,
+                            budget,
+                            explorations,
+                            canonical=canonical,
+                            actions=actions,
                         )
                     elif query_result.backend is None:
                         cover_actions(analysis, initials, budget, explorations, actions=actions)
@@ -740,12 +774,12 @@ def _run_checks(
                             isinstance(query, DeadActions)
                             and fast_run is not None
                             and route is not None
-                            and route.bdd_ran
+                            and (route.bdd_ran or fired)
                             and analysis is not None
                             and initials is not None
                         ):
                             query_result = fast_run.dead_actions(
-                                query, analysis, initials, budget, explorations
+                                query, analysis, initials, budget, explorations, fired=fired
                             )
                             assert query_result is not None
                             query_result.exploration_limited = query_has_limits(
@@ -787,11 +821,14 @@ def _run_checks(
                         query_result.attempts = []
             # A mixed DeadActions result can rely on BDD firings alongside stock coverage.
             if route is not None and fast_run is not None:
+                mixed_firings = bool(fired) and (
+                    query_result.backend != "smt-bmc"
+                    or any(exp.fired - fired.keys() for exp in assessed.values())
+                )
                 fast_run.record_route(
                     route,
                     mixed=isinstance(query, DeadActions)
-                    and route.bdd_ran
-                    and query_result.backend == "stock",
+                    and ((route.bdd_ran and query_result.backend == "stock") or mixed_firings),
                 )
             if work is not None and native_graphs is not None:
                 work.link(f"query:{query.id}", native_graphs.get(query.id))

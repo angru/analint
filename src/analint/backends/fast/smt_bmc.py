@@ -1,193 +1,330 @@
-"""Bounded Reachable witnesses for a single integer counter, using Z3 on PATH."""
+"""Bounded positive witnesses, replayed against the exploration kernel."""
 
 from __future__ import annotations
 
-import re
-from shutil import which
-from subprocess import CalledProcessError, TimeoutExpired, run
+from collections.abc import Iterator
+from dataclasses import dataclass
 from time import monotonic, perf_counter
+from typing import TYPE_CHECKING, Any
 
-from analint.models.effect import Add
-from analint.models.entity import FieldDescriptor, all_fields
-from analint.models.predicate import Predicate, _Eq, _Gt, _Gte, _Lt, _Lte, _Ne
-from analint.models.query import Reachable
+from analint.models.action import Action
+from analint.models.conditional import _If
+from analint.models.effect import Add, Subtract
+from analint.models.entity import all_fields
+from analint.models.predicate import _And, _Eq, _Gt, _Gte, _Lt, _Lte
+from analint.models.query import DeadActions, Reachable
 from analint.models.root import Query
+from analint.models.scope import field_context_key, is_field_ref
 from analint.reporter.base import Code, Finding, QueryResult, Severity
 from analint.validator.engine_routes import Route
 from analint.validator.exploration_limits import step_explored
-from analint.validator.explorer import _trace_str, state_key
+from analint.validator.explorer import Exploration, _trace_str, action_exclusion, state_key
 from analint.validator.kernel import Outcome
 from analint.validator.rule_checker import evaluate
-from analint.validator.slicing import SliceAnalysis
+from analint.validator.slicing import Slice, SliceAnalysis, Var, _entity_cls
 from analint.validator.structural import _describe
 
-from .native import Unsupported
+from .circuits import DOMAIN_LIMIT
+from .native import ReplayError, Unsupported
 
-_OPERATORS = {_Eq: "=", _Ne: "distinct", _Gt: ">", _Gte: ">=", _Lt: "<", _Lte: "<="}
+if TYPE_CHECKING:
+    from .smt_relation import Relation
 
-
-def _integer(value: int) -> str:
-    return str(value) if value >= 0 else f"(- {-value})"
-
-
-def _comparison(predicate: Predicate, field: FieldDescriptor, variable: str) -> str:
-    operator = _OPERATORS.get(type(predicate))
-    if operator is None or not isinstance(predicate, tuple(_OPERATORS)):
-        raise Unsupported("SMT-BMC requires simple integer comparisons")
-    left, right = predicate.left, predicate.right
-    if left is field and type(right) is int:
-        return f"({operator} {variable} {_integer(right)})"
-    if right is field and type(left) is int:
-        return f"({operator} {_integer(left)} {variable})"
-    raise Unsupported("SMT-BMC comparisons require the counter and an integer literal")
+DEFAULT_DEPTH = 24
+DEFAULT_SECONDS = 2.0
 
 
-def _search(
-    query: Query, analysis: SliceAnalysis, initials: list[dict], max_depth: int, deadline: float
-) -> tuple[QueryResult | None, str, str | None]:
-    if not isinstance(query, Reachable) or type(query.predicate) is not _Eq or len(initials) != 1:
-        raise Unsupported("SMT-BMC requires one Reachable root and an equality goal")
-    goal = query.predicate
-    field = goal.left if isinstance(goal.left, FieldDescriptor) else goal.right
-    if not isinstance(field, FieldDescriptor):
-        raise Unsupported("SMT-BMC requires a singleton integer field")
-    root = initials[0]
-    piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
-    spec = analysis.sliced_spec(piece)
-    variables = piece.vars
-    if variables is None:
-        variables = frozenset((cls, name) for cls in spec.entities for name in all_fields(cls))
-    bounds = field.spec
-    value = getattr(root.get(field.entity_cls), field.field_name, None)
-    if (
-        variables != {(field.entity_cls, field.field_name)}
-        or type(value) is not int
-        or bounds is None
-        or type(bounds.ge) is not int
-        or type(bounds.le) is not int
-        or bounds.gt is not None
-        or bounds.lt is not None
-        or bounds.saturate
-        or bounds.values is not None
-        or field.lifecycle is not None
-        or spec.explore_states
-        or spec.scopes
-    ):
-        raise Unsupported("SMT-BMC requires a single integer counter with hard bounds")
+def _increment_values(value: Any) -> Iterator[int]:
+    if type(value) is int and value:
+        yield abs(value)
+    elif isinstance(value, _If):
+        yield from _increment_values(value.then_value)
+        yield from _increment_values(value.else_value)
 
-    increments = []
-    for action in spec.actions:
-        if action.post or action.ensures or action.emits or action.explore_pre:
-            raise Unsupported(
-                f"SMT-BMC does not support additional checks or events on {action.id}"
-            )
-        if len(action.effect) != 1 or not isinstance(action.effect[0], Add):
-            raise Unsupported(f"SMT-BMC requires one constant addition on {action.id}")
-        effect = action.effect[0]
-        if effect.field is not field or type(effect.amount) is not int:
-            raise Unsupported(f"SMT-BMC requires one constant addition on {action.id}")
-        increments.append(_integer(effect.amount))
-        for predicate in action.pre:
-            _comparison(predicate, field, "b0")
 
-    solver = which("z3")
-    if solver is None:
-        return None, "unavailable", "Z3 executable not found on PATH"
-
-    def ask(formula: str) -> str:
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        return run(
-            [solver, "-in", "-smt2"],
-            input=formula,
-            text=True,
-            capture_output=True,
-            timeout=remaining,
-            check=True,
-        ).stdout.strip()
-
-    lines = ["(set-logic QF_LIA)", "(set-option :produce-models true)"]
-    for depth in range(max_depth + 1):
-        variable = f"b{depth}"
-        lines.append(f"(declare-const {variable} Int)")
-        lines.append(f"(assert (<= {_integer(bounds.ge)} {variable} {_integer(bounds.le)}))")
-        if depth == 0:
-            lines.append(f"(assert (= b0 {_integer(value)}))")
-        else:
-            previous = f"b{depth - 1}"
-            choice = f"a{depth - 1}"
-            lines.append(f"(declare-const {choice} Int)")
-            edges = []
-            for index, (action, amount) in enumerate(zip(spec.actions, increments, strict=True)):
-                guards = [_comparison(p, field, previous) for p in action.pre]
-                terms = [
-                    f"(= {choice} {index})",
-                    *guards,
-                    f"(= {variable} (+ {previous} {amount}))",
-                ]
-                edges.append(f"(and {' '.join(terms)})")
-            lines.append(f"(assert (or {' '.join(edges)}))")
-        formula = "\n".join(
-            [*lines, f"(assert {_comparison(goal, field, variable)})", "(check-sat)\n"]
-        )
-        answer = ask(formula)
-        if answer == "unsat":
-            if not spec.actions:
-                break
+def _bounds(predicates: list) -> Iterator[tuple[Var, bool, int]]:
+    for pred in predicates:
+        if isinstance(pred, _And):
+            yield from _bounds(list(pred.exprs))
+        if not isinstance(pred, (_Eq, _Gte, _Gt, _Lte, _Lt)):
             continue
-        if answer != "sat":
-            return None, "inconclusive", "Z3 returned no satisfiability decision"
+        left, right = pred.left, pred.right
+        lower = isinstance(pred, (_Gte, _Gt))
+        if is_field_ref(right):
+            left, right, lower = right, left, not lower
+        if is_field_ref(left) and type(right) is int:
+            var = field_context_key(left), left.field_name
+            yield var, lower, right
+            if isinstance(pred, _Eq):
+                yield var, not lower, right
 
-        choices = {}
-        if depth:
-            names = " ".join(f"a{i}" for i in range(depth))
-            model = ask(formula + f"(get-value ({names}))\n")
-            pairs = re.findall(r"\(a(\d+)\s+(\d+)\)", model)
-            choices = {int(index): int(choice) for index, choice in pairs}
+
+def prefer_first(analysis: SliceAnalysis, piece: Slice) -> bool:
+    """Rank fine additive steps spanning more values than the BDD atom limit."""
+    state_bounds = list(_bounds(analysis.spec.explore_states))
+    for action in piece.actions:
+        additive = [effect for effect in action.effect if isinstance(effect, (Add, Subtract))]
+        if not additive:
+            continue
+        bounds = [*state_bounds, *_bounds([*action.pre, *action.explore_pre])]
+        for effect in additive:
+            if not is_field_ref(effect.field):
+                continue
+            key = field_context_key(effect.field)
+            var = key, effect.field.field_name
+            spec = all_fields(_entity_cls(key))[var[1]].spec
+            lower = [value for target, is_lower, value in bounds if target == var and is_lower]
+            upper = [value for target, is_lower, value in bounds if target == var and not is_lower]
+            if spec is not None:
+                lower.extend(value for value in (spec.ge, spec.gt) if type(value) is int)
+                upper.extend(value for value in (spec.le, spec.lt) if type(value) is int)
+            lo, hi = max(lower, default=None), min(upper, default=None)
             if (
-                not model.startswith("sat\n")
-                or len(pairs) != depth
-                or choices.keys() != set(range(depth))
-                or any(choice >= len(spec.actions) for choice in choices.values())
+                type(lo) is int
+                and type(hi) is int
+                and any(hi - lo >= step * DOMAIN_LIMIT for step in _increment_values(effect.amount))
             ):
-                return None, "inconclusive", "Z3 did not return a valid action sequence"
+                return True
+    return False
 
+
+@dataclass
+class Witness:
+    trace: list[str]
+    context: dict
+    visited: set[bytes]
+
+
+class Unroll:
+    def __init__(self, relation: Relation) -> None:
+        from .smt_relation import z3
+
+        self.z3 = z3
+        self.relation = relation
+        self.solver = z3.Solver()
+        self.frames = [relation.frame("state_0")]
+        self.choices: list = []
+        self.solver.add(relation.frame_domain(self.frames[0]))
+
+    def extend(self) -> None:
+        time = len(self.frames)
+        frame = self.relation.frame(f"state_{time}")
+        choice = self.z3.Int(f"action_{time}")
+        self.solver.add(self.relation.instantiate(self.frames[-1], frame, choice))
+        self.frames.append(frame)
+        self.choices.append(choice)
+
+    def root(self, context: dict) -> Any:
+        return self.z3.And(*self.relation.snapshot(self.frames[0], context))
+
+    def solve(self, *facts: Any) -> Any:
+        self.relation.limit(self.solver)
+        answer = self.solver.check(*facts)
+        if answer == self.z3.unsat:
+            return None
+        if answer == self.z3.sat:
+            return self.solver.model()
+        raise TimeoutError(f"Z3 stopped: {self.solver.reason_unknown()}")
+
+    def replay(self, model: Any, root: dict) -> Witness:
         context = root
-        trace = []
+        trace: list[str] = []
         visited = {state_key(root)}
-        for index in range(depth):
-            if monotonic() >= deadline:
-                raise TimeoutError
-            action = spec.actions[choices[index]]
-            edge = step_explored(spec, action, context)
+
+        def matches(frame: Any) -> None:
+            try:
+                facts = self.relation.snapshot(frame, context)
+            except Unsupported as exc:
+                raise ReplayError(str(exc)) from exc
+            if any(not self.z3.is_true(model.eval(fact, model_completion=True)) for fact in facts):
+                raise ReplayError("encoded state differs from kernel state")
+
+        matches(self.frames[0])
+        for frame, tag in zip(self.frames[1:], self.choices, strict=True):
+            self.relation.check()
+            index = model.eval(tag, model_completion=True).as_long()
+            action = self.relation.actions[index]
+            edge = step_explored(
+                self.relation.spec, action, context, plan=self.relation.plans[index]
+            )
             if edge.outcome is not Outcome.ACCEPTED or edge.post_context is None or edge.findings:
-                return None, "replay_failed", f"kernel did not accept {action.id}"
+                raise ReplayError(f"kernel did not admit {action.id}")
             context = edge.post_context
+            matches(frame)
             trace.append(action.id)
             visited.add(state_key(context))
-        if not evaluate(goal, context):
-            return None, "replay_failed", "replayed path did not reach the goal"
+        return Witness(trace, context, visited)
 
-        label = query.label or _describe(goal)
-        finding = Finding(
-            Severity.INFO,
-            f"query:{query.id}",
-            f"'{label}' reachable: {_trace_str(trace)}",
-            Code.WITNESS,
-        )
-        result = QueryResult(
-            query.id,
-            "Reachable",
-            findings=[finding],
-            states_explored=len(visited),
-            trace=trace,
-            witness_key=state_key(context),
-            slice=piece.summary(),
-        )
-        return result, "decided", None
 
-    return None, "limit_reached", "no witness within the SMT-BMC depth limit"
+def _reachable(
+    query: Reachable,
+    analysis: SliceAnalysis,
+    piece: Slice,
+    initials: list[dict],
+    depth: int,
+    deadline: float,
+) -> QueryResult | None:
+    from .smt_relation import Relation, z3
+
+    roots, numbers = analysis.project_roots(piece, initials)
+    relation = Relation(analysis, piece, roots, deadline)
+    if not relation.pre.applicable(query.predicate):
+        raise Unsupported("SMT goal references missing state")
+    goal = relation.pre.term(query.predicate)
+    proof = z3.Solver()
+    admitted = [relation.pre.term(pred).holds() for pred in relation.spec.explore_states]
+    relation.limit(proof)
+    totality = proof.check(relation.domain, *admitted, z3.Not(goal.defined))
+    if totality == z3.unknown:
+        raise TimeoutError(f"Z3 stopped proving goal totality: {proof.reason_unknown()}")
+    if totality != z3.unsat:
+        raise Unsupported("could not prove the Reachable goal is total over admitted states")
+
+    unroll = Unroll(relation)
+    pending = {
+        number: (root, unroll.root(root)) for number, root in zip(numbers, roots, strict=True)
+    }
+    witnesses = {}
+    visited: set[bytes] = set()
+    for level in range(depth + 1):
+        target = unroll.frames[-1].term(query.predicate).holds()
+        for number, (root, assumption) in list(pending.items()):
+            model = unroll.solve(assumption, target)
+            if model is None:
+                continue
+            witness = unroll.replay(model, root)
+            try:
+                reached = evaluate(query.predicate, witness.context)
+            except Exception as exc:
+                raise ReplayError(f"replayed goal raised {exc}") from exc
+            if not reached:
+                raise ReplayError("replayed path did not reach the goal")
+            witnesses[number] = witness
+            visited.update(witness.visited)
+            del pending[number]
+        if not pending or level == depth or not relation.actions:
+            break
+        unroll.extend()
+    if pending:
+        return None
+
+    first = witnesses[numbers[0]]
+    label = query.label or _describe(query.predicate)
+    return QueryResult(
+        query.id,
+        "Reachable",
+        findings=[
+            Finding(
+                Severity.INFO,
+                f"query:{query.id}",
+                f"'{label}' reachable (replayed): "
+                f"{f'init #{number} ⊢ ' if len(initials) > 1 else ''}{_trace_str(witness.trace)}",
+                Code.WITNESS,
+            )
+            for number, witness in sorted(witnesses.items())
+        ],
+        states_explored=len(visited),
+        trace=first.trace,
+        witness_key=state_key(first.context),
+        slice=piece.summary(),
+    )
+
+
+def _firing_batch(
+    analysis: SliceAnalysis,
+    piece: Slice,
+    initials: list[dict],
+    targets: list[Action],
+    fired: dict[str, int],
+    depth: int,
+    deadline: float,
+) -> None:
+    from .smt_relation import Relation, z3
+
+    roots, _ = analysis.project_roots(piece, initials)
+    relation = Relation(analysis, piece, roots, deadline)
+    unroll = Unroll(relation)
+    rooted = [unroll.root(root) for root in roots]
+    by_id = {id(action): index for index, action in enumerate(relation.actions)}
+    pending = {by_id[id(a)]: a.id for a in targets if id(a) in by_id}
+    if not pending:
+        return
+    unroll.solver.add(z3.Or(*rooted))
+    for _ in range(depth):
+        unroll.extend()
+        tag = unroll.choices[-1]
+        while pending:
+            model = unroll.solve(z3.Or(*(tag == index for index in pending)))
+            if model is None:
+                break
+            root = next(
+                root
+                for root, term in zip(roots, rooted, strict=True)
+                if z3.is_true(model.eval(term, model_completion=True))
+            )
+            witness = unroll.replay(model, root)
+            action_id = pending.pop(model.eval(tag).as_long())
+            if witness.trace[-1] != action_id:
+                raise ReplayError(f"replayed path did not fire {action_id}")
+            fired[action_id] = len(witness.trace)
+        if not pending:
+            return
+
+
+def _live(
+    query: DeadActions,
+    analysis: SliceAnalysis,
+    initials: list[dict],
+    coverage: dict[int, Exploration],
+    fired: dict[str, int],
+    depth: int,
+    deadline: float,
+) -> QueryResult | None:
+    from analint.validator.explorer import _dead_actions_result
+
+    groups: dict[tuple, tuple[Slice, list[Action]]] = {}
+    state_types = set(analysis.spec.entities)
+    for action in analysis.spec.actions:
+        exp = coverage.get(id(action))
+        if exp is not None and (not exp.capped or action.id in exp.fired | exp.excluded.keys()):
+            continue
+        if reason := action_exclusion(action, state_types):
+            exclusion = Exploration(store_edges=False)
+            exclusion.excluded[action.id] = reason
+            coverage[id(action)] = exclusion
+            continue
+        piece = analysis.action_slice(action)
+        groups.setdefault(piece.key, (piece, []))[1].append(action)
+
+    unsupported = None
+    limited = False
+    for remaining, (piece, actions) in zip(range(len(groups), 0, -1), groups.values(), strict=True):
+        now = monotonic()
+        try:
+            _firing_batch(
+                analysis, piece, initials, actions, fired, depth, now + (deadline - now) / remaining
+            )
+        except Unsupported as exc:
+            unsupported = str(exc)
+        except TimeoutError:
+            limited = True
+
+    if all(
+        action.id in fired
+        or (
+            (exp := coverage.get(id(action))) is not None
+            and (action.id in exp.fired or action.id in exp.excluded)
+        )
+        for action in analysis.spec.actions
+    ):
+        return _dead_actions_result(
+            query, analysis.spec, coverage, [], initials, replayed_firings=fired.keys()
+        )
+    if limited:
+        raise TimeoutError("SMT-BMC firing search timed out")
+    if unsupported is not None:
+        raise Unsupported(unsupported)
+    return None
 
 
 def attempt(
@@ -195,31 +332,50 @@ def attempt(
     query: Query | None,
     analysis: SliceAnalysis | None,
     initials: list[dict] | None,
+    *,
+    piece: Slice | None = None,
+    coverage: dict[int, Exploration] | None = None,
+    fired: dict[str, int] | None = None,
 ) -> QueryResult | None:
     started = perf_counter()
-    timeout = 0.5 if route.preference.engine == "auto" else route.preference.timeout_seconds or 2.0
-    max_depth = route.preference.max_depth or 24
+    timeout = (
+        route.preference.timeout_seconds if route.preference.engine in ("smt-bmc", "auto") else None
+    ) or DEFAULT_SECONDS
+    depth = route.preference.max_depth or DEFAULT_DEPTH
     deadline = monotonic() + timeout
     result = None
+    reason = "no witness within the SMT-BMC depth limit"
+    outcome = "limit_reached"
     try:
-        if query is None or analysis is None or initials is None:
-            raise Unsupported("SMT-BMC supports only Reachable queries")
-        result, outcome, reason = _search(query, analysis, initials, max_depth, deadline)
+        if analysis is None or not initials or not isinstance(query, (Reachable, DeadActions)):
+            raise Unsupported("SMT-BMC supports Reachable and DeadActions firing witnesses")
+        if monotonic() >= deadline:
+            raise TimeoutError
+        if isinstance(query, Reachable):
+            assert piece is not None
+            result = _reachable(query, analysis, piece, initials, depth, deadline)
+        else:
+            assert coverage is not None and fired is not None
+            result = _live(query, analysis, initials, coverage, fired, depth, deadline)
+        if result is not None:
+            outcome, reason = "decided", None
+    except TimeoutError as exc:
+        reason = str(exc) or "SMT-BMC search timed out"
+    except ImportError as exc:
+        outcome, reason = "unavailable", f"install analint[smt] to use Z3 ({exc})"
+    except ReplayError as exc:
+        outcome, reason = "replay_failed", str(exc)
     except Unsupported as exc:
         outcome, reason = "unsupported", str(exc)
-    except (TimeoutError, TimeoutExpired):
-        outcome, reason = "limit_reached", "SMT-BMC search timed out"
-    except OSError as exc:
-        outcome, reason = "unavailable", f"could not run Z3: {exc}"
-    except CalledProcessError:
-        outcome, reason = "inconclusive", "Z3 exited with an error"
     route.record(
         "smt-bmc",
-        outcome,
+        "partial" if fired and outcome in ("unsupported", "limit_reached") else outcome,
         reason,
         (perf_counter() - started) * 1000,
-        {"timeout_seconds": timeout, "max_depth": max_depth},
+        {"timeout_seconds": timeout, "max_depth": depth},
     )
+    if fired:
+        route.attempts[-1].fired = dict(sorted(fired.items()))
     if result is not None:
         route.finish(result)
     return result

@@ -63,6 +63,7 @@ docs = ["mkdocs-material"]
 mcp = [
     "mcp>=1.0,<2",
 ]
+smt = ["z3-solver>=4.13"]
 
 [project.scripts]
 analint = "analint.cli:app"
@@ -123,7 +124,7 @@ ignore = [
 python-version = "3.12"
 
 [tool.ty.analysis]
-allowed-unresolved-imports = ["mcp.**"]
+allowed-unresolved-imports = ["mcp.**", "z3"]
 
 [tool.ty.src]
 include = ["src"]

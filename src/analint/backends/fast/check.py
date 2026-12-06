@@ -378,6 +378,7 @@ class FastRun:
     ) -> None:
         self.selected = selected
         self.routes = routes
+        self.smt_preflight: dict[tuple, bool] = {}
         self.lock = lock
         self.spec_id = spec_id
         # A learned route may skip the attempt that produced a resource notice.
@@ -419,6 +420,12 @@ class FastRun:
         if self.lock is not None:
             self.lock.match(route, check, analysis, piece, initials, budget)
         return route
+
+    def prefers_smt(self, analysis: SliceAnalysis, piece: Slice) -> bool:
+        key = id(analysis), piece.key
+        if key not in self.smt_preflight:
+            self.smt_preflight[key] = smt_bmc.prefer_first(analysis, piece)
+        return self.smt_preflight[key]
 
     def record_route(self, route: Route, *, mixed: bool = False) -> None:
         if self.lock is not None:
@@ -850,6 +857,8 @@ class FastRun:
         cache: dict,
         *,
         probe: BDDAttempt | None = None,
+        assessed: dict[int, Exploration] | None = None,
+        fired: dict[str, int] | None = None,
     ) -> QueryResult | None:
         canonical = not (query.given or query.given_any or query.initial is not None)
         firing_proofs: list[dict] = []
@@ -863,9 +872,16 @@ class FastRun:
             firing_proofs=firing_proofs if probe is None else None,
             limit_projection_work=not canonical,
         )
-        if len(coverage) != len(analysis.spec.actions):
-            return None
-        return _dead_actions_result(query, analysis.spec, coverage, firing_proofs, initials)
+        if assessed is not None:
+            assessed.update(coverage)
+        return _dead_actions_result(
+            query,
+            analysis.spec,
+            coverage,
+            firing_proofs,
+            initials,
+            replayed_firings=(fired or {}).keys(),
+        )
 
 
 def run_query_fast(
@@ -877,9 +893,14 @@ def run_query_fast(
     budget: int,
     cache: dict,
     probe: BDDAttempt,
+    *,
+    assessed: dict[int, Exploration] | None = None,
+    fired: dict[str, int] | None = None,
 ) -> QueryResult | None:
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
-        return run.dead_actions(query, analysis, initials, budget, cache, probe=probe)
+        return run.dead_actions(
+            query, analysis, initials, budget, cache, probe=probe, assessed=assessed, fired=fired
+        )
     found = run.query(query, analysis, piece, initials, budget, canonical=canonical, probe=probe)
     return found[0] if found is not None else None

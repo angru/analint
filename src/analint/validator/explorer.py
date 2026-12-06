@@ -16,6 +16,7 @@ import copy
 from array import array
 from collections import Counter, deque
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from enum import Enum
@@ -749,6 +750,21 @@ def _field_annotation(entity_cls: type, field_name: str) -> Any:
 _STORE: Any = None
 
 
+def action_exclusion(action: Action, state_types: AbstractSet[type]) -> str | None:
+    foreign = {
+        ref.entity_cls.__name__
+        for pred in action.pre
+        for ref in _collect_field_refs(pred)
+        if ref.entity_cls not in state_types
+    }
+    if not foreign:
+        return None
+    return (
+        f"preconditions reference {', '.join(sorted(foreign))}, which is "
+        "not part of the explored state (event payloads are outside the engine's state model)"
+    )
+
+
 def explore(
     spec: Spec,
     initial_ctxs: list[dict],
@@ -821,18 +837,8 @@ def _explore(
     # never enabling them (research/14 §7.5).
     state_types = set(spec.entities)
     for action in spec.actions:
-        foreign = {
-            r.entity_cls.__name__
-            for pred in action.pre
-            for r in _collect_field_refs(pred)
-            if r.entity_cls not in state_types
-        }
-        if foreign:
-            exp.excluded[action.id] = (
-                f"preconditions reference {', '.join(sorted(foreign))}, which is "
-                f"not part of the explored state (event payloads are outside "
-                f"the engine's state model)"
-            )
+        if reason := action_exclusion(action, state_types):
+            exp.excluded[action.id] = reason
             exp.report_once(
                 Severity.WARNING,
                 f"action:{action.id}",
@@ -2629,8 +2635,12 @@ def _dead_actions_result(
     per_action: dict[int, Exploration],
     firing_proofs: list[dict],
     initials: list[dict],
+    *,
+    replayed_firings: AbstractSet[str] = frozenset(),
 ) -> QueryResult:
-    result = _eval_dead_actions_sliced(query.id or type(query).__name__, spec, per_action)
+    result = _eval_dead_actions_sliced(
+        query.id or type(query).__name__, spec, per_action, replayed_firings=replayed_firings
+    )
     if firing_proofs:
         from analint.validator.derived_proof import root_source
 
@@ -2653,7 +2663,11 @@ def _dead_actions_result(
 
 
 def _eval_dead_actions_sliced(
-    qid: str, spec: Spec, per_action: dict[int, Exploration]
+    qid: str,
+    spec: Spec,
+    per_action: dict[int, Exploration],
+    *,
+    replayed_firings: AbstractSet[str] = frozenset(),
 ) -> QueryResult:
     """DeadActions over per-action slices: an action is dead only if its own
     slice was exhausted without firing it; a capped slice decides nothing."""
@@ -2661,11 +2675,14 @@ def _eval_dead_actions_sliced(
     undecided: list[str] = []
     excluded: dict[str, str] = {}
     for action in spec.actions:
-        exp = per_action[id(action)]
-        if action.id in exp.excluded:
+        exp = per_action.get(id(action))
+        if exp is not None and action.id in exp.excluded:
             excluded[action.id] = exp.excluded[action.id]
-        elif action.id not in exp.fired:
-            (undecided if exp.capped else dead).append(action.id)
+        elif action.id not in replayed_firings:
+            if exp is None:
+                undecided.append(action.id)
+            elif action.id not in exp.fired:
+                (undecided if exp.capped else dead).append(action.id)
     distinct = {id(exp): exp for exp in per_action.values()}.values()
     explored = sum(exp.state_count for exp in distinct)
     findings = []

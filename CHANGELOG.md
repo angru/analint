@@ -9,6 +9,11 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- Install `analint[smt]` for Z3-backed bounded reachability and live-action
+  witnesses over integer, boolean, enum and bounded-scope state. The portfolio
+  tries SMT on eligible checks and verifies each witness through the transition
+  kernel. The default SMT budget is 24 edges and two seconds per check.
+
 - `check --fast` routes queries and invariants through BDD and stock per check.
   Configure preferences in `analint.toml` or with `--profile` and repeatable
   `--engine` overrides. Strict profile rules stop at an inconclusive engine

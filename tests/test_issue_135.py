@@ -1,9 +1,7 @@
 """Phase 1 engine routing through the normal verification entry points."""
 
 import json
-import shutil
-from subprocess import TimeoutExpired
-from types import SimpleNamespace
+import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -37,6 +35,17 @@ def spec_file(tmp_path):
     entry = tmp_path / "spec.py"
     entry.write_text(MODEL)
     return entry
+
+
+@pytest.fixture
+def no_solver(monkeypatch):
+    monkeypatch.setitem(sys.modules, "z3", None)
+    monkeypatch.setitem(sys.modules, "analint.backends.fast.smt_relation", None)
+
+
+@pytest.fixture
+def solver():
+    return pytest.importorskip("z3", reason="requires the optional analint[smt] extra")
 
 
 def check(path, *args, exit_code=0):
@@ -140,8 +149,7 @@ def test_engine_usage_errors_resolve_before_check_filter(spec_file, rules, optio
     assert message in report["error"]
 
 
-def test_unavailable_smt_has_ordered_fallback_or_strict_inconclusive(spec_file, monkeypatch):
-    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
+def test_unavailable_smt_has_ordered_fallback_or_strict_inconclusive(spec_file, no_solver):
     profile = spec_file.with_name("analint.toml")
     profile.write_text(
         '[fast.engines]\ncan_reach = "smt-bmc"\n'
@@ -185,7 +193,9 @@ def test_explicit_stock_deadline_bounds_the_deciding_search(spec_file, target):
     assert attempt["bounds"]["timeout_seconds"] == 1e-12
 
 
-def test_missing_bdd_runtime_records_attempt_and_single_terminal_fallback(spec_file, monkeypatch):
+def test_missing_bdd_runtime_records_attempt_and_single_terminal_fallback(
+    spec_file, monkeypatch, no_solver
+):
     loads = 0
 
     def unavailable():
@@ -194,8 +204,7 @@ def test_missing_bdd_runtime_records_attempt_and_single_terminal_fallback(spec_f
         raise native.NativeUnavailable("missing test compiler")
 
     monkeypatch.setattr(native, "load", unavailable)
-    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
-    report = rows(check(spec_file, "--fast"))
+    report = rows(check(spec_file, "--fast", "--max-states", "100"))
     assert loads == 1
     for name, row in report.items():
         assert row["backend"] == "stock"
@@ -205,18 +214,18 @@ def test_missing_bdd_runtime_records_attempt_and_single_terminal_fallback(spec_f
             "unavailable",
             "missing test compiler",
         )
-        expected = [("smt-bmc", "unavailable")] if name in {"can_reach", "also_reaches"} else []
+        expected = [] if name == "safe" else [("smt-bmc", "unavailable")]
         assert [(a["engine"], a["outcome"]) for a in middle] == expected
         assert (last["engine"], last["outcome"]) == ("stock", "decided")
     terminal = CliRunner().invoke(app, ["check", str(spec_file), "--fast"])
     assert terminal.exit_code == 0
     assert (
-        terminal.stdout.count("Engine fallback to smt-bmc for 2 check(s), stock for 4 check(s)")
+        terminal.stdout.count("Engine fallback to smt-bmc for 3 check(s), stock for 4 check(s)")
         == 1
     )
 
 
-def test_failed_replay_is_reported_then_stock_proves_the_query(spec_file, monkeypatch):
+def test_failed_replay_is_reported_then_stock_proves_the_query(spec_file, monkeypatch, no_solver):
     def bad_replay(*args, **kwargs):
         raise native.ReplayError("planted mismatch")
 
@@ -226,9 +235,10 @@ def test_failed_replay_is_reported_then_stock_proves_the_query(spec_file, monkey
     ]
     assert row["status"] == "PASS" and row["backend"] == "stock"
     assert row["trace"] == ["up"] * 3
-    first, second = row["attempts"]
+    first, smt, stock = row["attempts"]
     assert (first["outcome"], first["reason"]) == ("replay_failed", "planted mismatch")
-    assert (second["engine"], second["outcome"]) == ("stock", "decided")
+    assert (smt["engine"], smt["outcome"]) == ("smt-bmc", "unavailable")
+    assert (stock["engine"], stock["outcome"]) == ("stock", "decided")
 
 
 def test_compatible_routes_share_graph_construction(spec_file, monkeypatch):
@@ -245,7 +255,7 @@ def test_compatible_routes_share_graph_construction(spec_file, monkeypatch):
     assert len(built) == 1
 
 
-def test_strict_query_keeps_mandatory_change_rule_coverage(spec_file):
+def test_strict_query_keeps_mandatory_change_rule_coverage(spec_file, solver):
     spec_file.write_text(
         MODEL.replace(
             "effect=[Add(Count.value, 1)])",
@@ -256,7 +266,8 @@ def test_strict_query_keeps_mandatory_change_rule_coverage(spec_file):
         '[fast.engines]\ncan_reach = {engine = "smt-bmc", strict = true}\n'
     )
     result = check(spec_file, "--fast", "--check", "can_reach", exit_code=1)
-    assert rows(result)["can_reach"]["status"] == "INCONCLUSIVE"
+    row = rows(result)["can_reach"]
+    assert row["status"] == "PASS" and row["backend"] == "smt-bmc"
     assert any(f["code"] == "transition.ensure_violated" for f in result["exploration"])
 
 
@@ -265,7 +276,7 @@ def test_strict_query_keeps_mandatory_change_rule_coverage(spec_file):
     [(native.LimitReached, 1), (native.RouteDeadline, 3)],
 )
 def test_graph_failures_are_shared_only_for_native_limits(
-    spec_file, monkeypatch, error, constructions
+    spec_file, monkeypatch, no_solver, error, constructions
 ):
     spec_file.write_text(
         MODEL.replace(
@@ -281,7 +292,6 @@ def test_graph_failures_are_shared_only_for_native_limits(
         raise error("planted graph limit")
 
     monkeypatch.setattr(Graph, "__init__", fail_build)
-    monkeypatch.setattr(smt_bmc, "which", lambda _: None)
     report = rows(
         check(
             spec_file,
@@ -308,24 +318,24 @@ def test_graph_failures_are_shared_only_for_native_limits(
     ("outcome", "backend"),
     [("decided", "smt-bmc"), ("limit_reached", "stock"), ("replay_failed", "stock")],
 )
-def test_auto_tries_short_smt_after_bdd(spec_file, monkeypatch, outcome, backend):
+def test_auto_tries_smt_after_bdd(spec_file, monkeypatch, solver, outcome, backend):
     def unsupported(*args, **kwargs):
         raise native.Unsupported("planted BDD skip")
 
-    def solve(args, *, input, timeout, **kwargs):
-        assert 0 < timeout <= 0.5
+    solve = smt_bmc.Unroll.solve
+
+    def solve_with_fault(unroll, root, target):
         if outcome == "limit_reached":
-            raise TimeoutExpired(args, timeout)
-        depth = 1 if outcome == "replay_failed" else 3
-        if f"(declare-const b{depth} Int)" not in input:
-            return SimpleNamespace(stdout="unsat")
-        choices = " ".join(f"(a{i} 0)" for i in range(depth))
-        return SimpleNamespace(stdout=f"sat\n({choices})" if "(get-value" in input else "sat")
+            raise TimeoutError("planted solver timeout")
+        if outcome == "replay_failed":
+            if not unroll.choices:
+                return None
+            return solve(unroll, root)
+        return solve(unroll, root, target)
 
     monkeypatch.setattr(native, "load", lambda: object())
     monkeypatch.setattr(Graph, "__init__", unsupported)
-    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
-    monkeypatch.setattr(smt_bmc, "run", solve)
+    monkeypatch.setattr(smt_bmc.Unroll, "solve", solve_with_fault)
     row = rows(check(spec_file, "--fast", "--check", "can_reach"))["can_reach"]
     assert row["status"] == "PASS" and row["backend"] == backend
     assert row["trace"] == ["up"] * 3
@@ -333,6 +343,7 @@ def test_auto_tries_short_smt_after_bdd(spec_file, monkeypatch, outcome, backend
     if backend == "stock":
         expected.append(("stock", "decided"))
     assert [(a["engine"], a["outcome"]) for a in row["attempts"]] == expected
+    assert row["attempts"][1]["bounds"] == {"timeout_seconds": 2, "max_depth": 24}
 
 
 def test_auto_skips_smt_for_no_dead_end(spec_file, monkeypatch):
@@ -396,7 +407,9 @@ def test_missing_bdd_runtime_warns_eagerly_for_stock_only_route(spec_file, monke
     assert run.stderr.count("fast backend unavailable") == 1
 
 
-def test_dead_actions_stock_fallback_reuses_completed_bdd_coverage(spec_file, monkeypatch):
+def test_dead_actions_stock_fallback_reuses_completed_bdd_coverage(
+    spec_file, monkeypatch, no_solver
+):
     spec_file.write_text(
         MODEL.replace(
             "spec = Spec(",
@@ -437,7 +450,11 @@ def test_dead_actions_stock_fallback_reuses_completed_bdd_coverage(spec_file, mo
     monkeypatch.setattr(fast_check, "cover_actions", stock)
     row = rows(check(spec_file, "--fast", "--check", "live"))["live"]
     assert row["status"] == "PASS" and row["backend"] == "stock"
-    assert [attempt["outcome"] for attempt in row["attempts"]] == ["unsupported", "decided"]
+    assert [attempt["outcome"] for attempt in row["attempts"]] == [
+        "unsupported",
+        "unavailable",
+        "decided",
+    ]
     assert stock_calls == [("finish",)]
 
 
@@ -485,29 +502,17 @@ def wide_spec(spec_file):
     return spec_file
 
 
-@pytest.mark.parametrize("real_solver", [False, True])
-def test_smt_wide_balance_cli(wide_spec, monkeypatch, real_solver):
-    if real_solver:
-        if shutil.which("z3") is None:
-            pytest.skip("Z3 executable unavailable")
-    else:
-        monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+@pytest.mark.parametrize("record_depths", [True, False], ids=["unroll", "integration"])
+def test_smt_wide_balance_cli(wide_spec, monkeypatch, solver, record_depths):
+    depths = []
+    if record_depths:
+        solve = smt_bmc.Unroll.solve
 
-        def solve(args, *, input, timeout, **kwargs):
-            assert args == ["z3", "-in", "-smt2"]
-            assert 0 < timeout <= 2
-            assert "(assert (<= 0 b0 1000000000000))" in input
-            assert "(assert (= b0 0))" in input
-            if "(declare-const b2 Int)" not in input:
-                return SimpleNamespace(stdout="unsat")
-            assert "(= b2 (+ b1 500000000000))" in input
-            assert "(<= b1 999999999903)" in input
-            assert "(assert (= b2 500000000001))" in input
-            return SimpleNamespace(
-                stdout="sat\n((a0 2) (a1 0))" if "(get-value" in input else "sat"
-            )
+        def record(unroll, *facts):
+            depths.append(len(unroll.choices))
+            return solve(unroll, *facts)
 
-        monkeypatch.setattr(smt_bmc, "run", solve)
+        monkeypatch.setattr(smt_bmc.Unroll, "solve", record)
 
     options = ("--fast", "--max-states", "2")
     row = rows(check(wide_spec, *options, "--engine", "funded=smt-bmc"))["funded"]
@@ -523,26 +528,27 @@ def test_smt_wide_balance_cli(wide_spec, monkeypatch, real_solver):
     [attempt] = row["attempts"]
     assert attempt["outcome"] == "limit_reached"
     assert attempt["bounds"]["max_depth"] == 1
+    if record_depths:
+        assert depths == [0, 1, 2, 0, 1]
 
 
 @pytest.mark.parametrize(
-    ("answer", "timeout", "outcome"),
-    [
-        ("sat\n((a0 0))", 2, "replay_failed"),
-        ("sat", 1e-12, "limit_reached"),
-    ],
+    ("timeout", "outcome"),
+    [(2, "replay_failed"), (1e-12, "limit_reached")],
 )
-def test_strict_smt_rejects_bad_witness_or_timeout(
-    wide_spec, monkeypatch, answer, timeout, outcome
-):
-    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
+def test_strict_smt_rejects_bad_witness_or_timeout(wide_spec, monkeypatch, timeout, outcome):
+    if outcome == "replay_failed":
+        pytest.importorskip("z3", reason="requires the optional analint[smt] extra")
+    solve = smt_bmc.Unroll.solve
 
-    def solve(*args, input, **kwargs):
-        if "(declare-const a0 Int)" not in input:
-            return SimpleNamespace(stdout="unsat")
-        return SimpleNamespace(stdout=answer if "(get-value" in input else "sat")
+    def solve_without_goal(unroll, root, target):
+        if outcome == "limit_reached":
+            pytest.fail("the expired deadline reached the solver")
+        if not unroll.choices:
+            return None
+        return solve(unroll, root)
 
-    monkeypatch.setattr(smt_bmc, "run", solve)
+    monkeypatch.setattr(smt_bmc.Unroll, "solve", solve_without_goal)
     wide_spec.with_name("analint.toml").write_text(
         '[fast.engines]\nfunded = {engine = "smt-bmc", strict = true, '
         f"timeout_seconds = {timeout}}}\n"
@@ -554,26 +560,19 @@ def test_strict_smt_rejects_bad_witness_or_timeout(
 
 
 @pytest.mark.parametrize("engine", ["auto", "smt-bmc"])
-def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch, engine):
+def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch, solver, engine):
     wide_spec.write_text(
         WIDE_MODEL.replace(
             "spec = Spec(",
             "overflow = Action(effect=[Add(Wallet.balance, 10**12 + 1)])\nspec = Spec(",
         ).replace("actions=[cent, bundle, batch]", "actions=[cent, bundle, batch, overflow]")
     )
-    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
 
     def unavailable():
         raise native.NativeUnavailable("missing test compiler")
 
     monkeypatch.setattr(native, "load", unavailable)
 
-    def solve(*args, input, **kwargs):
-        if "(declare-const a1 Int)" not in input:
-            return SimpleNamespace(stdout="unsat")
-        return SimpleNamespace(stdout="sat\n((a0 0) (a1 2))" if "(get-value" in input else "sat")
-
-    monkeypatch.setattr(smt_bmc, "run", solve)
     report = check(
         wide_spec, "--fast", "--engine", f"funded={engine}", "--max-states", "2", exit_code=1
     )
@@ -582,15 +581,7 @@ def test_smt_witness_keeps_off_path_defect_checks(wide_spec, monkeypatch, engine
     assert any(f["location"] == "action:overflow" for f in report["exploration"])
 
 
-def test_smt_route_is_learned_and_replayed_from_lock(wide_spec, monkeypatch):
-    monkeypatch.setattr(smt_bmc, "which", lambda _: "z3")
-
-    def solve(args, *, input, timeout, **kwargs):
-        if "(declare-const b2 Int)" not in input:
-            return SimpleNamespace(stdout="unsat")
-        return SimpleNamespace(stdout="sat\n((a0 2) (a1 0))" if "(get-value" in input else "sat")
-
-    monkeypatch.setattr(smt_bmc, "run", solve)
+def test_smt_route_is_learned_and_replayed_from_lock(wide_spec, solver):
     wide_spec.with_name("analint.toml").write_text('[fast.engines]\nfunded = "smt-bmc"\n')
     row = rows(check(wide_spec, "--fast"))["funded"]
     assert row["backend"] == "smt-bmc"

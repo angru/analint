@@ -40,7 +40,11 @@ def test_unavailable_core_reports_compiler_diagnostic(tmp_path, monkeypatch):
     assert warning["message"] == notice
     assert report["summary"]["warnings"] == 1
 
-    cli = CliRunner().invoke(app, args)
+    terminal_entry = tmp_path / "terminal.py"
+    terminal_entry.write_bytes(entry.read_bytes())
+    cli = CliRunner().invoke(
+        app, ["check", str(terminal_entry), "--fast", "--check", "win_is_reachable"]
+    )
     assert cli.exit_code == 0, cli.exception
     summary = next(line for line in cli.stdout.splitlines() if line.startswith("Results:"))
     assert "1 warning" in summary

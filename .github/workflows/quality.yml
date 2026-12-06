@@ -27,16 +27,25 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13", "3.14", "3.15"]
+        smt: [true]
+        include:
+          - python-version: "3.14"
+            smt: false
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v8.2.0
         with:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
-      - run: uv sync --frozen --group dev --python ${{ matrix.python-version }}
-      - run: uv run --frozen --python ${{ matrix.python-version }} pytest --cov=analint --cov-report=xml
+      - name: Install test dependencies with Z3
+        if: matrix.smt
+        run: uv sync --frozen --group dev --python ${{ matrix.python-version }} --extra smt --no-build-package z3-solver
+      - name: Install test dependencies without Z3
+        if: matrix.smt == false
+        run: uv sync --frozen --group dev --python ${{ matrix.python-version }}
+      - run: uv run --no-sync --python ${{ matrix.python-version }} pytest -rs --cov=analint --cov-report=xml
       - name: Upload coverage to Codecov
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.14' && matrix.smt
         uses: codecov/codecov-action@v5
         with:
           files: ./coverage.xml

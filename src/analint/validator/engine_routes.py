@@ -75,8 +75,12 @@ def _preference(selector: str, value: Any) -> Preference:
         type(timeout) not in (int, float) or not 0 < timeout < float("inf")
     ):
         raise SelectionError(f"timeout_seconds must be finite and positive for '{selector}'")
-    if depth is not None and (engine != "smt-bmc" or type(depth) is not int or depth < 1):
-        raise SelectionError(f"max_depth requires smt-bmc and a positive integer for '{selector}'")
+    if depth is not None and (
+        engine not in ("auto", "smt-bmc") or type(depth) is not int or depth < 1
+    ):
+        raise SelectionError(
+            f"max_depth requires auto or smt-bmc and a positive integer for '{selector}'"
+        )
     return Preference(engine, strict, float(timeout) if timeout is not None else None, depth)
 
 

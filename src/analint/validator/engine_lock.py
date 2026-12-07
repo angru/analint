@@ -73,11 +73,13 @@ def _key(
             if isinstance(check, NoDeadEnd)
             else check.predicate
         )
-    if isinstance(check, DeadActions) and analysis.sliceable:
+    if isinstance(check, DeadActions) and not check.given_any and analysis.sliceable:
         # Fireability concerns each assessed action's closure. A shared
         # whole-model BDD can provide evidence without widening this key.
-        assessed = [analysis.action_slice(action) for action in piece.actions]
+        assessed = [analysis.action_slice(action, initials) for action in piece.actions]
         piece = Slice(frozenset().union(*(p.vars or () for p in assessed)), piece.actions, ())
+    # Supplementary coverage starts with the whole canonical model. Its key
+    # includes both sets of roots without planning independent action slices.
     roots, numbers = analysis.project_roots(piece, initials)
     if piece.vars is None:
         variables = {

@@ -5,6 +5,16 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
+## [Unreleased]
+
+### Fixed
+
+- `DeadActions(given_any=...)` includes canonical firings and reuses canonical
+  BDD coverage before exploring supplementary roots for remaining actions.
+  Its reported state count now includes the canonical graph once. Committed
+  locks stay valid; only `DeadActions` entries with `given_any` are relearned.
+  (#164)
+
 ## [0.7.0] — 2026-12-06
 
 ### Added

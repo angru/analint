@@ -1177,7 +1177,11 @@ def _report_invariant_violations(
 
 
 def resolve_query_initials(
-    query: Query, spec: Spec, *, intern: bool = True
+    query: Query,
+    spec: Spec,
+    *,
+    intern: bool = True,
+    canonical: tuple[list[dict] | None, str | None] | None = None,
 ) -> tuple[list[dict] | None, str | None]:
     """The initial contexts a query explores from — its own ``given``/``given_any``/
     ``initial``, or the spec's canonical initial when it declares none. Returns
@@ -1206,6 +1210,12 @@ def resolve_query_initials(
         if initial is None:
             return None, error or "could not build the initial state"
         initials.append(initial)
+    if isinstance(query, DeadActions) and query.given_any:
+        roots, error = canonical if canonical is not None else build_canonical_initials(spec)
+        if roots is None:
+            return None, error
+        # Keep the declared root numbers when reporting supplementary diagnostics.
+        initials.extend(roots)
     return check_roots(spec, initials)
 
 
@@ -1582,7 +1592,7 @@ def cover_actions(
         pieces = []
         for action in actions:
             narrow = analysis.local_enabler_slice(action, initials)
-            piece = narrow or analysis.action_slice(action)
+            piece = narrow or analysis.action_slice(action, initials)
             pieces.append((action, piece, narrow is not None))
         pieces.sort(key=lambda item: -len(item[1].vars or ()))
         covered = {}
@@ -1620,7 +1630,7 @@ def cover_actions(
                     proof = cover_defects(
                         action,
                         analysis,
-                        analysis.action_slice(action),
+                        analysis.action_slice(action, initials),
                         initials,
                         max_states,
                         work=None if retry else work,
@@ -1681,7 +1691,7 @@ def cover_actions(
                 # Completeness also gates the local enabler's defect argument.
                 exp = explore_slice(
                     analysis,
-                    analysis.action_slice(action),
+                    analysis.action_slice(action, initials),
                     initials,
                     max_states,
                     cache,
@@ -2637,9 +2647,14 @@ def _dead_actions_result(
     initials: list[dict],
     *,
     replayed_firings: AbstractSet[str] = frozenset(),
+    canonical_coverage: Exploration | None = None,
 ) -> QueryResult:
     result = _eval_dead_actions_sliced(
-        query.id or type(query).__name__, spec, per_action, replayed_firings=replayed_firings
+        query.id or type(query).__name__,
+        spec,
+        per_action,
+        replayed_firings=replayed_firings,
+        canonical_coverage=canonical_coverage,
     )
     if firing_proofs:
         from analint.validator.derived_proof import root_source
@@ -2668,6 +2683,7 @@ def _eval_dead_actions_sliced(
     per_action: dict[int, Exploration],
     *,
     replayed_firings: AbstractSet[str] = frozenset(),
+    canonical_coverage: Exploration | None = None,
 ) -> QueryResult:
     """DeadActions over per-action slices: an action is dead only if its own
     slice was exhausted without firing it; a capped slice decides nothing."""
@@ -2683,8 +2699,11 @@ def _eval_dead_actions_sliced(
                 undecided.append(action.id)
             elif action.id not in exp.fired:
                 (undecided if exp.capped else dead).append(action.id)
-    distinct = {id(exp): exp for exp in per_action.values()}.values()
-    explored = sum(exp.state_count for exp in distinct)
+    distinct = {id(exp): exp for exp in per_action.values()}
+    per_action_used = any(exp is not canonical_coverage for exp in distinct.values())
+    if canonical_coverage is not None:
+        distinct[id(canonical_coverage)] = canonical_coverage
+    explored = sum(exp.state_count for exp in distinct.values())
     findings = []
     if dead:
         findings.append(
@@ -2720,7 +2739,10 @@ def _eval_dead_actions_sliced(
         status=status,
         states_explored=explored,
         findings=findings,
-        slice={"per_action": True, "slices": len(distinct)},
+        slice={
+            "per_action": per_action_used or canonical_coverage is None,
+            "slices": len(distinct),
+        },
     )
 
 

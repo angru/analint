@@ -15,7 +15,14 @@ from analint.models.entity import _MISSING, all_fields
 from analint.models.event import Event
 from analint.models.flow import Assert, Emitted
 from analint.models.initial import Initial
-from analint.models.query import AlwaysHolds, NoDeadEnd, Reachable, Unreachable, query_budget
+from analint.models.query import (
+    AlwaysHolds,
+    DeadActions,
+    NoDeadEnd,
+    Reachable,
+    Unreachable,
+    query_budget,
+)
 from analint.models.root import Query, Spec
 from analint.models.scope import (
     FieldRef,
@@ -496,11 +503,14 @@ def _describe_query(spec: Spec, name: str) -> dict:
 
 def _query_roots(spec: Spec, query: Query) -> dict:
     own_roots = bool(query.given or query.given_any or query.initial is not None)
+    supplementary = isinstance(query, DeadActions) and bool(query.given_any)
     return {
-        "source": "query" if own_roots else "canonical",
+        "source": "canonical+given_any" if supplementary else "query" if own_roots else "canonical",
         "given": [_snapshot_str(snapshot) for snapshot in query.given],
         "given_any": [[_snapshot_str(snapshot) for snapshot in given] for given in query.given_any],
-        "initial": _initial_description(query.initial if own_roots else spec.initial),
+        "initial": _initial_description(
+            query.initial if own_roots and not supplementary else spec.initial
+        ),
     }
 
 

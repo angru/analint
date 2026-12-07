@@ -293,7 +293,7 @@ def _live(
             exclusion.excluded[action.id] = reason
             coverage[id(action)] = exclusion
             continue
-        piece = analysis.action_slice(action)
+        piece = analysis.action_slice(action, initials)
         groups.setdefault(piece.key, (piece, []))[1].append(action)
 
     unsupported = None

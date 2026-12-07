@@ -764,6 +764,38 @@ class FastRun:
         result.slice = used.summary()
         return result, summary
 
+    def _whole_coverage(
+        self,
+        analysis: SliceAnalysis,
+        initials: list[dict],
+        budget: int,
+        *,
+        build: bool,
+        probe: BDDAttempt | None,
+    ) -> Summary | None:
+        # A completed summary survives eviction of the BDD arena.
+        key = analysis.roots_key(initials), budget
+        for piece, summary in analysis.symbolic.get(key, ()):
+            if piece.key == analysis.whole.key and not summary.excluded:
+                return summary
+        deadline = probe.deadline if probe is not None else None
+        if not build or self._whole_graph(analysis, initials, deadline) is None:
+            return None
+        attempt = self._run(
+            analysis,
+            analysis.whole,
+            initials,
+            f"spec:{analysis.spec.id}",
+            self._diagnostics,
+            whole=False,
+            probe=probe,
+        )
+        if attempt is None:
+            return None
+        summary, _, _ = attempt
+        self._record(analysis, analysis.whole, initials, budget, summary)
+        return summary
+
     def cover(
         self,
         analysis: SliceAnalysis,
@@ -777,38 +809,19 @@ class FastRun:
         probe: BDDAttempt | None = None,
         firing_proofs: list[dict] | None = None,
     ) -> dict[int, Exploration]:
-        # A completed coverage summary is enough even after its arena is evicted.
+        if actions is None and canonical:
+            summary = self._whole_coverage(
+                analysis, initials, budget, build=firing_proofs is None, probe=probe
+            )
+            if summary is not None:
+                return dict.fromkeys(map(id, analysis.spec.actions), summary)
+
         key = analysis.roots_key(initials), budget
         summaries = {piece.key: summary for piece, summary in analysis.symbolic.get(key, ())}
-        if actions is None:
-            summary = summaries.get(analysis.whole.key)
-            if canonical and summary is not None and not summary.excluded:
-                return dict.fromkeys(map(id, analysis.spec.actions), summary)
-            deadline = probe.deadline if probe is not None else None
-            if (
-                canonical
-                and firing_proofs is None
-                and self._whole_graph(analysis, initials, deadline) is not None
-            ):
-                attempt = self._run(
-                    analysis,
-                    analysis.whole,
-                    initials,
-                    f"spec:{analysis.spec.id}",
-                    self._diagnostics,
-                    whole=False,
-                    probe=probe,
-                )
-                if attempt is not None:
-                    summary, _, _ = attempt
-                    self._record(analysis, analysis.whole, initials, budget, summary)
-                    return dict.fromkeys(map(id, analysis.spec.actions), summary)
-            actions = tuple(analysis.spec.actions)
-
         covered = {}
         missing = []
-        for action in actions:
-            piece = analysis.action_slice(action)
+        for action in analysis.spec.actions if actions is None else actions:
+            piece = analysis.action_slice(action, initials)
             if (summary := summaries.get(piece.key)) is not None:
                 covered[id(action)] = summary
                 continue
@@ -859,18 +872,43 @@ class FastRun:
         probe: BDDAttempt | None = None,
         assessed: dict[int, Exploration] | None = None,
         fired: dict[str, int] | None = None,
-    ) -> QueryResult | None:
+        canonical_initials: list[dict] | None = None,
+    ) -> QueryResult:
         canonical = not (query.given or query.given_any or query.initial is not None)
+        summary = None
+        coverage: dict[int, Exploration] = {}
+        actions = None
+        roots = initials
+        if query.given_any and canonical_initials is not None:
+            summary = self._whole_coverage(
+                analysis, canonical_initials, budget, build=probe is not None, probe=probe
+            )
+            if summary is not None and not summary.findings:
+                roots = initials[: len(query.given_any)]
+                coverage = {
+                    id(action): summary
+                    for action in analysis.spec.actions
+                    if action.id in summary.fired
+                }
+                actions = tuple(
+                    action for action in analysis.spec.actions if id(action) not in coverage
+                )
+            else:
+                # Preserve full diagnostic coverage when canonical verification found defects.
+                summary = None
         firing_proofs: list[dict] = []
-        coverage = self.cover(
-            analysis,
-            initials,
-            budget,
-            cache,
-            canonical=canonical,
-            probe=probe,
-            firing_proofs=firing_proofs if probe is None else None,
-            limit_projection_work=not canonical,
+        coverage.update(
+            self.cover(
+                analysis,
+                roots,
+                budget,
+                cache,
+                canonical=canonical,
+                actions=actions,
+                probe=probe,
+                firing_proofs=firing_proofs if probe is None else None,
+                limit_projection_work=not canonical,
+            )
         )
         if assessed is not None:
             assessed.update(coverage)
@@ -879,8 +917,9 @@ class FastRun:
             analysis.spec,
             coverage,
             firing_proofs,
-            initials,
+            roots,
             replayed_firings=(fired or {}).keys(),
+            canonical_coverage=summary,
         )
 
 
@@ -896,11 +935,20 @@ def run_query_fast(
     *,
     assessed: dict[int, Exploration] | None = None,
     fired: dict[str, int] | None = None,
+    canonical_initials: list[dict] | None = None,
 ) -> QueryResult | None:
     canonical = not (query.given or query.given_any or query.initial is not None)
     if isinstance(query, DeadActions):
         return run.dead_actions(
-            query, analysis, initials, budget, cache, probe=probe, assessed=assessed, fired=fired
+            query,
+            analysis,
+            initials,
+            budget,
+            cache,
+            probe=probe,
+            assessed=assessed,
+            fired=fired,
+            canonical_initials=canonical_initials,
         )
     found = run.query(query, analysis, piece, initials, budget, canonical=canonical, probe=probe)
     return found[0] if found is not None else None

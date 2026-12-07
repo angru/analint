@@ -1,12 +1,12 @@
 # analint roadmap
 
-**0.7.0** is pending publication from the release PR. [Changelog](CHANGELOG.md)
+**0.7.1** was published on 2026-12-07. It makes `DeadActions(given_any=…)` reuse canonical coverage (#164).
+[PyPI](https://pypi.org/project/analint/0.7.1/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
-`exness-spec` requires `analint>=0.6.1`. Its recorded full `--fast` run on
-0.6.1 passed in 18.44 s with a warm native cache, covering 368 scenarios,
-26 queries, 12 invariants and 45 flows.
-[Exness dependency](https://github.com/angru/exness-spec/blob/bdae16a/pyproject.toml) ·
+`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.0
+its full `--fast` run passes in about 41 s (454 scenarios, 27 queries,
+17 invariants, 80 flows); #164 cut its `DeadActions` check from 10.2 s to 1.4 s.
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 
 ## Current priorities (2026-12-06)

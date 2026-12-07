@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format is based on
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
 `0.x` the public API may change between minor releases.
 
-## [Unreleased]
+## [0.7.1] — 2026-12-07
 
 ### Fixed
 

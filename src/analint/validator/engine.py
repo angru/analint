@@ -456,7 +456,13 @@ def _run_checks(
 
     canonical_initials: list | None = None
     canonical_error: str | None = None
-    if spec.initial is not None or spec.explore_states or selection.invariants or rule_actions:
+    if (
+        spec.initial is not None
+        or spec.explore_states
+        or selection.invariants
+        or rule_actions
+        or any(isinstance(query, DeadActions) and query.given_any for query in selection.queries)
+    ):
         canonical_initials, canonical_error = build_canonical_initials(spec)
     if (spec.initial is not None or spec.explore_states) and canonical_initials is None:
         result.exploration_findings.append(
@@ -485,6 +491,7 @@ def _run_checks(
     canonical_group = explorations.register(canonical_initials, max_states or spec.max_states)
     query_runs = []
     own_roots = {}
+    supplementary_groups = {}
     canonical_key = (
         frozenset(canonical_group[0])
         if canonical_group is not None and selection.invariants
@@ -500,16 +507,29 @@ def _run_checks(
         initial_state = (
             (canonical_initials, canonical_error)
             if not own and canonical_initials is not None
-            else resolve_query_initials(query, spec, intern=False)
+            else resolve_query_initials(
+                query, spec, intern=False, canonical=(canonical_initials, canonical_error)
+            )
         )
         initials, _ = initial_state
+        supplementary = (
+            initials[: len(query.given_any)]
+            if initials is not None and isinstance(query, DeadActions) and query.given_any
+            else None
+        )
         budget = query_budget(query, spec.max_states, max_states)
         group = explorations.plan_query(query, initials, budget) if selected else None
         if selected:
             if verification_scope is not None:
                 verification_scope.plan_query(query, initials)
+            if fast_run is not None and supplementary is not None:
+                # A mixed BDD/stock run can retain graphs for the extra roots alone.
+                supplementary_groups[id(query)] = explorations.register(supplementary, budget)
             query_runs.append((query, initial_state, group, (perf_counter() - started) * 1000))
         if own and initials is not None and spec.invariants:
+            # The canonical invariant pass already checks the canonical roots.
+            if supplementary is not None:
+                initials = supplementary
             root_key = frozenset(explorations.group(initials, budget)[0])
             if root_key != canonical_key:
                 previous = own_roots.get(root_key)
@@ -700,7 +720,10 @@ def _run_checks(
                     fired=fired,
                 )
                 smt_first = route.engine == "smt-bmc" or (
-                    eligible and route.engine == "auto" and fast_run.prefers_smt(analysis, piece)
+                    eligible
+                    and route.engine == "auto"
+                    and not (isinstance(query, DeadActions) and query.given_any)
+                    and fast_run.prefers_smt(analysis, piece)
                 )
                 if smt_first:
                     query_result = try_smt()
@@ -717,7 +740,11 @@ def _run_checks(
                             budget,
                             explorations,
                             **(
-                                {"assessed": assessed, "fired": fired}
+                                {
+                                    "assessed": assessed,
+                                    "fired": fired,
+                                    "canonical_initials": canonical_initials,
+                                }
                                 if isinstance(query, DeadActions)
                                 else {}
                             ),
@@ -779,9 +806,14 @@ def _run_checks(
                             and initials is not None
                         ):
                             query_result = fast_run.dead_actions(
-                                query, analysis, initials, budget, explorations, fired=fired
+                                query,
+                                analysis,
+                                initials,
+                                budget,
+                                explorations,
+                                fired=fired,
+                                canonical_initials=canonical_initials,
                             )
-                            assert query_result is not None
                             query_result.exploration_limited = query_has_limits(
                                 query, spec, analysis
                             )
@@ -839,6 +871,7 @@ def _run_checks(
                 check_own_roots(*pending_roots.pop(group))
                 explorations.finish(group, decided)
             explorations.finish(group, decided)
+            explorations.finish(supplementary_groups.get(id(query)), decided)
 
     for group, plan in pending_roots.items():
         check_own_roots(*plan)

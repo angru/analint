@@ -564,27 +564,25 @@ class SliceAnalysis:
             preds = (query.goal,) if query.where is None else (query.goal, query.where)
             return self.predicate_slice(*preds, locks=True, reasons=reasons)
         piece = self.predicate_slice(query.predicate, reasons=reasons)
-        if (
-            isinstance(query, Reachable)
-            and piece.vars is not None
-            and (initials is None or len(initials) > 1)
-        ):
-            # A lock omitted from the projection stays frozen at its root
-            # value. Only share that projection when the roots agree on the
-            # omitted lock inputs of all retained actions.
-            omitted = {
-                var for action in piece.actions for var in self.lock_vars[id(action)]
-            } - piece.vars
-            if omitted and (
-                initials is None
-                or any(
-                    _value(root, var) != _value(initials[0], var)
-                    for var in omitted
-                    for root in initials[1:]
-                )
-            ):
-                return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
+        if isinstance(query, Reachable) and self._varying_omitted_locks(piece, initials):
+            return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
         return piece
+
+    def _varying_omitted_locks(self, piece: Slice, initials: list[dict] | None) -> bool:
+        # A lock omitted from a projection is frozen at the representative root.
+        if piece.vars is None or (initials is not None and len(initials) <= 1):
+            return False
+        omitted = {
+            var for action in piece.actions for var in self.lock_vars[id(action)]
+        } - piece.vars
+        return bool(omitted) and (
+            initials is None
+            or any(
+                _value(root, var) != _value(initials[0], var)
+                for var in omitted
+                for root in initials[1:]
+            )
+        )
 
     def invariant_slice(self, inv: Invariant, *, reasons: SliceReasons | None = None) -> Slice:
         if not self.sliceable:
@@ -595,7 +593,7 @@ class SliceAnalysis:
         # exploration, and each invariant is checked over its states
         return self._close(seed, (), keep=keep, reasons=reasons)
 
-    def action_slice(self, action: Action) -> Slice:
+    def action_slice(self, action: Action, initials: list[dict] | None = None) -> Slice:
         """The cone of an action itself — for its fireability and defects."""
         if not self.sliceable:
             return self.whole
@@ -614,6 +612,8 @@ class SliceAnalysis:
             )
             piece = self._close(seed, (action,), keep=keep)
             self._action_slices[key] = piece
+        if initials is not None and self._varying_omitted_locks(piece, initials):
+            return self._close(self.action_vars[key] | self.lock_vars[key], (action,), locks=True)
         return piece
 
     def ensure_slice(self, action: Action, rule: Predicate) -> Slice:
@@ -650,7 +650,11 @@ class SliceAnalysis:
             return None
         narrow = self._close({var}, (action,))
         wide = self.action_slice(action)
-        return narrow if narrow.key != wide.key else None
+        return (
+            narrow
+            if narrow.key != wide.key and not self._varying_omitted_locks(narrow, initials)
+            else None
+        )
 
     def _local_flag_write(self, action: Action) -> tuple[Var, bool] | None:
         if (
@@ -760,8 +764,8 @@ class SliceAnalysis:
         state, fireability or defect — every relevant firing in the full model
         happens while the lock is open. It does change ``NoDeadEnd``: the states
         after the lock closes are dead ends the slice would not see, so NoDeadEnd
-        slices pass ``locks=True``. So do Reachable slices whose roots can
-        disagree on an omitted lock.
+        slices pass ``locks=True``. So do Reachable and action slices whose
+        roots can disagree on an omitted lock.
 
         Disable-only writes join only with ``locks`` or for a flag in ``keep``.
         A writer that merely switches a flag (``self.flags``) off — a spent

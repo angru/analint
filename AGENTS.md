@@ -287,6 +287,11 @@ own slice for defect parity and DeadActions. Do not regress:
   (`verify_invariants`/`run_query` report the exploration each result was
   decided on via `explorations=`), so it traces the slice `check` decided on
   (`--no-slice` for the whole model).
+- `DeadActions(given_any=...)` adds roots to the canonical coverage obligation.
+  Fast uses a clean, exact canonical BDD summary first and explores supplementary
+  slices only for actions without a canonical firing. If that summary is
+  unavailable, assess the combined roots. Keep differing terminal locks in
+  action slices so root projection preserves both lock values. Count each graph used once.
 
 **Exploration limits.** `Action.explore_pre` reads the source state after
 parameter binding. `Spec.explore_states` reads every root and the materialized

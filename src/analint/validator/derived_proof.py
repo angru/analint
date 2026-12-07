@@ -446,7 +446,7 @@ def cover_family(
         return {}
     groups: dict[frozenset[Var], list[tuple[Action, Slice]]] = {}
     for action in actions:
-        exact = analysis.action_slice(action)
+        exact = analysis.action_slice(action, initials)
         projection = derive(analysis, None, exact, obligation=action)
         if projection is not None:
             groups.setdefault(projection.variables, []).append((action, exact))

@@ -98,7 +98,7 @@ class NoDeadEnd:
 
 @dataclass
 class DeadActions:
-    """Report actions that are never enabled in any reachable state."""
+    """Report actions that never fire. ``given_any`` adds to the canonical roots."""
 
     given: list[Any] = field(default_factory=list)
     given_any: list[list[Any]] = field(default_factory=list)

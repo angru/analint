@@ -401,9 +401,12 @@ check. `states_explored` is always present and can count the smaller proof graph
 or an exact graph already explored for diagnostic coverage. Attempt counts
 describe the graphs used by the proof itself. For
 `DeadActions`, `states_explored` sums the distinct graphs used to assess
-actions, which depends on the coverage and graph reuse strategy. A smaller
-proof can complete within the state budget when the exact slice would cap,
-provided the required coverage also completes in a full run. `--no-slice`
+actions. With `given_any`, the BDD engine uses clean whole-model canonical
+coverage first. The query assesses only actions without a canonical firing
+from the supplementary roots. Other checks that use those roots still run.
+If clean canonical coverage is unavailable, the query uses slices rooted in
+both sets. A smaller proof can complete within the state budget when the exact
+slice would cap, provided the required coverage also completes in a full run. `--no-slice`
 uses the whole model. TLC checks exact graphs.
 
 **0.1.0:** a `tlc.transition_defect` finding is retained in the affected
@@ -500,7 +503,8 @@ for a witness or counterexample.
 
 The `roots` object describes the query's starting relation. Its `source` is
 `canonical` when the query inherits `Spec.initial` or entity defaults, and
-`query` when it declares its own `given`, `given_any` or `initial`. It includes
+`query` when it declares its own `given`, `given_any` or `initial`.
+`DeadActions(given_any=...)` reports `canonical+given_any`. It includes
 rendered `given` / `given_any` snapshots (`Absent(ref)` preserves absence) and
 the effective `initial` relation: `vary`, `where`, `given`, `max_candidates`.
 A null `initial` means defaults plus any given snapshots. For `Reachable`,

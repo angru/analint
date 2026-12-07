@@ -749,6 +749,10 @@ Unnamed flows retain their previous report shape. The tutorial shows complete ex
 
 Each accepts `id`, `label`, `max_states` and one optional initial source:
 `given`, `given_any` or `initial`. Queries with none inherit the canonical roots.
+`DeadActions(given_any=[...])` adds supplementary roots to the canonical roots.
+An action can fire from either set to count as live. Proving it dead requires
+exact coverage of both sets. `given` and `initial` still supply their own roots.
+
 ### Exploration limits
 
 Use `Action(explore_pre=[...])` for sampling limits on one action. Its

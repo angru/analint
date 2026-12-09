@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- BDD can infer finite domains for related integer updates, including guarded
+  deposits and matched hedge closes, by completing a bounded search of the
+  affected field's dependency slice. (#179)
 - BDD effect inference uses only the selected `If` arm when its condition is
   fixed across the exploration roots and no model action can change it. (#186)
 - `Emitted` matches payload fields by type and value. Expectations that conflict

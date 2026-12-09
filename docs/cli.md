@@ -65,6 +65,13 @@ within one command. Different slices can reuse action preparation, small
 inferred domains, and circuits with matching field encodings. Each check
 still uses its own selected roots and reports its own state count.
 
+When independent value sets grow too large for related integer updates, BDD
+can infer a small domain from a bounded search of the field's dependency slice.
+This handles balances incremented under a shared cash guard and hedge legs
+reduced by the matched volume. The BDD validates the encoding against reachable
+edges. If the slice search cannot finish within its budget or the encoding
+overflows, the portfolio follows its usual fallback rules.
+
 A plain check with a lock runs each check on its learned engine. On a miss it
 tries the normal portfolio and updates the lock. A plain check without a lock
 uses stock. The digest covers the check's logical slice, root snapshots,

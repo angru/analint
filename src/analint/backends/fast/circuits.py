@@ -121,12 +121,16 @@ def literal(value: Any) -> Values:
     return {atom(value): 1}
 
 
+class DomainTooWide(Unsupported):
+    """A value set exceeded the finite-domain budget."""
+
+
 def _bounded(values: Iterable[Atom]) -> set[Atom]:
     result: set[Atom] = set()
     for value in values:
         result.add(value)
         if len(result) > DOMAIN_LIMIT:
-            raise Unsupported("could not infer a small finite field domain")
+            raise DomainTooWide("could not infer a small finite field domain")
     return result
 
 

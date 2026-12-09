@@ -597,6 +597,10 @@ class SliceAnalysis:
         # exploration, and each invariant is checked over its states
         return self._close(seed, (), keep=keep, reasons=reasons)
 
+    def domain_slice(self, var: Var) -> Slice:
+        """Retain every writer and dependency of a field for domain inference."""
+        return self._close({var}, (), locks=True) if self.sliceable else self.whole
+
     def action_slice(self, action: Action, initials: list[dict] | None = None) -> Slice:
         """The cone of an action itself — for its fireability and defects."""
         if not self.sliceable:

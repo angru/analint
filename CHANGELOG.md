@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.3] — 2026-12-09
+
 ### Added
 
 - `check --explain-work` supports FAST and locked checks and reports graph

@@ -11,8 +11,9 @@ import tomllib
 from dataclasses import asdict
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from analint.models.action import Action
 from analint.models.entity import all_fields
 from analint.models.invariant import Invariant
 from analint.models.query import DeadActions, NoDeadEnd
@@ -52,6 +53,20 @@ ROUTES = {"bdd", "smt-bmc", "stock", "portfolio"}
 _KEY = re.compile(r"(?:invariant|query):.+\|sha256:[0-9a-f]{64}", re.DOTALL)
 
 
+def _action_canon(
+    action: Action, classes: _PortableClasses, cache: dict[int, tuple[Any, _PortableClasses]]
+) -> Any:
+    key = id(action)
+    if key not in cache:
+        names = _PortableClasses()
+        cache[key] = _canon(action, names), names
+    body, names = cache[key]
+    for name, cls in names.items():
+        if classes.setdefault(name, cls) is not cls:
+            raise _Uncacheable(f"ambiguous class name {name}")
+    return body
+
+
 def _key(
     check: Invariant | Query,
     route: Route,
@@ -59,6 +74,7 @@ def _key(
     piece: Slice,
     initials: list[dict],
     budget: int,
+    action_cache: dict[int, tuple[Any, _PortableClasses]] | None = None,
 ) -> str:
     spec = analysis.spec
     classes = _PortableClasses()
@@ -104,6 +120,8 @@ def _key(
         if name != PRESENT:
             layout.setdefault(_entity_cls(slot), set()).add(name)
     scoped_slots = {slot for slot, _ in variables if isinstance(slot, InstanceRef)}
+    if action_cache is None:
+        action_cache = {}
     body = [
         POLICY,
         type(check).__name__,
@@ -112,7 +130,7 @@ def _key(
         budget,
         piece.vars is None,
         numbers,
-        [_canon(a, classes) for a in piece.actions],
+        [_action_canon(a, classes, action_cache) for a in piece.actions],
         [[inv.id, _canon(inv.expression, classes)] for inv in piece.invariants],
         [_canon(p, classes) for p in spec.explore_states],
         [_canon(s, classes) for s in spec.scopes if not scoped_slots.isdisjoint(s)],
@@ -192,6 +210,7 @@ class EngineLock:
         self.selected = selected
         self.seen: set[str] = set()
         self.learned: dict[str, str] = {}
+        self._canonical_actions: dict[int, tuple[Any, _PortableClasses]] = {}
         try:
             self.original = _read(self.path).get(self.entry, {})
         except (OSError, ValueError) as exc:
@@ -219,7 +238,7 @@ class EngineLock:
         if route.source == "cli":
             return
         try:
-            key = _key(check, route, analysis, piece, initials, budget)
+            key = _key(check, route, analysis, piece, initials, budget, self._canonical_actions)
         except _Uncacheable:
             self.require(check)
             return

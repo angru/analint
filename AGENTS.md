@@ -326,6 +326,12 @@ Java or a TLC jar (`ANALINT_TLC_JAR`, else Quint's Apalache jar).
 reference. An unfiltered check shares a whole-model BDD graph (`_whole_graph`)
 when complete, non-vacuous and error-free on canonical roots. Keep the symbolic
 circuits in `backends/fast/` equivalent to the kernel and rule checker.
+Graph reuse within a run includes projected root numbers, slot layout, and
+the fields read by guards, locks, limits and replay. Replay uses the current
+check's root snapshots. Action preparation and small operand domains can be
+shared across slices. A circuit can move between native arenas only when
+its input and output domains match. Remap both current and next bits and
+preserve the existing arena budgets and eviction.
 Unsupported values, limits and failed kernel replays fall back to stock per
 check unless a concrete engine preference is strict. Resolve `[fast.engines]`
 in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable

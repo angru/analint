@@ -155,6 +155,7 @@ def _open_library(library: Path) -> C.CDLL:
         "var": (Ref, Ref),
         "ite": (Ref, Ref, Ref, Ref),
         "and": (Ref, Ref, Ref),
+        "import": (None, C.c_void_p, C.POINTER(Ref), Ref, C.POINTER(Ref), Ref),
         "cardinality": (C.c_double, Ref),
         "decompose": (None, Ref, C.POINTER(Ref), Ref),
         "support": (None, Ref, C.POINTER(Byte), Ref),
@@ -241,6 +242,15 @@ class BDD:
 
     def both(self, left: int, right: int) -> int:
         return self.lib.bdd_and(left, right)
+
+    def import_refs(self, source: BDD, levels: Any, importer: int, refs: list[int]) -> list[int]:
+        values = (Ref * len(refs))(*refs)
+        self.lib.bdd_import(source.handle, levels, importer, values, len(values))
+        self.ensure("circuit import")
+        return list(values)
+
+    def level_map(self, levels: dict[int, int]) -> Any:
+        return (Ref * self.bits)(*(levels.get(bit, 0xFFFFFFFF) for bit in range(self.bits)))
 
     def either(self, left: int, right: int) -> int:
         return self.both(left ^ 1, right ^ 1) ^ 1

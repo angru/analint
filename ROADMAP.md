@@ -1,12 +1,13 @@
 # analint roadmap
 
-**0.7.2** was published on 2026-12-09. BDD checks reuse graphs and compiled circuits within a run (#168).
-[PyPI](https://pypi.org/project/analint/0.7.2/) · [Changelog](CHANGELOG.md)
+**0.7.3** was published on 2026-12-09. It adds `If`, `Refused`, payload checks in `Emitted` and
+`check --explain-work`, and speeds up FAST safety slices and witness replay.
+[PyPI](https://pypi.org/project/analint/0.7.3/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.2
-its full `--locked` run passes in about 32 s (951 scenarios, 28 queries,
-20 invariants, 173 flows, all BDD); #168 cut it from about 53 s.
+its full `--locked` run passes in about 46 s (1533 scenarios, 28 queries,
+20 invariants, 239 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 
 ## Current priorities (2026-12-06)

@@ -734,6 +734,13 @@ when its current state lacks a required precondition input.
 `given` supplies the present instances, and `given=[]` starts with an empty
 world. Each plain action must be accepted and advances the state.
 
+Both `Scenario.given` and `Flow.given` accept event instances, such as
+`Request(verified=True)`, as local payloads for event-gated actions. A
+snapshot may supply one instance per event type. A flow can read its supplied
+payload in later steps, even if an action emits the same type. `Emitted`
+checks only the events produced by actions. Event payloads supplied to
+scenarios and flows are local to those checks.
+
 Use `Refused(action)` to require a precondition, presence guard or terminal
 lifecycle lock to reject a registered action in the current flow state, just
 as in `Expect.FAIL`. The next step sees the same state and accumulated events.

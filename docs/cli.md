@@ -486,6 +486,7 @@ analint show action resolve -p .
 analint show query -p .
 analint show query can_archive -p .
 analint show entity Ticket -p .
+analint show flow ticket_journey -p .
 analint show lifecycle Ticket.status -p .
 analint show action redeem_code -p examples/oauth/
 ```
@@ -499,6 +500,9 @@ produce exit code 1 and a JSON `findings` list with the structural errors.
 Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle`,
 `flow`, `scenario` and `contract`. Singular and plural kinds work for id lists,
 including `show query` / `show queries` and `show entity` / `show entities`.
+
+`show flow ID` lists the flow's starting snapshots in `given`, including
+supplied event payloads, and its ordered `steps`.
 
 Since 0.0.6, `show query ID` returns `kind: "query"`, the query
 `type`, `label`, effective `max_states` (query override or inherited Spec budget), `predicate`, `goal`, and `where`. The predicate is

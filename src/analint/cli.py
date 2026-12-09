@@ -146,7 +146,7 @@ def check(
     explain_work: bool = typer.Option(
         False,
         "--explain-work",
-        help="Report native graph sizes, cache loads and exploration work per run.",
+        help="Report graph sizes, reuse, engine stage timings and change-rule fallbacks.",
     ),
     explain_slice: bool = typer.Option(
         False,

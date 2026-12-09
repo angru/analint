@@ -135,8 +135,11 @@ def test_budget_profile_and_invocation_overrides(entry, tmp_path):
         check(entry, *opts, "--check", "target")
         check(entry, "--locked", *opts, code=2)
         assert lock.read_bytes() == original
-    for option in ("--no-fast", "--no-slice", "--explain-work", "--explain-recovery"):
+    for option in ("--no-fast", "--no-slice", "--explain-recovery"):
         assert routes(check(entry, option, "--check", "target")) == {"target": []}
+    explained = check(entry, "--explain-work", "--check", "target")
+    assert routes(explained) == {"target": [("stock", "lock")]}
+    assert explained["exploration_work"]["properties"]["query:target"]["backend"] == "stock"
     profile.write_text(profile.read_text() + 'target = { engine = "stock", timeout_seconds = 8 }\n')
     check(entry, "--locked", "--check", "target", code=2)
     assert routes(check(entry)) == {

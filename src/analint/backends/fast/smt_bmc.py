@@ -18,6 +18,7 @@ from analint.models.scope import field_context_key, is_field_ref
 from analint.reporter.base import Code, Finding, QueryResult, Severity
 from analint.validator.engine_routes import Route
 from analint.validator.exploration_limits import step_explored
+from analint.validator.exploration_work import measure_stage
 from analint.validator.explorer import Exploration, _trace_str, action_exclusion, state_key
 from analint.validator.kernel import Outcome
 from analint.validator.rule_checker import evaluate
@@ -117,6 +118,7 @@ class Unroll:
     def root(self, context: dict) -> Any:
         return self.z3.And(*self.relation.snapshot(self.frames[0], context))
 
+    @measure_stage("solve", "smt-bmc")
     def solve(self, *facts: Any) -> Any:
         self.relation.limit(self.solver)
         answer = self.solver.check(*facts)
@@ -126,6 +128,7 @@ class Unroll:
             return self.solver.model()
         raise TimeoutError(f"Z3 stopped: {self.solver.reason_unknown()}")
 
+    @measure_stage("witness_replay", "smt-bmc")
     def replay(self, model: Any, root: dict) -> Witness:
         context = root
         trace: list[str] = []
@@ -351,12 +354,13 @@ def attempt(
             raise Unsupported("SMT-BMC supports Reachable and DeadActions firing witnesses")
         if monotonic() >= deadline:
             raise TimeoutError
-        if isinstance(query, Reachable):
-            assert piece is not None
-            result = _reachable(query, analysis, piece, initials, depth, deadline)
-        else:
-            assert coverage is not None and fired is not None
-            result = _live(query, analysis, initials, coverage, fired, depth, deadline)
+        with measure_stage("property_decision", "smt-bmc", f"query:{query.id}"):
+            if isinstance(query, Reachable):
+                assert piece is not None
+                result = _reachable(query, analysis, piece, initials, depth, deadline)
+            else:
+                assert coverage is not None and fired is not None
+                result = _live(query, analysis, initials, coverage, fired, depth, deadline)
         if result is not None:
             outcome, reason = "decided", None
     except TimeoutError as exc:

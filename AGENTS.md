@@ -102,6 +102,11 @@ this check.
 
 `FieldDescriptor` overloads comparison operators to return `@dataclass` predicate objects. Combinators: `And/Or/Not/Implies/In/IsNull/IsNotNull`. Predicates are plain values — specs name and reuse them (`board_is_active = Board.status == BoardStatus.ACTIVE`).
 
+`And/Or/Not/Implies` accept `True` and `False` operands, normalized to
+comparisons against `True`. Preserve the original operand order and each
+engine's short-circuit semantics. Python truth conversion of symbolic
+expressions still raises.
+
 Imports inside operator methods are deferred to avoid a circular import between `entity.py` and `predicate.py`.
 
 `BoolValue(predicate)` explicitly embeds a predicate as an operand. Effect RHS

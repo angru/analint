@@ -22,6 +22,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Scenario assertions, postconditions, and change rules identify the field
+  read from a missing input. Fixture validation and `show scenario` warn when
+  the read can be determined from the supplied snapshots. (#180)
+
 - Parameterized action bindings retain their family ID and arguments in
   scenario coverage, reachability traces, diagnostics, and `show` when the
   family ID is inferred and the binding has a Python alias. (#176)

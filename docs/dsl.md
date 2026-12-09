@@ -766,6 +766,14 @@ in `given`. A missing input produces an error naming the entity and precondition
 and fails the scenario under either expectation. The same error fails a flow
 when its current state lacks a required precondition input.
 
+When a `then` assertion, action `post` condition, or `ensures` rule reads a
+missing snapshot, its evaluation error names the input field and the check.
+Fixture validation also warns when it can identify the missing read from
+`given`, and `analint show scenario <id>` displays those warnings. Conditional
+and short-circuited reads only need the inputs they evaluate. Checks that
+depend on fields or slot presence changed by the action are diagnosed during
+execution using the appropriate snapshot.
+
 Give generated scenarios an explicit, unique `id=` for stable selection.
 The loader can infer IDs from module-level variable names. A missing-ID error
 includes the display name when supplied and the zero-based index in the

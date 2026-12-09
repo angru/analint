@@ -477,7 +477,7 @@ class Relation:
                         )
                     )
 
-        valid.extend(post.term(pred).holds() for pred in action.post if post.applicable(pred))
+        valid.extend(post.term(pred).holds() for pred in action.post)
         for event in action.emits:
             if isinstance(event, type):
                 continue

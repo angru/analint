@@ -36,7 +36,9 @@ from analint.models.quantifier import (
     _Sum,
 )
 from analint.models.scope import (
+    ContextKey,
     InstanceRef,
+    context_key_label,
     field_context_key,
     is_field_ref,
     is_present,
@@ -64,6 +66,19 @@ class UnsupportedPredicateError(TypeError):
 
     A verifier must never guess: an unknown node is a model error, not `True`.
     """
+
+
+class MissingInputError(KeyError):
+    """A field read reached an omitted entity or an absent scope slot."""
+
+    def __init__(self, key: ContextKey, field: str, *, absent: bool = False) -> None:
+        label = context_key_label(key)
+        reason = "is absent" if absent else "was not supplied"
+        self.message = f"missing input {label}.{field} (\u0027{label}\u0027 {reason})"
+        super().__init__(self.message)
+
+    def __str__(self) -> str:
+        return self.message
 
 
 def _if_condition(value: Any) -> bool:
@@ -106,9 +121,9 @@ def resolve(
         key = field_context_key(operand)
         entity = context.get(key)
         if entity is None:
-            raise KeyError(f"Entity '{key!r}' not in scenario given")
+            raise MissingInputError(key, operand.field_name)
         if not is_present(context, key):
-            raise KeyError(f"Entity '{key!r}' is absent")
+            raise MissingInputError(key, operand.field_name, absent=True)
         return getattr(entity, operand.field_name)
     if isinstance(operand, BoundField):
         instance = bindings.get(operand.variable)
@@ -116,9 +131,9 @@ def resolve(
             raise KeyError(f"Bound variable '{operand.variable.name}' has no quantifier binding")
         entity = context.get(instance)
         if entity is None:
-            raise KeyError(f"Entity '{instance!r}' not in scenario given")
+            raise MissingInputError(instance, operand.field_name)
         if not is_present(context, instance):
-            raise KeyError(f"Entity '{instance!r}' is absent")
+            raise MissingInputError(instance, operand.field_name, absent=True)
         return getattr(entity, operand.field_name)
     if isinstance(operand, _AddExpr):
         return resolve(operand.left, context, bindings) + resolve(operand.right, context, bindings)
@@ -335,10 +350,10 @@ def _compile_operand(operand: Any) -> Any:
         def field(ctx: Context, b: dict) -> Any:
             entity = ctx.get(key)
             if entity is None:
-                raise KeyError(f"Entity '{key!r}' not in scenario given")
+                raise MissingInputError(key, name)
             # is_present(ctx, key), inlined: the entity is already looked up
             if scoped and not entity.__dict__.get("_analint_present", True):
-                raise KeyError(f"Entity '{key!r}' is absent")
+                raise MissingInputError(key, name, absent=True)
             return getattr(entity, name)
 
         return field
@@ -351,9 +366,9 @@ def _compile_operand(operand: Any) -> Any:
                 raise KeyError(f"Bound variable '{variable.name}' has no quantifier binding")
             entity = ctx.get(instance)
             if entity is None:
-                raise KeyError(f"Entity '{instance!r}' not in scenario given")
+                raise MissingInputError(instance, name)
             if not is_present(ctx, instance):
-                raise KeyError(f"Entity '{instance!r}' is absent")
+                raise MissingInputError(instance, name, absent=True)
             return getattr(entity, name)
 
         return bound_field

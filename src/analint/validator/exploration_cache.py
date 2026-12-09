@@ -49,7 +49,7 @@ from analint.validator import explorer
 from analint.validator.exploration_work import current_work
 from analint.validator.explorer import Exploration
 
-FORMAT = 5
+FORMAT = 6
 # Only these dataclass schemas have been audited for semantic cache inputs.
 # A future node (including a dataclass) must opt in, never inherit acceptance.
 _CANON_DATACLASSES = {

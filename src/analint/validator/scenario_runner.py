@@ -119,7 +119,7 @@ def _check_then(
                     Finding(
                         Severity.ERROR,
                         f"scenario:{scenario.id}",
-                        f"then evaluation error: {exc}",
+                        f"then evaluation error: {exc} (predicate: {_describe(assertion)})",
                         Code.THEN_EVALUATION_ERROR,
                     )
                 )

@@ -365,6 +365,10 @@ Narrow conditional effect domains only when the selector's reads, including
 slot presence, agree across the roots and no model action writes them. Use
 the same BDD condition masks as transition compilation. Include these fixed
 facts in operand-domain memo keys and keep both arms in slice dependencies.
+If independent value sets exceed the domain cap on related integer updates,
+try a bounded stock search of the field's dependency slice with all writers
+and terminal locks. Use only a complete search for the encoding and retain
+the BDD's reachable overflow check before accepting the graph.
 Unsupported values, limits and failed kernel replays fall back to stock per
 check unless a concrete engine preference is strict. Resolve `[fast.engines]`
 in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable

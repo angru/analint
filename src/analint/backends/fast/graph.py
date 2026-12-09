@@ -23,12 +23,14 @@ from analint.models.predicate import Predicate, _And, _BinaryComparison, _Implie
 from analint.models.root import Spec
 from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
+from analint.validator.engine_routes import StockTimeout, stock_deadline
 from analint.validator.exploration_limits import check_roots, step_explored
-from analint.validator.explorer import action_exclusion
+from analint.validator.explorer import action_exclusion, decode_state, explore
 from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, _Plan, build_plan
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import (
     PRESENT,
+    SliceAnalysis,
     Var,
     _action_vars,
     _action_writes,
@@ -45,6 +47,7 @@ from .circuits import (
     DOMAIN_LIMIT,
     Atom,
     Circuits,
+    DomainTooWide,
     Values,
     _pairs,
     abstract,
@@ -359,7 +362,7 @@ def _domains(
     variables: list[Var],
     roots: list[dict],
     rules: list[Rule],
-    state_limits: list[Predicate],
+    spec: Spec,
     writes: set[Var] | None,
     *,
     check_deadline: float | None = None,
@@ -413,11 +416,17 @@ def _domains(
             return 1
         return None
 
-    state_bounds = _local_limits(state_limits, check)
+    state_bounds = _local_limits(spec.explore_states, check)
     jobs = []
+    related = set()
     for rule in rules:
         source_bounds = _local_limits(rule.action.explore_pre, check)
         jobs.extend((rule, update, source_bounds) for update in rule.updates)
+        related.update(
+            update.variable
+            for update in rule.updates
+            if len(rule.updates) > 1 or update.reads - {update.variable}
+        )
     watchers: dict[Var, list[int]] = defaultdict(list)
     for i, (_, update, _) in enumerate(jobs):
         check()
@@ -426,32 +435,80 @@ def _domains(
         for var in update.reads & fields.keys():
             watchers[var].append(i)
         # A guard can grow the allowed subset only when an operand grows.
-    pending = set(range(len(jobs)))
-    queue = deque(range(len(jobs)))
-    while queue:
-        check()
-        i = queue.popleft()
-        pending.remove(i)
-        rule, update, source_bounds = jobs[i]
-        if update.expression is _MISSING:
-            continue
-        operands = _narrow(
-            {var: fields[var] for var in update.reads if var in fields}, rule.action.pre, check
-        )
-        for var in source_bounds.keys() & operands.keys():
-            operands[var] = _limit_values(var, operands[var], source_bounds, check)
-        previous = fields[update.variable]
-        candidates = _update_domain(update, operands, state_bounds, check, fixed, select_arm)
-        new = previous | candidates
-        if new == previous:
-            continue
-        if len(new) > DOMAIN_LIMIT:
-            raise Unsupported(f"could not infer a small finite domain for {update.variable[1]}")
-        fields[update.variable] = new
-        for dependent in watchers[update.variable]:
-            if dependent not in pending:
-                pending.add(dependent)
-                queue.append(dependent)
+
+    def propagate(seeds: dict[Var, set[Atom]]) -> tuple[Var, DomainTooWide] | None:
+        pending = set(range(len(jobs)))
+        queue = deque(range(len(jobs)))
+        while queue:
+            check()
+            i = queue.popleft()
+            pending.remove(i)
+            rule, update, source_bounds = jobs[i]
+            var = update.variable
+            if var in seeds or update.expression is _MISSING:
+                continue
+            operands = _narrow(
+                {dep: fields[dep] for dep in update.reads if dep in fields}, rule.action.pre, check
+            )
+            for dep in source_bounds.keys() & operands.keys():
+                operands[dep] = _limit_values(dep, operands[dep], source_bounds, check)
+            previous = fields[var]
+            try:
+                candidates = _update_domain(
+                    update, operands, state_bounds, check, fixed, select_arm
+                )
+            except DomainTooWide as exc:
+                return var, exc
+            new = previous | candidates
+            if new == previous:
+                continue
+            if len(new) > DOMAIN_LIMIT:
+                return var, DomainTooWide(f"could not infer a small finite domain for {var[1]}")
+            fields[var] = new
+            for dependent in watchers[var]:
+                if dependent not in pending:
+                    pending.add(dependent)
+                    queue.append(dependent)
+        return None
+
+    initial_fields = fields.copy()
+    seeds: dict[Var, set[Atom]] = {}
+    analysis = None
+    while failure := propagate(seeds):
+        var, error = failure
+        if var not in related or not all(kind is int for kind, _ in initial_fields[var]):
+            raise error
+        if analysis is None:
+            analysis = SliceAnalysis(spec)
+        piece = analysis.domain_slice(var)
+        if piece.vars is None:
+            raise error
+        projected_roots, numbers = analysis.project_roots(piece, roots)
+        # A complete projected search preserves correlations lost by independent
+        # value sets. The full BDD still certifies that no reachable edge overflows.
+        token = stock_deadline.set(min(deadline, check_deadline or deadline))
+        try:
+            probe = explore(
+                analysis.sliced_spec(piece),
+                projected_roots,
+                DOMAIN_LIMIT + 1,
+                root_numbers=numbers,
+                store_edges=False,
+                projection=piece.vars,
+            )
+        except StockTimeout:
+            check()
+            raise error from None
+        finally:
+            stock_deadline.reset(token)
+        if probe.capped:
+            raise error
+        seeds[var] = {_root_atom(decode_state(key), var) for key in probe.keys} | initial_fields[
+            var
+        ]
+        if len(seeds[var]) > DOMAIN_LIMIT:
+            raise error
+        fields = initial_fields | seeds
     for var, values in fields.items():
         if len(values) != len({value for _, value in values}):
             raise Unsupported(f"ambiguous scalar types for {var[1]}")
@@ -590,7 +647,7 @@ class Graph:
             variables_ordered,
             roots,
             rules,
-            spec.explore_states,
+            spec,
             prepared.writes,
             check_deadline=deadline,
         )

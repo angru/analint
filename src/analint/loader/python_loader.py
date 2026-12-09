@@ -183,8 +183,8 @@ def load_specs_from_file(path: Path) -> list[Spec]:
 def collect_from_modules(modules: list[ModuleType]) -> dict:
     """Scan modules and collect all analint instances. Deduplicates across modules.
 
-    As a side effect, fills empty `id` fields from the module-level variable
-    name the object is bound to (`archive_card = Action(...)` → id "archive_card").
+    Fills empty declaration IDs from their module-level variable names.
+    Bound actions take their IDs from their family and parameter values.
     """
     from analint.models.action import Action
     from analint.models.entity import Entity
@@ -227,7 +227,9 @@ def collect_from_modules(modules: list[ModuleType]) -> dict:
                 elif issubclass(obj, Event):
                     events.append(obj)
             elif isinstance(obj, _INSTANCE_TYPES):
-                if not obj.id:
+                # Naming the family refreshes its memoized bindings, including
+                # ones encountered earlier in this scan under local aliases.
+                if not obj.id and not (isinstance(obj, Action) and obj._bindings is not None):
                     obj.id = var_name
                     if isinstance(obj, Action) and obj.params:
                         refresh_bound_ids(obj)

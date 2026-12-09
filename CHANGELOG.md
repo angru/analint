@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Parameterized action bindings retain their family ID and arguments in
+  scenario coverage, reachability traces, diagnostics, and `show` when the
+  family ID is inferred and the binding has a Python alias. (#176)
+
 - Missing-ID errors identify generated scenarios by display name and list
   position and explain how to supply an explicit ID. (#174)
 - Scenario lifecycle warnings follow declared paths from admitted canonical

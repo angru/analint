@@ -193,6 +193,9 @@ The spec is loaded through a **single entry point** (`spec.py` or an explicit fi
 - the import closure is cached per entry path (`_CLOSURE_CACHE`) so repeated loads in one process reuse identities
 - `collect_from_modules` walks the loaded modules and **fills empty `id`
   fields from variable names**; it never decides membership (research/35 R3)
+- bound actions take their IDs from the family and parameter values. Naming an
+  inferred family updates its existing bindings regardless of alias order.
+  Coverage, traces, diagnostics and `show` use the resolved identity.
 - the model is exactly what `Spec` and its imported `Contract`s list, plus the
   reference closure below; there is no auto-population and no per-field mixed
   mode (research/35 R1, R5); a `Spec` listing no behaviour is an "empty model"

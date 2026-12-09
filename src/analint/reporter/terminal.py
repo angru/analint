@@ -180,9 +180,11 @@ def _print_work(work: dict) -> None:
     for row in work.get("stages", ()):
         stage = row["stage"].replace("_", " ")
         root = f", {row['root_source']} roots" if row["root_source"] != "canonical" else ""
+        coverage_ms = row.get("coverage_self_ms", 0.0)
+        coverage = f" ({coverage_ms:.1f} ms of coverage in {row['phase']})" if coverage_ms else ""
         console.print(
             f"  {row['backend']} {stage} ({row['location']}{root}): "
-            f"{row['elapsed_ms']:.1f} ms across {row['calls']} calls",
+            f"{row['elapsed_ms']:.1f} ms across {row['calls']} calls{coverage}",
             markup=False,
         )
     for fallback in work.get("change_rule_fallbacks", ()):

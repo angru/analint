@@ -358,8 +358,13 @@ include an `exploration_work` object.
 
 Stage times include any nested stages. For example, a BDD graph build
 includes its domain inference and forward saturation, and witness extraction
-includes kernel replay. State counts describe recorded states. A graph can
-be partial because the budget ran out or actions were excluded.
+includes kernel replay. Each stage also reports `coverage_self_ms`, the time
+spent directly in that stage during action coverage, excluding its nested
+stages. Sum this column within a phase to account for its coverage time.
+BDD coverage can reuse forward saturation when the encoded roots and
+state-changing transitions match. Each slice still checks its own action
+firings and transition defects. State counts describe recorded states. A graph
+can be partial because the budget ran out or actions were excluded.
 
 ### Explain slice dependencies
 

@@ -55,7 +55,7 @@ from .circuits import (
     atom,
     field_var,
 )
-from .native import BDD, ReplayError, RouteDeadline, Unsupported
+from .native import BDD, LimitReached, ReplayError, RouteDeadline, Unsupported
 
 
 class DomainInferenceTimeout(Unsupported):
@@ -103,6 +103,8 @@ class GraphRules:
             else:
                 self.state_reads.append((pred, reads))
         self.rules: dict[int, Rule | str] = {}
+        self.domains: dict[tuple, dict[Var, set[Atom]]] = {}
+        self.closures: dict[tuple, ReferenceType[Graph]] = {}
 
     @cached_property
     def writes(self) -> set[Var] | None:
@@ -365,6 +367,7 @@ def _domains(
     rules: list[Rule],
     spec: Spec,
     writes: set[Var] | None,
+    memo: dict[tuple, dict[Var, set[Atom]]],
     *,
     check_deadline: float | None = None,
 ) -> dict[Var, set[Atom]]:
@@ -377,10 +380,18 @@ def _domains(
         if now >= deadline:
             raise DomainInferenceTimeout("finite domain inference timed out")
 
-    fields = {}
+    fields: dict[Var, set[Atom]] = {}
     for var in variables:
         check()
         fields[var] = {_root_atom(root, var) for root in roots}
+    writers = [rule for rule in rules if rule.updates]
+    outputs = {update.variable for rule in writers for update in rule.updates}
+    dependencies = outputs.union(*(rule.circuit_reads for rule in writers))
+    key = (
+        tuple(id(rule.action) for rule in writers),
+        frozenset(roots[0]),
+        frozenset((var, frozenset(fields[var])) for var in dependencies if var in fields),
+    )
     fixed = {
         var: next(iter(values))
         for var, values in fields.items()
@@ -420,7 +431,7 @@ def _domains(
     state_bounds = _local_limits(spec.explore_states, check)
     jobs = []
     related = set()
-    for rule in rules:
+    for rule in writers:
         source_bounds = _local_limits(rule.action.explore_pre, check)
         jobs.extend((rule, update, source_bounds) for update in rule.updates)
         related.update(
@@ -475,7 +486,7 @@ def _domains(
     initial_fields = fields.copy()
     seeds: dict[Var, set[Atom]] = {}
     analysis = None
-    while failure := propagate(seeds):
+    while key not in memo and (failure := propagate(seeds)):
         var, error = failure
         if var not in related or not all(kind is int for kind, _ in initial_fields[var]):
             raise error
@@ -510,9 +521,17 @@ def _domains(
         if len(seeds[var]) > DOMAIN_LIMIT:
             raise error
         fields = initial_fields | seeds
+    if key in memo:
+        fields.update(memo[key])
     for var, values in fields.items():
         if len(values) != len({value for _, value in values}):
             raise Unsupported(f"ambiguous scalar types for {var[1]}")
+    if not seeds and key not in memo:
+        # With the same writers and input domains, extra read-only fields
+        # cannot change inference. A correlated stock probe depends on more.
+        if len(memo) >= 32:
+            del memo[next(iter(memo))]
+        memo[key] = {var: fields[var] for var in outputs}
     return fields
 
 
@@ -574,6 +593,10 @@ class Witness:
     context: dict
 
 
+class ClosureImportLimit(LimitReached):
+    """A fresh arena can still try saturation after a closure import stalls."""
+
+
 class Graph:
     def __init__(
         self,
@@ -585,6 +608,7 @@ class Graph:
         *,
         deadline: float | None = None,
         prepared: GraphRules | None = None,
+        reuse_closure: bool = True,
     ) -> None:
         started = monotonic()
         _, root_error = check_roots(spec, roots)
@@ -651,6 +675,7 @@ class Graph:
                 rules,
                 spec,
                 prepared.writes,
+                prepared.domains,
                 check_deadline=deadline,
             )
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
@@ -709,12 +734,43 @@ class Graph:
         self.trace_events = None
         self.root_codes = [self.encode(root) for root in roots]
         self.root_set = bdd.any(self.root_codes)
-        with measure_stage("solve", "bdd"):
-            self.reached = bdd.close(self.root_set, 1, self.events)
+        # Rules without a forward event can change diagnostics or coverage,
+        # but cannot change the forward closure. Keep their local circuits.
+        active = {var: self.atoms[var] for var, levels in self.levels.items() if levels}
+        closure_key = (
+            self.present_keys,
+            frozenset(active.items()),
+            frozenset(frozenset((var, _root_atom(root, var)) for var in active) for root in roots),
+            tuple(
+                (id(rule.action), signature)
+                for rule, signature, transition in zip(
+                    rules, signatures, self.transitions, strict=True
+                )
+                if transition.gate and transition.parts
+            ),
+        )
+        source_ref = prepared.closures.get(closure_key)
+        source = source_ref() if reuse_closure and source_ref is not None else None
+        if source is not None:
+            with measure_stage("closure_cache_hit", "bdd"):
+                try:
+                    self.reached = self._import_refs(source, imports, [source.reached])[0]
+                except RouteDeadline:
+                    raise
+                except LimitReached as exc:
+                    raise ClosureImportLimit(str(exc)) from exc
+        else:
+            with measure_stage("solve", "bdd"):
+                self.reached = bdd.close(self.root_set, 1, self.events)
         overflow = any(bdd.both(self.reached, rule.overflow) for rule in self.transitions)
         bdd.ensure()
         if overflow:
             raise Unsupported("reachable value lies outside the inferred encoding")
+        # Keep ownership with the arena cache. A dead weak reference must
+        # never keep the encoding or the native arena alive.
+        if len(prepared.closures) >= 32 and closure_key not in prepared.closures:
+            del prepared.closures[next(iter(prepared.closures))]
+        prepared.closures[closure_key] = ref(self)
         for rule, signature in zip(rules, signatures, strict=True):
             if len(rule.circuits) >= 8 and signature not in rule.circuits:
                 del rule.circuits[next(iter(rule.circuits))]
@@ -723,16 +779,6 @@ class Graph:
     def _import(
         self, rule: Rule, source: Graph, imports: dict[Graph, tuple[int, Any]]
     ) -> Transition:
-        bdd = self.bdd
-        if source not in imports:
-            levels = {
-                old: new
-                for var, old_bits in source.levels.items()
-                if source.atoms[var] == self.atoms.get(var)
-                for old, new in zip(old_bits, self.levels[var], strict=True)
-            }
-            imports[source] = len(imports), source.bdd.level_map(levels)
-        importer, levels = imports[source]
         transition = source.by_action[id(rule.action)]
         changed = {}
         if transition.post is not None:
@@ -741,10 +787,9 @@ class Graph:
                 for update in rule.updates
                 if update.variable[0] in source.present_keys
             }
-        refs = bdd.import_refs(
-            source.bdd,
-            levels,
-            importer,
+        refs = self._import_refs(
+            source,
+            imports,
             [
                 transition.entered,
                 transition.overflow,
@@ -763,8 +808,22 @@ class Graph:
             fields = self.fields | {
                 var: {value: next(masks) for value in values} for var, values in changed.items()
             }
-            post = Circuits(bdd, fields, self.present_keys, previous=self.circuits)
+            post = Circuits(self.bdd, fields, self.present_keys, previous=self.circuits)
         return Transition(rule.action, entered, defects, overflow, gate, parts, post)
+
+    def _import_refs(
+        self, source: Graph, imports: dict[Graph, tuple[int, Any]], refs: list[int]
+    ) -> list[int]:
+        if source not in imports:
+            levels = {
+                old: new
+                for var, old_bits in source.levels.items()
+                if source.atoms[var] == self.atoms.get(var)
+                for old, new in zip(old_bits, self.levels[var], strict=True)
+            }
+            imports[source] = len(imports), source.bdd.level_map(levels)
+        importer, levels = imports[source]
+        return self.bdd.import_refs(source.bdd, levels, importer, refs)
 
     def invariant(self, invariant: Invariant) -> tuple[int, int, int]:
         bdd = self.bdd

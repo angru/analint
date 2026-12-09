@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- FAST action coverage reuses finite-domain inference and forward saturation
+  across compatible BDD slices. `--explain-work` attributes coverage time
+  to its stages without double-counting nested work. (#210)
+
 ## [0.7.3] — 2026-12-09
 
 ### Added

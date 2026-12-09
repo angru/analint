@@ -35,7 +35,7 @@ from analint.reporter.base import (
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_work
 from analint.validator.scenario_runner import run_scenario
-from analint.validator.selection import SelectionError, select_checks
+from analint.validator.selection import Selection, SelectionError, select_checks
 from analint.validator.structural import validate_structural
 
 if TYPE_CHECKING:
@@ -176,10 +176,11 @@ def validate(
     write_lock: bool = False,
     explain_recovery: bool = False,
 ) -> ValidationResult:
-    """``checks`` selects flow/query/invariant ids (or KIND:ID). None retains
-    the full check; [] or unknown/ambiguous ids raise SelectionError. Selection
-    never changes model behavior. Explicit selections prove the requested
-    invariants and limit sliced action coverage to the selected dependencies.
+    """``checks`` selects flow/query/invariant ids (or KIND:ID).
+    An empty list or unknown/ambiguous ids raise SelectionError.
+    ``scenario_ids`` alone runs selected scenarios after structural validation.
+    With ``checks``, it adds those scenarios to the explicit selection.
+    Explicit property selections limit sliced action coverage to their dependencies.
 
     ``max_states`` overrides every exploration budget for this run — the
     spec's canonical one and each query's — without mutating the model.
@@ -312,13 +313,15 @@ def _validate_prepared(
         raise SelectionError("--locked is incompatible with --no-fast and invocation overrides")
     fast_run = None
     route_lock = None
+    spec = prepared.spec
+    selection = (
+        select_checks(spec, checks, scenario_ids, tags)
+        if spec is not None and not prepared.has_structural_errors
+        else None
+    )
+    can_route = selection is not None and not selection.scenario_only
     implicit_fast = fast is None and tlc_timeout is None
-    if (
-        (fast or locked or implicit_fast)
-        and not stock_only
-        and prepared.spec is not None
-        and not prepared.has_structural_errors
-    ):
+    if (fast or locked or implicit_fast) and not stock_only and can_route:
         from analint.validator.engine_lock import FILENAME, EngineLock
 
         has_lock = lock_entry is not None and lock_entry.with_name(FILENAME).exists()
@@ -335,21 +338,18 @@ def _validate_prepared(
                 selected=checks is not None or scenario_ids is not None or tags is not None,
             )
         fast = fast or locked or has_lock
-    if fast and prepared.spec is not None and not prepared.has_structural_errors:
+    if fast and can_route and spec is not None:
         from analint.backends.fast.check import FastRun
         from analint.validator.engine_routes import resolve_routes
 
         default_profile = lock_entry.with_name("analint.toml") if lock_entry is not None else None
-        routes = resolve_routes(prepared.spec, profile, default_profile, engines)
-        fast_run = FastRun(
-            prepared.spec.id, selected=checks is not None, routes=routes, lock=route_lock
-        )
+        routes = resolve_routes(spec, profile, default_profile, engines)
+        fast_run = FastRun(spec.id, selected=checks is not None, routes=routes, lock=route_lock)
     with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
         result = _run_checks(
             prepared,
-            checks,
-            scenario_ids,
-            tags,
+            selection,
+            checks is not None,
             max_states,
             sliced,
             tlc,
@@ -368,9 +368,8 @@ def _validate_prepared(
 
 def _run_checks(
     prepared: PreparedModel,
-    checks: list[str] | None,
-    scenario_ids: list[str] | None,
-    tags: list[str] | None,
+    selection: Selection | None,
+    explicit_checks: bool,
     max_states: int | None,
     sliced: bool,
     tlc: bool,
@@ -398,12 +397,9 @@ def _run_checks(
 
     result.structural_findings.extend(prepared.structural_findings)
 
-    if prepared.has_structural_errors:
+    if selection is None:
         return result
 
-    work = current_work.get()
-    selection = select_checks(spec, checks, scenario_ids, tags)
-    rule_actions = tuple(action for action in spec.actions if action.ensures)
     result.selection = selection.scope
     if result.selection is not None:
         result.selection["options"] = {
@@ -424,6 +420,11 @@ def _run_checks(
     for scenario in selection.scenarios:
         result.scenario_results.append(run_scenario(scenario, spec))
 
+    if selection.scenario_only:
+        return result
+
+    work = current_work.get()
+    rule_actions = tuple(action for action in spec.actions if action.ensures)
     if selection.flows:
         from analint.validator.flow_runner import run_flow
 
@@ -484,7 +485,7 @@ def _run_checks(
         analysis = SliceAnalysis(spec, explain_slice=explain_slice)
         analysis.retain_derived_graphs = decided is not None
     verification_scope = None
-    if checks is not None:
+    if explicit_checks:
         from analint.validator.verification_scope import VerificationScope
 
         verification_scope = VerificationScope(spec, selection, sliced=sliced, planner=analysis)

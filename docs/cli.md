@@ -22,7 +22,7 @@ The overall verdict includes all of these stages.
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--compact` | Group and sample findings in JSON output (requires `--format json`) |
 | `--check ID` | 0.1.0: select a flow, query or invariant; repeat or use `KIND:ID` |
-| `-s, --scenario ID` | Filter scenarios by id; repeat for multiple ids |
+| `-s, --scenario ID` | Run only the named scenarios plus any explicit `--check` selections. Repeat for multiple ids. |
 | `-t, --tag TAG` | Filter scenarios by tag; repeat for multiple tags |
 | `--strict` | Warnings fail the run |
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
@@ -182,9 +182,14 @@ analint check benchmarks/shared_checks.py --check query:shipment_keeps_reservati
 analint check benchmarks/shared_checks.py --check checkout --check can_ship --max-states 100
 ```
 
-Without `--check`, the existing full-check behavior remains. With it, only the
-named flows and properties run; add `--scenario`/`--tag`
-to include matching scenarios.
+Use `--scenario ID` to validate the whole model's structure and execute only
+the named scenarios. Each scenario still checks applicable invariants and
+the action's change rules on its concrete step. Scenario-only runs skip
+flows, global invariant and query checks, and exploration of canonical roots.
+They do not read or update engine routes in `analint.lock`.
+Use `--check` alongside `--scenario` to add named flows or properties.
+`--tag` can narrow the scenario selection. With neither `--check` nor
+`--scenario`, the full check runs and `--tag` filters its scenarios.
 Scenario ids and tags intersect as before. Unknown ids/tags, ambiguous check ids,
 and filters matching no scenarios fail as usage errors (exit 2). Bare check ids
 must be unique across flows, queries and invariants; `flow:ID`, `query:ID` and
@@ -218,8 +223,9 @@ attempts. `model_coverage.scope` is `selected_slices_from_verification_roots`
 for sliced selections (including whole-model fallbacks) and
 `actions_from_verification_roots` with `--no-slice`.
 
-Structural errors, load failures and invalid declared initial relations remain
-blocking. Initial states that violate an invariant are still expanded normally
+Structural errors and load failures remain blocking. Outside scenario-only
+runs, invalid declared initial relations also block the verdict.
+Initial states that violate an invariant are still expanded normally
 for queries; invariant violations and evaluation errors fail their invariant check
 with one shortest witness per root set without blocking unrelated checks. Use
 `--compact` to group repeated findings without treating the group count as a
@@ -255,7 +261,7 @@ combined verdict when the checks share verification roots.
 
 A selected PASS establishes only its reported scope. `--strict` still applies to
 warnings in verdict-bearing sections, including structural warnings about the
-whole model. Scenario/tag filters without `--check` retain full-check behavior.
+whole model.
 Run an unfiltered check for full validation. A selection is only as cheap as
 its slices: when a selected property's slice spans most of the model (for
 example, 32 of 33 actions because every action touches a shared balance), the

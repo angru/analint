@@ -91,10 +91,10 @@ def check(
         help="Select a flow, query or invariant id (repeatable; KIND:ID disambiguates)",
     ),
     scenario: list[str] | None = typer.Option(
-        None, "--scenario", "-s", help="Run only this scenario id"
+        None, "--scenario", "-s", help="Run selected scenarios only, plus any explicit --check ids"
     ),
     tag: list[str] | None = typer.Option(
-        None, "--tag", "-t", help="Run only scenarios with this tag"
+        None, "--tag", "-t", help="Filter scenarios by tag (repeatable)"
     ),
     strict: bool = typer.Option(False, "--strict", help="Treat warnings as errors"),
     what_if: Path | None = typer.Option(

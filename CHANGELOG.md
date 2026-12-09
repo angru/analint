@@ -16,6 +16,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- `check --scenario` runs only the selected scenarios after structural validation.
+  Pair it with `--check` to include named flows, queries or invariants. (#175)
 - `Flow.given` accepts event payload snapshots with the same input validation
   as `Scenario.given`. Supplied payloads remain available across steps and are
   listed by `show flow`. (#184)

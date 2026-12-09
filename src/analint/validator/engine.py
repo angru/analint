@@ -1041,9 +1041,16 @@ def _check_change_rules(
             key = analysis.roots_key(initials) if initials is not None else (source,)
             if key not in runs or runs[key][2] < budget:
                 runs[key] = (source, initials, budget)
-        for index, predicate in enumerate(action.ensures):
-            plan = EnsurePlan(action, index)
-            piece = analysis.ensure_slice(action, predicate) if sliced else analysis.whole
+        entries = [
+            (
+                EnsurePlan(action, index),
+                analysis.ensure_slice(action, predicate) if sliced else analysis.whole,
+            )
+            for index, predicate in enumerate(action.ensures)
+        ]
+        shared: dict[int, set[int]] = {}
+        for plan, piece in entries:
+            index = plan.index
             reported: dict[Code, Finding] = {}
             for source, initials, budget in runs.values():
                 if work is not None:
@@ -1051,7 +1058,13 @@ def _check_change_rules(
                     work.root_source = source
                 checked, complete = [], False
                 if initials is not None and fast_run is not None:
-                    checked, complete = fast_run.ensure(plan, analysis, piece, initials, source)
+                    key = id(initials)
+                    if index == 0 and len(entries) > 1:
+                        shared[key] = fast_run.ensure_shared(entries, analysis, initials)
+                    if index in shared.get(key, ()):
+                        complete = True
+                    else:
+                        checked, complete = fast_run.ensure(plan, analysis, piece, initials, source)
                 if not complete and initials is not None:
                     stock, complete = explore_ensure(analysis, piece, initials, budget, plan)
                     checked = [*stock, *checked]

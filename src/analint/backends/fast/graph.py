@@ -773,6 +773,56 @@ class Graph:
             bdd.ensure()
         return self.invariants[id(invariant)]
 
+    def proves_with_event_effects(self, invariant: Invariant, deadline: float | None) -> bool:
+        actions = []
+        event_writes: set[Var] = set()
+        for action in self.spec.actions:
+            if action.id in self.excluded:
+                event_writes.update(_action_writes(action))
+                for update in _updates(action):
+                    reads: set[Var] = set()
+                    if update.expression is not _MISSING:
+                        _operand_vars(update.expression, reads)
+                    if any(issubclass(_entity_cls(key), ModelEvent) for key, _ in reads):
+                        return False
+                # Every admitted concrete edge is covered by the same effects
+                # with the explicit guards and post-transition checks removed.
+                action = action.model_copy(
+                    update={"pre": [], "explore_pre": [], "post": [], "emits": [], "ensures": []}
+                )
+            actions.append(action)
+
+        # Limits unaffected by event effects still hold after each such
+        # edge. Drop the others so admission cannot hide an unsafe update.
+        limits = []
+        for predicate in self.spec.explore_states:
+            reads = set()
+            _pred_vars(predicate, reads)
+            if reads.isdisjoint(event_writes):
+                limits.append(predicate)
+        proof_spec = self.spec.model_copy(
+            update={"actions": actions, "invariants": [invariant], "explore_states": limits}
+        )
+        try:
+            proof = Graph(
+                self.bdd.lib,
+                proof_spec,
+                self.roots,
+                self.numbers,
+                frozenset(self.fields),
+                deadline=deadline,
+            )
+            bdd = proof.bdd
+            applies, yes, _ = proof.invariant(invariant)
+            # The abstract graph can certify safety. It never supplies
+            # counterexamples or transition diagnostics to the concrete check.
+            bad = bdd.both(applies, yes ^ 1)
+            safe = not bdd.both(proof.reached, bad)
+            bdd.ensure()
+            return safe
+        finally:
+            self.bdd.activate(deadline)
+
     def _compile(self, rule: Rule) -> Transition:
         c, bdd = self.circuits, self.bdd
         action, plan = rule.action, rule.plan

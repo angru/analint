@@ -239,7 +239,7 @@ def test_fast_fallback_requires_real_firing_for_dead_actions():
 
 
 @pytest.mark.parametrize("with_query", [False, True])
-def test_fast_falls_back_when_an_excluded_action_prevents_a_decision(with_query):
+def test_fast_proves_invariant_when_excluded_action_preserves_it(with_query):
     class Job(Entity):
         value: int = Field(0, ge=0, le=2, saturate=True)
         tries: int = 0
@@ -256,7 +256,11 @@ def test_fast_falls_back_when_an_excluded_action_prevents_a_decision(with_query)
     expected = {"bounded": "PASS", **({"finishes": "FAIL"} if with_query else {})}
     stock, fast = validate_spec(spec), validate_spec(spec, fast=True)
     assert _statuses(stock) == _statuses(fast) == expected
-    assert fast.invariant_results[0].backend == "stock"
+    assert fast.invariant_results[0].backend == "bdd"
+    assert (
+        fast.invariant_results[0].states_explored == stock.invariant_results[0].states_explored == 4
+    )
+    assert fast.invariant_results[0].trace is stock.invariant_results[0].trace is None
 
 
 def test_fast_selected_unsupported_query_uses_stock():

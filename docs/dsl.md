@@ -764,6 +764,11 @@ in `given`. A missing input produces an error naming the entity and precondition
 and fails the scenario under either expectation. The same error fails a flow
 when its current state lacks a required precondition input.
 
+Give generated scenarios an explicit, unique `id=` for stable selection.
+The loader can infer IDs from module-level variable names. A missing-ID error
+includes the display name when supplied and the zero-based index in the
+composed scenario list, which includes imported scenarios.
+
 `Flow(given=[...], steps=[...])` executes a journey. Steps mix actions,
 `Refused(action)`, `Assert(predicate)` and `Emitted(EventClass)`. The required
 `given` supplies the present instances, and `given=[]` starts with an empty

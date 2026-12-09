@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Missing-ID errors identify generated scenarios by display name and list
+  position and explain how to supply an explicit ID. (#174)
 - Scenario lifecycle warnings follow declared paths from admitted canonical
   root values for each entity or scope slot. (#172)
 - Safety checks can omit standalone enum mode switches when each root is

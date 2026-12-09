@@ -61,11 +61,11 @@ def decide_invariants_with_tlc(
     invariants = {inv.id: inv for inv in spec.invariants}
     for res in undecided:
         inv = invariants[res.invariant_id]
-        piece = analysis.invariant_slice(inv) if analysis is not None else None
+        piece = analysis.invariant_slice(inv, initials) if analysis is not None else None
         defect_actions = None
         if selected:
-            planner = analysis if analysis is not None else SliceAnalysis(spec)
-            defect_actions = {a.id for a in planner.invariant_slice(inv).actions}
+            defect_slice = piece if piece is not None else SliceAnalysis(spec).invariant_slice(inv)
+            defect_actions = {a.id for a in defect_slice.actions}
         _decide_invariant(spec, res, inv, piece, analysis, initials, timeout, defect_actions)
         _record_exact_backend(res, timeout)
 

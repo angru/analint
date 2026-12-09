@@ -306,6 +306,14 @@ own slice for defect parity and DeadActions. Do not regress:
   properties reading the flag and action slices with non-antitone guard reads
   of it keep those writers. Slice identity (cache key, superset reuse) includes
   the action set;
+- safety slices (invariants, Unreachable and AlwaysHolds) can freeze a
+  singleton enum at the neutral member already present in each root. Omit
+  only standalone constant mode switches, and require that every other
+  guard reading the mode is at least as permissive at neutral. Check
+  totality of mode-dependent guard terms so short-circuiting cannot hide a
+  defect or block an accepted transition. Properties that read the mode and
+  action coverage, change rules, Reachable and NoDeadEnd retain their usual
+  dependencies. Stock, BDD and TLC use the same root-aware planner;
 - local boolean enablers whose roots all start off may use a complete narrow
   firing proof only when their guard/effect inputs are the flag alone and no
   postcondition or emitted event reads can add a later defect. Both off/on states

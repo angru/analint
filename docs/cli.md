@@ -552,6 +552,10 @@ multiple roots, the preview conservatively includes terminal locks and their
 dependencies. Use `check --explain-slice` to see the dependencies selected
 after resolving the roots.
 
+`show query ID` also previews the slice for `Unreachable` and `AlwaysHolds`.
+`show invariant ID` previews the canonical slice. These safety previews
+resolve roots when needed to check whether enum modes can stay neutral.
+
 Since 0.0.6, `show action FAMILY_ID` accepts an unexpanded
 parameterized family name, such as `redeem_code` from `oauth-protocol`. It
 returns `kind: "action_family"`, the declaration's shared

@@ -26,8 +26,19 @@ class Emitted:
     event_cls: type[Event]
 
 
-# The closed grammar of a flow step: an action interleaved with checkpoints.
-FlowEntry = Action | Assert | Emitted
+@dataclass
+class Refused:
+    """Require an action to be rejected in the current flow state."""
+
+    action: Action
+
+
+FlowEntry = Action | Refused | Assert | Emitted
+
+
+def step_action(entry: FlowEntry) -> Action | None:
+    action = entry.action if isinstance(entry, Refused) else entry
+    return action if isinstance(action, Action) else None
 
 
 @dataclass
@@ -35,18 +46,14 @@ class Flow:
     """An executable user journey: an initial state, then a sequence of actions
     and checkpoints run through the shared transition kernel.
 
-    ``steps`` is a single mixed list of ``Action``\\ s and checkpoints
-    (``Assert`` / ``Emitted``). Each action's post-state becomes the next step's
-    pre-state — there are no arbitrary state deltas between steps, so every
-    transition still honours preconditions. Checkpoints are optional and may
-    appear anywhere: run several actions, then assert once. Each action must be
-    accepted; the first rejected/defective step fails the flow with a trace.
+    ``steps`` mixes actions, ``Refused(action)`` and checkpoints (``Assert`` /
+    ``Emitted``). A plain action must be accepted and its post-state becomes the
+    next step's pre-state. A ``Refused`` step requires a guard rejection and
+    leaves the current state intact. A transition defect fails either step.
 
     ``given`` is the required initial state — a *partial snapshot* (the same builder a
     scenario uses): only the listed entities are present and unspecified Scope
-    slots are absent, so this is not the canonical defaults-built world and a step
-    that needs an unlisted entity is rejected. ``given=[]`` is an empty world,
-    useful only when the flow creates everything it needs; every flow is executed.
+    slots are absent. An empty ``given=[]`` starts with an empty world.
     """
 
     given: list[Any]  # required partial snapshot; [] means no unscoped entities

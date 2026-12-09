@@ -279,8 +279,9 @@ def _print_flow(fr: FlowResult) -> None:
     if fr.trace:
         console.print(f"         [dim]↳ {escape(' → '.join(fr.trace))}[/dim]")
     for f in fr.findings:
-        fcolor = "red" if f.severity == Severity.ERROR else "yellow"
-        console.print(f"         [{fcolor}]↳[/{fcolor}] {escape(f.message)}")
+        fcolor = "green" if f.expected else "red" if f.severity == Severity.ERROR else "yellow"
+        message = f"Expected refusal — {f.message}" if f.expected else f.message
+        console.print(f"         [{fcolor}]↳[/{fcolor}] {escape(message)}")
 
 
 def _print_invariant(ir: InvariantResult) -> None:

@@ -437,11 +437,11 @@ Scenario(action=notify_vip, given=[OrderPlaced(order_id="o1", total=500.0), Mana
 
 ### Flow
 
-An ordered, **executed** journey: each action runs through
-the same transition kernel — its post-state feeds the next — and checkpoints
-(`Assert` / `Emitted`) interleaved in `steps` are checked against the state
-reached so far. The first rejected action or failed checkpoint fails the flow
-(and the run) with a trace; a reached state that breaks an invariant fails it too.
+A flow executes an ordered journey through the transition kernel. Accepted
+action steps advance the state, and `Assert` and `Emitted` check the journey
+so far. Use `Refused(action)` to require a guard to reject an action while the
+flow keeps its current state. An unexpected action outcome, a failed checkpoint
+or an invariant violation fails the flow with a trace.
 
 ```python
 from analint import Flow, Assert, Emitted

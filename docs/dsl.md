@@ -729,11 +729,34 @@ in `given`. A missing input produces an error naming the entity and precondition
 and fails the scenario under either expectation. The same error fails a flow
 when its current state lacks a required precondition input.
 
-`Flow(given=[...], steps=[...])` executes a journey. Steps mix actions with
-`Assert(predicate)` and `Emitted(EventClass)` checkpoints. `given` is required;
-`given=[]` starts with an empty world. Only present instances are available, and
-each accepted step's state feeds the next step. A rejection or defect fails the
-flow. Both declarations accept `id`, `name` and `description`. A flow name is
+`Flow(given=[...], steps=[...])` executes a journey. Steps mix actions,
+`Refused(action)`, `Assert(predicate)` and `Emitted(EventClass)`. The required
+`given` supplies the present instances, and `given=[]` starts with an empty
+world. Each plain action must be accepted and advances the state.
+
+Use `Refused(action)` to require a precondition, presence guard or terminal
+lifecycle lock to reject a registered action in the current flow state, just
+as in `Expect.FAIL`. The next step sees the same state and accumulated events.
+The refusal reason is marked as expected in the report. An accepted action or
+a transition defect fails the refusal check.
+
+```python
+from analint import Action, Assert, Entity, Flow, Not, Refused, Set
+
+
+class Market(Entity):
+    closed: bool = False
+
+
+close = Action(effect=[Set(Market.closed, True)])
+trade = Action(pre=[Not(Market.closed)])
+journey = Flow(
+    given=[Market()],
+    steps=[close, Refused(trade), Assert(Market.closed)],
+)
+```
+
+Both declarations accept `id`, `name` and `description`. A flow name is
 a display label in terminal, JSON and `show flow`; selection still uses its id.
 Unnamed flows retain their previous report shape. The tutorial shows complete examples.
 

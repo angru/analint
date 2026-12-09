@@ -8,7 +8,7 @@ from analint.models.contract import Contract
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
 from analint.models.entity import Entity, Field
 from analint.models.event import Event
-from analint.models.flow import Assert, Emitted, Flow
+from analint.models.flow import Assert, Emitted, Flow, Refused
 from analint.models.initial import Initial
 from analint.models.invariant import Invariant
 from analint.models.key import Key
@@ -90,6 +90,7 @@ __all__ = [
     "Expect",
     "Assert",
     "Emitted",
+    "Refused",
     "Flow",
     # reachability queries
     "Reachable",

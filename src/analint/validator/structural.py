@@ -16,7 +16,7 @@ from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import Entity, FieldDescriptor, all_fields
 from analint.models.event import Event
 from analint.models.expr import _AddExpr, _BinaryExpr, _FloorDivExpr, _MulExpr, _SubExpr, expr_op
-from analint.models.flow import Assert, Emitted
+from analint.models.flow import Assert, Emitted, step_action
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
 from analint.models.old import _Old
@@ -670,7 +670,7 @@ def validate_structural(spec: Spec) -> list[Finding]:
     # given validated; checkpoints without a given would never run.
     for flow in spec.flows:
         loc = f"flow:{flow.id}"
-        action_steps = [s for s in flow.steps if isinstance(s, Action)]
+        action_steps = [action for s in flow.steps if (action := step_action(s)) is not None]
         for step in action_steps:
             # Identity, not just a matching id string: the runner executes this
             # very object, so a foreign Action sharing a registered id must fail.
@@ -715,12 +715,12 @@ def validate_structural(spec: Spec) -> list[Finding]:
                             f"Emitted event '{step.event_cls.__name__}' not in spec.events",
                         )
                     )
-            elif not isinstance(step, Action):
+            elif step_action(step) is None:
                 findings.append(
                     err(
                         Code.INVALID_ENTRY,
                         loc,
-                        f"flow step '{step!r}' is not an Action, Assert(...) or Emitted(...)",
+                        "flow steps must be an Action, Refused(Action), Assert(...) or Emitted(...)",
                     )
                 )
 

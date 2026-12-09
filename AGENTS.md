@@ -40,7 +40,7 @@ src/analint/
     effect.py               ← Set, Subtract, Add, Create, Delete effects
     lifecycle.py            ← Lifecycle with a transition mapping and terminal states
     scenario.py             ← Scenario, Expect enum
-    flow.py                 ← Flow, Assert, Emitted dataclasses
+    flow.py                 ← Flow, Assert, Emitted, Refused dataclasses
     query.py                ← Reachable/Unreachable/AlwaysHolds/NoDeadEnd/DeadActions
     param.py                ← Param/ParamField + expansion of parameterized actions
     quantifier.py           ← Bound fields + finite quantifier/aggregate AST
@@ -150,6 +150,11 @@ evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
    or terminal guard rejects the action in a valid starting state. Missing
    entity inputs to a precondition are evaluation errors under either
    expectation and also fail flows.
+
+`Flow.steps` accepts `Refused(action)` for a registered action. It uses the
+same kernel rejection outcome as `Expect.FAIL` in the current flow state.
+A satisfied refusal preserves state and accumulated events, and its finding
+is marked expected. Acceptance or a transition defect fails the flow.
 
 ### Loader (python_loader.py)
 

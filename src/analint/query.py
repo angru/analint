@@ -13,7 +13,7 @@ from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
 from analint.models.entity import _MISSING, all_fields
 from analint.models.event import Event
-from analint.models.flow import Assert, Emitted
+from analint.models.flow import Assert, Emitted, Flow, Refused, step_action
 from analint.models.initial import Initial
 from analint.models.query import (
     AlwaysHolds,
@@ -443,7 +443,7 @@ def _describe_action_family(spec: Spec, declaration: Action) -> dict:
         "flows": [
             f.id
             for f in spec.flows
-            if any(isinstance(step, Action) and step.id in variant_ids for step in f.steps)
+            if any((a := step_action(step)) is not None and a.id in variant_ids for step in f.steps)
         ],
         "scenarios": [sc.id for sc in spec.scenarios if sc.action.id in variant_ids],
     }
@@ -550,13 +550,18 @@ def _describe_flow(spec: Spec, name: str) -> dict:
     }
 
 
-def _flow_uses(flow: Any, action_id: str) -> bool:
-    return any(isinstance(s, Action) and s.id == action_id for s in flow.steps)
+def _flow_uses(flow: Flow, action_id: str) -> bool:
+    return any(
+        (action := step_action(entry)) is not None and action.id == action_id
+        for entry in flow.steps
+    )
 
 
 def _flow_step_str(step: Any) -> str:
     if isinstance(step, Action):
         return step.id
+    if isinstance(step, Refused) and isinstance(step.action, Action):
+        return f"refused: {step.action.id}"
     if isinstance(step, Assert):
         return f"assert: {_describe(step.predicate)}"
     if isinstance(step, Emitted):

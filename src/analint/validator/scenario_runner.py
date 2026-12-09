@@ -62,11 +62,8 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
     # a model defect — including an illegal initial state — never does, even when
     # a precondition also happens to reject the action.
     if scenario.expected == Expect.FAIL:
-        passed = result.outcome is Outcome.REJECTED and not pre_invariant_violated
+        passed = not pre_invariant_violated and result.mark_expected_rejection()
         if passed:
-            # the kernel's rejection reason is the intended outcome, not a defect
-            for finding in result.findings:
-                finding.expected = True
             findings.append(
                 Finding(
                     Severity.INFO,

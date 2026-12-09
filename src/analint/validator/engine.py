@@ -19,6 +19,7 @@ from analint.loader.python_loader import (
     resolve_entry,
 )
 from analint.models.action import Action
+from analint.models.flow import step_action
 from analint.models.invariant import Invariant
 from analint.models.query import DeadActions, Reachable, query_budget
 from analint.models.root import Query, Spec
@@ -932,10 +933,10 @@ def _run_checks(
             }
             canonical_actions.update(id(scenario.action) for scenario in selection.scenarios)
             canonical_actions.update(
-                id(step)
+                id(action)
                 for flow in selection.flows
-                for step in flow.steps
-                if isinstance(step, Action)
+                for entry in flow.steps
+                if (action := step_action(entry)) is not None
             )
         root_runs = [
             (

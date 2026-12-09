@@ -103,6 +103,14 @@ class TransitionResult:
     pre_context: dict | None = dc_field(default=None, repr=False)
     custom_copy: bool = dc_field(default=False, repr=False, compare=False)
 
+    def mark_expected_rejection(self) -> bool:
+        """Mark the reasons for a genuine pre-execution rejection as expected."""
+        if self.outcome is not Outcome.REJECTED:
+            return False
+        for finding in self.findings:
+            finding.expected = True
+        return True
+
     @property
     def changed_fields(self) -> dict:
         """Field-level diff of an accepted transition, computed on demand: only

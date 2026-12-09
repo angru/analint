@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
+- `If(condition, predicate, predicate)` can be used in action guards and other
+  predicate positions. It evaluates only the selected arm. (#181)
 - `Refused(action)` checks that an action is refused in the state reached by
   earlier flow steps. A satisfied refusal leaves the flow state intact. (#173)
 - `Emitted(EventClass, field=value)` checks materialized payload fields in

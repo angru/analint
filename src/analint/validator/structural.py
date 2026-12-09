@@ -1887,8 +1887,20 @@ def _describe_operand(op: Any) -> str:
 
 def _describe(pred: Predicate) -> str:
     if isinstance(pred, _Eq):
-        if type(pred.left) is bool and pred.right is True:
-            return repr(pred.left)
+        if pred.right is True:
+            left = pred.left
+            if type(left) is bool:
+                return repr(left)
+            if (
+                isinstance(left, _If)
+                and isinstance(left.then_value, BoolValue)
+                and isinstance(left.else_value, BoolValue)
+            ):
+                show = _describe if isinstance(left.condition, Predicate) else _describe_operand
+                condition = show(left.condition)
+                then = _describe(left.then_value.predicate)
+                otherwise = _describe(left.else_value.predicate)
+                return f"If({condition}, {then}, {otherwise})"
         return f"{_describe_operand(pred.left)} == {_describe_operand(pred.right)}"
     if isinstance(pred, _Ne):
         return f"{_describe_operand(pred.left)} != {_describe_operand(pred.right)}"

@@ -524,6 +524,9 @@ nothing else. Dedup of instances is **by object identity** (`id(obj)`), never
 - **No `BusinessRule`/`RuleType` wrappers** — preconditions are plain predicates in `pre=`, world constraints are `Invariant(...)`. Placement *is* the semantics.
 - **No pydantic for Entity/Event/predicates/effects/Invariant/Lifecycle** — metaclass conflict / unnecessary; pydantic only for `Action`, `Scenario`, `Spec`.
 - **ids are optional** — derived from module-level variable names by the loader. Tests constructing objects directly must pass `id=` explicitly.
+- Generated scenarios without a module-level variable must pass `id=`. Their
+  missing-ID errors show the display name when supplied and the zero-based
+  position in the composed scenario list.
 - **Terminal lifecycle states block modification** — both statically (no transition out) and at runtime (effects on a terminal entity fail).
 - **Field placement carries semantics** — one-field domains/ranges belong in
   `Field(...)`; relations between fields/entities belong in `Invariant(...)`;

@@ -52,6 +52,7 @@ from analint.models.quantifier import (
     bind_predicate,
 )
 from analint.models.root import Spec
+from analint.models.scenario import Scenario
 from analint.models.scope import (
     ContextKey,
     InstanceField,
@@ -145,16 +146,22 @@ def validate_structural(spec: Spec) -> list[Finding]:
         ("query", spec.queries),
     ]:
         seen: set[str] = set()
-        for obj in objs:
+        for index, obj in enumerate(objs):
             if not obj.id:
-                findings.append(
-                    err(
-                        Code.MISSING_ID,
-                        f"{kind}:?",
-                        f"{kind} has no id — assign it to a module-level "
-                        f"variable or set id= explicitly",
-                    )
+                location = f"{kind}:?"
+                message = (
+                    f"{kind} has no id — assign it to a module-level variable or set id= explicitly"
                 )
+                if isinstance(obj, Scenario):
+                    location = f"scenario:scenarios[{index}]"
+                    label = (
+                        f"scenario {obj.name!r}" if obj.name else f"scenario at scenarios[{index}]"
+                    )
+                    message = (
+                        f"{label} has no id — assign it to a module-level variable "
+                        "or pass id= explicitly for generated scenarios"
+                    )
+                findings.append(err(Code.MISSING_ID, location, message))
                 continue
             if obj.id in seen:
                 findings.append(

@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- FAST retries wide change-rule domains on separate root groups when their
+  distinguishing fields are immutable. Stock fallback reports the affected
+  action, rule, root source and reason. (#183)
 - BDD can infer finite domains for related integer updates, including guarded
   deposits and matched hedge closes, by completing a bounded search of the
   affected field's dependency slice. (#179)

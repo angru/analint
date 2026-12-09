@@ -1049,13 +1049,13 @@ def _check_change_rules(
                 if work is not None:
                     work.phase = "change_rules"
                     work.root_source = source
-                checked = None
+                checked, complete = [], False
                 if initials is not None and fast_run is not None:
-                    checked = fast_run.ensure(plan, analysis, piece, initials)
-                complete = checked is not None
-                if checked is None and initials is not None:
-                    checked, complete = explore_ensure(analysis, piece, initials, budget, plan)
-                for finding in checked or ():
+                    checked, complete = fast_run.ensure(plan, analysis, piece, initials, source)
+                if not complete and initials is not None:
+                    stock, complete = explore_ensure(analysis, piece, initials, budget, plan)
+                    checked = [*stock, *checked]
+                for finding in checked:
                     if finding.code not in reported:
                         reported[finding.code] = replace(
                             finding, message=f"{source}: {finding.message}"

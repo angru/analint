@@ -337,9 +337,13 @@ reachability checks within action scope. Close each rule's slice over its reads
 and the action's dependencies, including presence and terminal locks. Rule-only
 reads never enter query slices. Stock checks inspect each accepted edge before
 state deduplication, including self-loops. Fast searches enabled source states
-and replays the final edge through the kernel. A capped or unsupported rule
-check reports `transition.ensure_not_checked` and prevents PASS. TLC decides
-state properties and leaves any remaining change-rule coverage incomplete.
+and replays the final edge through the kernel. On a domain-width failure it may
+retry a rule on all partitions of the projected roots by fields with no writers
+in the model. Preserve the representative root numbers. An undecided partition
+returns the whole obligation to stock, retains replayed findings, and reports
+`fast.ensure_fallback`. Incomplete coverage reports
+`transition.ensure_not_checked` and prevents PASS. TLC decides state
+properties and leaves any remaining change-rule coverage incomplete.
 
 **TLC backend (research/36 R6).** `check --tlc` exports each check left
 INCONCLUSIVE to TLA+ on the slice analint used and lets TLC decide it

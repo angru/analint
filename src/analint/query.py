@@ -544,6 +544,7 @@ def _describe_lifecycle(spec: Spec, name: str) -> dict:
             for source, targets in lc.transitions.items()
         ],
         "terminal": [_value_str(s) for s in lc.terminal],
+        "reachability_source": "declaration_default",
         "reachable": [_value_str(s) for s in reachable],
     }
     state_type = type(lc.initial)

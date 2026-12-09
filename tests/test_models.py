@@ -452,9 +452,9 @@ def test_lifecycle_transition_targets_require_a_collection():
         Lifecycle(initial="pending", transitions={"pending": "paid"})
 
 
-def test_structural_warns_unreachable_state_in_given():
-    from analint.reporter.base import Severity
-    from analint.validator.structural import validate_structural
+def test_validation_warns_unreachable_state_in_given():
+    from analint.reporter.base import Code, Severity
+    from analint.validator.engine import validate_spec
 
     class Status(Enum):
         A = "a"
@@ -482,9 +482,9 @@ def test_structural_warns_unreachable_state_in_given():
         actions=[action],
         scenarios=[sc],
     )
-    findings = validate_structural(spec)
-    warnings = [f for f in findings if f.severity == Severity.WARNING]
-    assert any("not reachable" in f.message for f in warnings)
+    result = validate_spec(spec)
+    warnings = [f for f in result.structural_findings if f.severity == Severity.WARNING]
+    assert any(f.code == Code.UNREACHABLE_LIFECYCLE_STATE for f in warnings)
 
 
 def test_structural_transition_out_of_terminal_state_is_error():

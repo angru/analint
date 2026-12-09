@@ -176,9 +176,13 @@ Exploration roots use entity snapshots.
 
 `check --scenario ID` validates the whole model structure and runs only the
 selected scenarios, including each step's applicable invariants and change
-rules. It skips canonical root expansion and backend routing. Add `--check`
-to select flows or properties as well. A tag-only filter keeps the full check
-and filters its scenarios.
+rules. It skips canonical root expansion, lifecycle fixture warnings and backend
+routing. Add `--check` to select flows or properties as well. A tag-only filter
+keeps the full check and filters its scenarios.
+
+Full verification checks lifecycle fixtures against the union of declared
+lifecycle paths from admitted canonical roots for the same slot. Slots absent
+from every root have no starting value for this diagnostic.
 
 ### Loader (python_loader.py)
 

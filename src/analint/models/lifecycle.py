@@ -70,10 +70,10 @@ class Lifecycle[S]:
 
         return all_fields(self.entity_cls)[self.field_name]
 
-    def reachable_states(self) -> set[S]:
-        """BFS from initial through transitions — returns all reachable states."""
+    def reachable_states(self, starts: Iterable[S] | None = None) -> set[S]:
+        """Follow declared transitions from the supplied states or the field default."""
         visited: set[S] = set()
-        queue = [self.initial]
+        queue = [self.initial] if starts is None else list(starts)
         while queue:
             cur = queue.pop(0)
             if cur in visited:

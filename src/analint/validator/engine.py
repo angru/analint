@@ -36,7 +36,7 @@ from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_work
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import Selection, SelectionError, select_checks
-from analint.validator.structural import validate_structural
+from analint.validator.structural import scenario_lifecycle_findings, validate_structural
 
 if TYPE_CHECKING:
     from analint.backends.fast.check import FastRun
@@ -461,6 +461,7 @@ def _run_checks(
     if (
         spec.initial is not None
         or spec.explore_states
+        or (spec.scenarios and spec.lifecycles)
         or selection.invariants
         or rule_actions
         or any(isinstance(query, DeadActions) and query.given_any for query in selection.queries)
@@ -475,6 +476,9 @@ def _run_checks(
                 Code.CANONICAL_INITIAL_ERROR,
             )
         )
+
+    if canonical_initials is not None and spec.scenarios and spec.lifecycles:
+        result.structural_findings.extend(scenario_lifecycle_findings(spec, canonical_initials))
 
     # Shared by the canonical invariant check and the queries: a default-source
     # query with the same roots and budget reuses the canonical exploration.

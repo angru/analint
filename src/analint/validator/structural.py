@@ -53,6 +53,7 @@ from analint.models.quantifier import (
 )
 from analint.models.root import Spec
 from analint.models.scope import (
+    ContextKey,
     InstanceField,
     InstanceRef,
     context_key_label,
@@ -583,23 +584,6 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     )
                 )
 
-        for lc in spec.lifecycles:
-            if lc._entity_cls is None:
-                continue
-            for inst in sc.given:
-                if type(inst) is not lc.entity_cls:
-                    continue
-                state = getattr(inst, lc.field_name, None)
-                if state is not None and state not in lc.reachable_states():
-                    findings.append(
-                        warn(
-                            Code.UNREACHABLE_LIFECYCLE_STATE,
-                            loc,
-                            f"{lc.entity_cls.__name__}.{lc.field_name}={state!r} "
-                            f"is not reachable from initial state {lc.initial!r}",
-                        )
-                    )
-
     # The canonical initial is validated even with no queries — it is part of
     # the model, so a foreign or malformed Spec.initial is never silently dead.
     if spec.initial is not None:
@@ -807,6 +791,39 @@ def _required_operand_refs(
             bound,
         )
     return []
+
+
+def scenario_lifecycle_findings(spec: Spec, roots: list[dict]) -> list[Finding]:
+    """Compare scenario snapshots with the declared lifecycle graph per root slot."""
+    reachable: dict[tuple[ContextKey, str], set] = {}
+    findings: list[Finding] = []
+    for scenario in spec.scenarios:
+        context = {instance_context_key(inst): inst for inst in scenario.given}
+        for key, snapshot in context.items():
+            if not isinstance(snapshot, Entity) or not is_present(context, key):
+                continue
+            for field in all_fields(type(snapshot)).values():
+                lifecycle = field.lifecycle
+                if lifecycle is None:
+                    continue
+                name = field.field_name
+                slot_field = (key, name)
+                if slot_field not in reachable:
+                    seeds = {getattr(root[key], name) for root in roots if is_present(root, key)}
+                    reachable[slot_field] = lifecycle.reachable_states(seeds)
+                states = reachable[slot_field]
+                state = getattr(snapshot, name)
+                if states and state not in states:
+                    findings.append(
+                        Finding(
+                            Severity.WARNING,
+                            f"scenario:{scenario.id}",
+                            f"{context_key_label(key)}.{name}={state!r} is not reachable "
+                            "from canonical initial states through declared lifecycle transitions",
+                            Code.UNREACHABLE_LIFECYCLE_STATE,
+                        )
+                    )
+    return findings
 
 
 def _validate_initial(

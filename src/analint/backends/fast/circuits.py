@@ -176,6 +176,7 @@ def abstract(
     check: Callable[[], None],
     *,
     allow_wide_result: bool = False,
+    select_arm: Callable[[_If], int | None] | None = None,
 ) -> set[Atom]:
     """Over-approximate the successful values of an expression."""
     check()
@@ -187,18 +188,25 @@ def abstract(
         return {atom(False), atom(True)}
     collect = set if allow_wide_result else _bounded
     if isinstance(node, _If):
-        return collect(value for arm in node.arms for value in abstract(arm, fields, check))
+        selected = select_arm(node) if select_arm is not None else None
+        arms = node.arms if selected is None else (node.arms[selected],)
+        return collect(
+            value for arm in arms for value in abstract(arm, fields, check, select_arm=select_arm)
+        )
     if isinstance(node, _Lookup):
         return {atom(value) for _, value in node.entries}
     if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
-        left, right = abstract(node.left, fields, check), abstract(node.right, fields, check)
+        left = abstract(node.left, fields, check, select_arm=select_arm)
+        right = abstract(node.right, fields, check, select_arm=select_arm)
         return collect(_arithmetic_values(left, right, ARITHMETIC[type(node)], check))
     if isinstance(node, _Count):
         return {atom(i) for i in range(len(list(node.variable.scope)) + 1)}
     if isinstance(node, (_Sum, _Min, _Max)):
         result = {atom(0)} if isinstance(node, _Sum) else set()
         for ref in node.variable.scope:
-            values = abstract(bind_operand(node.operand, node.variable, ref), fields, check)
+            values = abstract(
+                bind_operand(node.operand, node.variable, ref), fields, check, select_arm=select_arm
+            )
             if isinstance(node, _Sum):
                 result |= _bounded(_pairs(result, values, operator.add, check))
             else:
@@ -308,6 +316,12 @@ class Circuits:
             return int(key in self.present_keys)
         return self.fields.get((key, PRESENT), {}).get(atom(True), 0)
 
+    def condition(self, node: Any) -> Test:
+        if isinstance(node, Predicate):
+            return self.predicate(node)
+        values = self.operand(node)
+        return values.get(atom(True), 0), values.get(atom(False), 0)
+
     def operand(self, node: Any) -> Values:
         if isinstance(node, _Old):
             return (self.previous or self).operand(node.operand)
@@ -321,12 +335,7 @@ class Circuits:
             yes, no = self.predicate(node.predicate)
             return {atom(True): yes, atom(False): no}
         if isinstance(node, _If):
-            condition = node.condition
-            if isinstance(condition, Predicate):
-                masks = self.predicate(condition)
-            else:
-                values = self.operand(condition)
-                masks = values.get(atom(True), 0), values.get(atom(False), 0)
+            masks = self.condition(node.condition)
             result: Values = {}
             for mask, arm in zip(masks, node.arms, strict=True):
                 if mask:

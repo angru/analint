@@ -361,6 +361,10 @@ check's root snapshots. Action preparation and small operand domains can be
 shared across slices. A circuit can move between native arenas only when
 its input and output domains match. Remap both current and next bits and
 preserve the existing arena budgets and eviction.
+Narrow conditional effect domains only when the selector's reads, including
+slot presence, agree across the roots and no model action writes them. Use
+the same BDD condition masks as transition compilation. Include these fixed
+facts in operand-domain memo keys and keep both arms in slice dependencies.
 Unsupported values, limits and failed kernel replays fall back to stock per
 check unless a concrete engine preference is strict. Resolve `[fast.engines]`
 in the adjacent `analint.toml` or `--profile PATH`, then apply repeatable

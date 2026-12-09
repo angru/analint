@@ -35,8 +35,10 @@ The overall verdict includes all of these stages.
 | `--tlc-timeout SECONDS` | Timeout per exported TLC check, at least 1 second; default unlimited |
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
 
-Scenario/tag filters select scenario execution; they do not turn the command
-into a scenario-only validation that skips invariants, flows or queries.
+`--scenario` without `--check` runs the selected scenarios after structural
+validation and skips canonical root expansion, lifecycle fixture warnings,
+and separate flow, invariant and query checks. A tag-only filter keeps the
+full check and filters scenario execution.
 
 Action `ensures` rules have their own reachability checks. A violation or
 evaluation error is reported under `exploration` at `action:<id>`, with the
@@ -530,6 +532,10 @@ produce exit code 1 and a JSON `findings` list with the structural errors.
 Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle`,
 `flow`, `scenario` and `contract`. Singular and plural kinds work for id lists,
 including `show query` / `show queries` and `show entity` / `show entities`.
+
+`show lifecycle ID` reports paths through declared transitions. Its
+`reachability_source` is `declaration_default` for both the `reachable` and
+`unreachable` lists.
 
 `show flow ID` lists the flow's starting snapshots in `given`, including
 supplied event payloads, and its ordered `steps`.

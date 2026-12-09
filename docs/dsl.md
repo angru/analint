@@ -288,6 +288,11 @@ the **whole entity**, including its other fields and deletion. Missing outgoing
 edges do not implicitly declare a terminal state. A declared edge out of a
 terminal state is a structural error.
 
+When canonical roots are available, `check` warns if a scenario fixture's
+lifecycle value lies outside the declared paths from all admitted canonical
+root values for that entity or scope slot. A slot absent from every root has
+no seed for this warning. The scenario still runs from its own snapshots.
+
 ## Scope, presence and instance references
 
 A `Scope(EntityClass, keys=[...])` allocates a fixed finite universe. Indexing

@@ -183,7 +183,8 @@ def build_server() -> Any:
 
         `checks` selects flow/query/invariant ids (KIND:ID disambiguates), retaining
         every system action. A selected PASS covers only the reported scope.
-        `scenario_ids` and `tags` add matching scenarios to an explicit selection.
+        `scenario_ids` runs only matching scenarios unless `checks` adds other checks.
+        `tags` can narrow those scenarios or filter scenarios in a full check.
         Only dependency-related canonical proofs support selected checks.
         Sliced checks limit action coverage to selected dependencies.
         `selection.unassessed_actions` lists actions outside that coverage.

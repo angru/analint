@@ -165,6 +165,12 @@ on one instance of the exact event class. Flow checkpoints search emissions
 from prior steps. Class-only checks also accept bare event class emissions.
 Exploration roots use entity snapshots.
 
+`check --scenario ID` validates the whole model structure and runs only the
+selected scenarios, including each step's applicable invariants and change
+rules. It skips canonical root expansion and backend routing. Add `--check`
+to select flows or properties as well. A tag-only filter keeps the full check
+and filters its scenarios.
+
 ### Loader (python_loader.py)
 
 The spec is loaded through a **single entry point** (`spec.py` or an explicit file) via the standard import system:

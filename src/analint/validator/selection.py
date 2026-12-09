@@ -32,6 +32,7 @@ class Selection:
     queries: list
     invariants: list
     scope: dict[str, Any] | None
+    scenario_only: bool
 
 
 def exact_checks(groups: dict, selector: str) -> list:
@@ -51,6 +52,7 @@ def select_checks(
     # Empty legacy lists have always meant no scenario filter.
     scenario_ids = _ids(scenario_ids, "scenario_ids") if scenario_ids else None
     tags = _ids(tags, "tags") if tags else None
+    scenario_only = checks is None and scenario_ids is not None
     groups = {"flow": spec.flows, "query": spec.queries, "invariant": spec.invariants}
     chosen: set[int] = set()
     if checks is not None:
@@ -65,7 +67,7 @@ def select_checks(
                     f"ambiguous check '{selector}'; qualify it as flow:ID, query:ID or invariant:ID"
                 )
             chosen.add(id(matches[0]))
-    else:
+    elif not scenario_only:
         chosen = {id(obj) for group in groups.values() for obj in group}
 
     scenarios = spec.scenarios if checks is None or scenario_ids or tags else []
@@ -107,4 +109,4 @@ def select_checks(
             "action_coverage": "reachability" if queries or invariants else "executed_steps_only",
             "excluded_actions": {},
         }
-    return Selection(scenarios, flows, queries, invariants, scope)
+    return Selection(scenarios, flows, queries, invariants, scope, scenario_only)

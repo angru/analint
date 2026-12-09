@@ -85,9 +85,10 @@ exploration budget and must be positive; `slice=false` corresponds to CLI
 `--no-slice`. `tlc=true` tries the supported TLC fallback for INCONCLUSIVE
 properties. MCP exposes no `strict` parameter; use the CLI when that policy is
 needed. 0.1.0: `checks` selects flow/query/invariant ids without removing
-system actions. `scenario_ids`/`tags` add filtered scenarios, and `tlc_timeout`
-bounds each TLC run. None selects the usual full check; an empty `checks` list or
-unknown/ambiguous ids return an `analint.error/v1` usage error. Qualified ids
+system actions. `scenario_ids` selects scenarios only, or adds them to explicit
+`checks`. `tags` filters the scenarios in either mode, and `tlc_timeout`
+bounds each TLC run. An empty `checks` list or unknown/ambiguous ids return
+an `analint.error/v1` usage error. Qualified ids
 (`flow:ID`, `query:ID`, `invariant:ID`) resolve collisions. See the
 [selection contract](cli.md#selecting-checks-over-one-model), including
 dependency-related supporting proofs and the selected-scope JSON metadata.

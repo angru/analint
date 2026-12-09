@@ -981,6 +981,8 @@ class Graph:
                     names[(relation, frozenset(writes))] = rule.action
                     relations.append((relation, writes))
         events = bdd.events(relations)
+        if not witness and keep is None:
+            self.forward_actions = names
         if witness:
             self.event_actions = []
             ranks = []
@@ -1039,15 +1041,28 @@ class Graph:
 
     def witness(self, target: int, *, allowed_roots: int | None = None) -> Witness:
         bdd = self.bdd
-        if self.trace_events is None:
-            self.trace_events = self._events(witness=True)
-        events = self.trace_events
         roots = self.root_set if allowed_roots is None else allowed_roots
         forward = [roots]
-        seen = roots
+        if self.trace_events is None:
+            # Images of reachable roots already obey the source restriction.
+            # Avoid intersecting every event relation with the full reached set
+            # when a root or a single unambiguous edge supplies the witness.
+            if initial := bdd.both(roots, target):
+                point = self._witness_point(initial)
+                return self._replay_from(point, [], point)
+            adjacent = bdd.both(bdd.image(roots, self.events), roots ^ 1)
+            if meeting := bdd.both(adjacent, target):
+                destination = self._witness_point(meeting)
+                if found := self._one_edge_witness(roots, destination):
+                    return found
+            if adjacent:
+                forward.append(adjacent)
+            self.trace_events = self._events(witness=True)
+        events = self.trace_events
+        seen = bdd.any(forward)
         # A few forward layers save the broadest preimages near the roots.
         # Keep this prefix bounded so unrelated branches cannot dominate it.
-        for _ in range(4):
+        for _ in range(len(forward) - 1, 4):
             if bdd.both(forward[-1], target):
                 break
             next_layer = bdd.both(bdd.image(forward[-1], events), seen ^ 1)
@@ -1070,9 +1085,30 @@ class Graph:
         middle = self._witness_point(meeting)
         source, prefix = self._walk_layers(middle, forward, backward=True)
         destination, suffix = self._walk_layers(middle, reverse, backward=False)
+        return self._replay_from(source, prefix[::-1] + suffix, destination)
+
+    def _one_edge_witness(self, roots: int, destination: int) -> Witness | None:
+        bdd = self.bdd
+        match = None
+        for index, event in enumerate(self.events):
+            sources = bdd.both(
+                roots, bdd.image(destination, self.events, backward=True, index=index)
+            )
+            if sources:
+                if match is not None:
+                    # Preserve the restricted events' ordering for ties.
+                    return None
+                writes = frozenset(i for i in range(bdd.bits) if event.writes[i])
+                match = sources, self.forward_actions[event.relation, writes]
+        if match is None:
+            return None
+        sources, action = match
+        return self._replay_from(self._witness_point(sources), [action], destination)
+
+    def _replay_from(self, source: int, path: list[Action], target: int) -> Witness:
         for i, code in enumerate(self.root_codes):
-            if bdd.both(source, code):
-                return self._replay(i, prefix[::-1] + suffix, destination)
+            if self.bdd.intersects(source, code):
+                return self._replay(i, path, target)
         raise ReplayError("symbolic path has no initial root")
 
     def _walk_layers(

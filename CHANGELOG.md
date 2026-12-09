@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- FAST can replay unambiguous one-edge witnesses before building
+  reached-state event restrictions and check action coverage without building
+  intersection diagrams. This reduces native limit fallbacks for equivalent
+  reachability guards. (#188)
 - FAST shares BDD reachability work for compatible change rules on the same
   action and preserves individual rule diagnostics and witnesses. (#178)
 - FAST can prove invariants on slices with event-gated actions when their

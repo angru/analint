@@ -302,6 +302,38 @@ Ref bdd_and(Ref a, Ref b)
     return meet(a, b);
 }
 
+/* Test for a common assignment without interning the intersection. */
+static int intersects(Ref a, Ref b)
+{
+    if (b < a) {
+        Ref swap = a;
+        a = b;
+        b = swap;
+    }
+    if (a == 0 || a == (b ^ 1) || stopped())
+        return 0;
+    if (a == 1 || a == b)
+        return 1;
+    const uint32_t key = 0x50000000u;
+    Entry *entry = &cache[hash(a, b, key) & cache_mask];
+    if (entry->a == a && entry->b == b && entry->c == key)
+        return entry->result;
+    uint32_t at = minimum(level(a), level(b));
+    int result = intersects(child(a, at, 0), child(b, at, 0)) ||
+                 intersects(child(a, at, 1), child(b, at, 1));
+    *entry = (Entry){a, b, key, result};
+    return result;
+}
+
+int bdd_intersects(Ref a, Ref b)
+{
+    if (!valid(a) || !valid(b)) {
+        resource_limit();
+        return 0;
+    }
+    return intersects(a, b);
+}
+
 static Ref join(Ref a, Ref b) { return meet(a ^ 1, b ^ 1) ^ 1; }
 
 /* Import a function from another live arena. Each importer id names one

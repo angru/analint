@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format is based on
 - `Refused(action)` checks that an action is refused in the state reached by
   earlier flow steps. A satisfied refusal leaves the flow state intact. (#173)
 
+### Fixed
+
+- `Flow.given` accepts event payload snapshots with the same input validation
+  as `Scenario.given`. Supplied payloads remain available across steps and are
+  listed by `show flow`. (#184)
+
 ## [0.7.2] — 2026-12-09
 
 ### Changed

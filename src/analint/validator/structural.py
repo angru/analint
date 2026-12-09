@@ -538,27 +538,12 @@ def validate_structural(spec: Spec) -> list[Finding]:
                 )
             continue
 
-        given_keys = {instance_context_key(inst) for inst in sc.given}
-        for inst in sc.given:
-            key = instance_context_key(inst)
-            scope = scoped_entities.get(type(inst))
-            if scope is not None and not isinstance(key, InstanceRef):
-                findings.append(
-                    err(
-                        Code.SCOPE_MISUSE,
-                        loc,
-                        f"{type(inst).__name__} has Scope '{scope.id}' — create the "
-                        f"snapshot through a registered InstanceRef",
-                    )
-                )
-            elif isinstance(key, InstanceRef) and scoped_entities.get(type(inst)) is not key.scope:
-                findings.append(
-                    err(
-                        Code.UNREGISTERED,
-                        loc,
-                        f"{key!r} belongs to a Scope not registered in spec.scopes",
-                    )
-                )
+        findings.extend(
+            _validate_given_snapshots(sc.given, spec, scoped_entities, loc, allow_events=True)
+        )
+        given_keys = {
+            instance_context_key(inst) for inst in sc.given if isinstance(inst, (Entity, Event))
+        }
         needed = _needed_keys(sc.action)
         for key in needed:
             if key not in given_keys:
@@ -724,7 +709,9 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     )
                 )
 
-        findings.extend(_validate_given_snapshots(flow.given, spec, scoped_entities, loc, "given"))
+        findings.extend(
+            _validate_given_snapshots(flow.given, spec, scoped_entities, loc, allow_events=True)
+        )
         if not action_steps:
             findings.append(
                 warn(Code.EMPTY_FLOW, loc, "flow has no action steps — it does nothing")
@@ -868,13 +855,29 @@ def _validate_initial(
 
 
 def _validate_given_snapshots(
-    given: list, spec: Spec, scoped_entities: dict[type, Any], loc: str, label: str
+    given: list,
+    spec: Spec,
+    scoped_entities: dict[type, Any],
+    loc: str,
+    label: str = "given",
+    *,
+    allow_events: bool = False,
 ) -> list[Finding]:
-    """Validate a list of seed snapshots (a scenario/flow/Initial ``given``):
-    registered entity type, registered ``InstanceRef``/Scope, no duplicate keys."""
+    """Validate unique snapshots of registered types and scope slots."""
     findings: list[Finding] = []
     given_keys: set[Any] = set()
     for inst in given:
+        if not isinstance(inst, (Entity, Event)):
+            expected = "Entity or Event" if allow_events else "Entity"
+            findings.append(
+                Finding(
+                    Severity.ERROR,
+                    loc,
+                    f"{label} entries must be {expected} snapshots, got {inst!r}",
+                    Code.INVALID_ENTRY,
+                )
+            )
+            continue
         key = instance_context_key(inst)
         if key in given_keys:
             findings.append(
@@ -916,7 +919,17 @@ def _validate_given_snapshots(
                     Code.UNREGISTERED,
                 )
             )
-        elif type(inst) not in spec.entities:
+        elif isinstance(inst, Event) and allow_events:
+            if type(inst) not in spec.events:
+                findings.append(
+                    Finding(
+                        Severity.ERROR,
+                        loc,
+                        f"{label} includes '{type(inst).__name__}', not in spec.events",
+                        Code.UNREGISTERED,
+                    )
+                )
+        elif isinstance(inst, Event) or type(inst) not in spec.entities:
             findings.append(
                 Finding(
                     Severity.ERROR,

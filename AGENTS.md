@@ -156,6 +156,11 @@ same kernel rejection outcome as `Expect.FAIL` in the current flow state.
 A satisfied refusal preserves state and accumulated events, and its finding
 is marked expected. Acceptance or a transition defect fails the flow.
 
+`Scenario.given` and `Flow.given` share validation for entity and event
+snapshots, including duplicate keys and scope membership. Supplied event
+payloads remain available across flow steps. `Emitted` checks the events
+produced by actions. Exploration roots use entity snapshots.
+
 ### Loader (python_loader.py)
 
 The spec is loaded through a **single entry point** (`spec.py` or an explicit file) via the standard import system:

@@ -546,6 +546,7 @@ def _describe_flow(spec: Spec, name: str) -> dict:
         "id": flow.id,
         **({"name": flow.name} if flow.name else {}),
         "description": flow.description,
+        "given": [_snapshot_str(snapshot) for snapshot in flow.given],
         "steps": [_flow_step_str(s) for s in flow.steps],
     }
 

@@ -52,8 +52,9 @@ class Flow:
     leaves the current state intact. A transition defect fails either step.
 
     ``given`` is the required initial state — a *partial snapshot* (the same builder a
-    scenario uses): only the listed entities are present and unspecified Scope
-    slots are absent. An empty ``given=[]`` starts with an empty world.
+    scenario uses): only the listed snapshots are present and unspecified Scope
+    slots are absent. Supplied event payloads remain available across steps.
+    An empty ``given=[]`` starts with an empty world.
     """
 
     given: list[Any]  # required partial snapshot; [] means no unscoped entities

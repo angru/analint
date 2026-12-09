@@ -362,7 +362,7 @@ def _summarize(graph: Graph) -> Summary:
 
     for transition in graph.transitions:
         action = transition.action
-        if bdd.both(graph.reached, transition.entered):
+        if bdd.intersects(graph.reached, transition.entered):
             summary.fired.add(action.id)
         for code, states in transition.defects.items():
             broken = bdd.both(graph.reached, states)

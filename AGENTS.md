@@ -418,7 +418,11 @@ actions, and defect and change-rule coverage use the existing pipeline. The
   then replay the path through the kernel. When a native limit forces stock
   fallback, report `fast.limit_reached` at each affected check and emit one
   stderr notice per run. Keep integer sumsets exact, including holes, and
-  retain coverage summaries after arena eviction.
+  retain coverage summaries after arena eviction. A root or an unambiguous
+  one-edge witness can be selected before restricting every event to reached
+  sources. Both forms use normal replay. Ambiguous choices use the restricted
+  event order. Coverage tests for intersection with the reached set without
+  building the intersection.
 
 ### Bounded multiplicity
 

@@ -179,8 +179,10 @@ The symbolic backend reuses completed coverage summaries and keeps recent BDDs
 in a memory-bounded cache within each run. Integer domains can retain coarse or
 sparse values throughout inference. If inference times out, analint prints one
 stderr notice for the run and records `fast.inference_timeout` in JSON. It can
-still check smaller slices symbolically. The backend meets a bounded forward
-prefix with backward witness layers within the reached states, then replays a
+still check smaller slices symbolically. When a root or a single unambiguous
+edge supplies a witness, the backend can replay it without restricting all
+event relations to the reached states. For longer paths it meets a bounded
+forward prefix with backward layers in the reached states, then replays a
 shortest path from an admissible root. If a native BDD limit forces fallback,
 analint prints one stderr notice per run and records a `fast.limit_reached`
 finding with the check location and reason. With a lock in use or being

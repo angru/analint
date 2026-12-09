@@ -160,6 +160,11 @@ evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
    entity inputs to a precondition are evaluation errors under either
    expectation and also fail flows.
 
+Evaluated missing reads in `then`, `post` and `ensures` name the input field
+and check. Fixture validation and `show scenario` use the lazy evaluator to
+warn on missing inputs provable from `given`. Defer checks that can depend on
+the action's field or presence changes to execution.
+
 `Flow.steps` accepts `Refused(action)` for a registered action. It uses the
 same kernel rejection outcome as `Expect.FAIL` in the current flow state.
 A satisfied refusal preserves state and accumulated events, and its finding

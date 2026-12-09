@@ -10,7 +10,7 @@ import pytest
 from analint.models.scope import instance_context_key
 from analint.validator.engine import build_spec
 from analint.validator.explorer import build_canonical_initials, explore
-from analint.validator.rule_checker import compile_predicate, evaluate
+from analint.validator.rule_checker import MissingInputError, compile_predicate, evaluate
 
 ROOT = Path(__file__).parent.parent
 SPECS = sorted(p.parent.name for p in (ROOT / "examples").glob("*/spec.py"))
@@ -75,7 +75,8 @@ def test_quantifier_evaluates_every_member_like_the_interpreter():
         Exists(x, Or(x.value == 1, Missing.v > 0)),
     ):
         expected = _outcome(lambda p=pred: evaluate(p, ctx))
-        assert expected[0] is KeyError
+        assert expected[0] is MissingInputError
+        assert "missing input Missing.v" in expected[1]
         compiled = compile_predicate(pred)
         assert _outcome(lambda f=compiled: f(ctx)) == expected
 

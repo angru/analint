@@ -39,7 +39,12 @@ from analint.validator.slicing import (
     _pred_vars,
     _Unsliceable,
 )
-from analint.validator.structural import _describe, _describe_operand, check_entity_hooks
+from analint.validator.structural import (
+    _describe,
+    _describe_operand,
+    check_entity_hooks,
+    scenario_input_findings,
+)
 
 # ── Rendering helpers ──────────────────────────────────────────────────────────
 
@@ -590,6 +595,7 @@ def _describe_scenario(spec: Spec, name: str) -> dict:
     sc = next((s for s in spec.scenarios if s.id == name), None)
     if sc is None:
         return _not_found("scenario", name, [s.id for s in spec.scenarios])
+    findings = scenario_input_findings(sc)
     return {
         "kind": "scenario",
         "id": sc.id,
@@ -599,6 +605,7 @@ def _describe_scenario(spec: Spec, name: str) -> dict:
         "then": [_flow_step_str(t) if isinstance(t, Emitted) else repr(t) for t in sc.then],
         "expected": sc.expected.value,
         "tags": list(sc.tags),
+        **({"findings": [finding.to_dict() for finding in findings]} if findings else {}),
     }
 
 

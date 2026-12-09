@@ -52,7 +52,7 @@ from analint.models.quantifier import (
     bind_predicate,
 )
 from analint.models.root import Spec
-from analint.models.scenario import Scenario
+from analint.models.scenario import Expect, Scenario
 from analint.models.scope import (
     ContextKey,
     InstanceField,
@@ -65,6 +65,7 @@ from analint.models.scope import (
 )
 from analint.models.value import is_literal_operand
 from analint.reporter.base import Code, Finding, Severity
+from analint.validator.rule_checker import MissingInputError, compile_ensure, evaluate
 
 _COPY_HOOKS = frozenset(
     {
@@ -546,9 +547,10 @@ def validate_structural(spec: Spec) -> list[Finding]:
                 )
             continue
 
-        findings.extend(
-            _validate_given_snapshots(sc.given, spec, scoped_entities, loc, allow_events=True)
+        snapshot_findings = _validate_given_snapshots(
+            sc.given, spec, scoped_entities, loc, allow_events=True
         )
+        findings.extend(snapshot_findings)
         given_keys = {
             instance_context_key(inst) for inst in sc.given if isinstance(inst, (Entity, Event))
         }
@@ -590,6 +592,8 @@ def validate_structural(spec: Spec) -> list[Finding]:
                         f"then entry '{assertion!r}' must be a predicate or Emitted(...)",
                     )
                 )
+        if not snapshot_findings:
+            findings.extend(scenario_input_findings(sc))
 
     # The canonical initial is validated even with no queries — it is part of
     # the model, so a foreign or malformed Spec.initial is never silently dead.
@@ -728,7 +732,7 @@ def _check_emitted(assertion: Emitted, loc: str) -> list[Finding]:
 def _needed_keys(action: Action) -> set[Any]:
     """Entity/Event context keys an action's predicates and effects reference."""
     keys: set[Any] = set()
-    for pred in list(action.pre) + list(action.post):
+    for pred in action.pre:
         for ref in _required_field_refs(pred):
             keys.add(field_context_key(ref))
     for effect in action.effect:
@@ -740,6 +744,58 @@ def _needed_keys(action: Action) -> set[Any]:
         elif isinstance(effect, (Create, Delete)) and isinstance(effect.target, InstanceRef):
             keys.add(effect.target)
     return keys
+
+
+def scenario_input_findings(scenario: Scenario) -> list[Finding]:
+    """Probe lazy reads only when the given is sufficient to determine their path."""
+    if scenario.expected is Expect.FAIL or not all(
+        isinstance(inst, (Entity, Event)) for inst in scenario.given
+    ):
+        return []
+    loc = f"scenario:{scenario.id}"
+    action = scenario.action
+    written = set()
+    for effect in action.effect:
+        # A presence change can alter both explicit Present tests and the
+        # membership of a quantifier. Leave those post-state paths to execution.
+        if not isinstance(effect, (Set, Add, Subtract)) or not is_field_ref(effect.field):
+            return []
+        written.add((field_context_key(effect.field), effect.field.field_name))
+
+    context = {instance_context_key(inst): inst for inst in scenario.given}
+    findings: list[Finding] = []
+    for label, checks in (
+        ("post", action.post),
+        ("ensures", action.ensures),
+        ("then", scenario.then),
+    ):
+        for index, pred in enumerate(checks, 1):
+            if not isinstance(pred, Predicate):
+                continue
+            if written and any(
+                (field_context_key(ref), ref.field_name) in written
+                for ref in _collect_field_refs(pred)
+            ):
+                continue
+            try:
+                if label == "ensures":
+                    compile_ensure(pred)(context, context)
+                else:
+                    evaluate(pred, context)
+            except MissingInputError as exc:
+                findings.append(
+                    Finding(
+                        Severity.WARNING,
+                        loc,
+                        f"{label} #{index} ({_describe(pred)}): {exc}",
+                        Code.MISSING_GIVEN,
+                    )
+                )
+            except Exception:
+                # Structural validation only reports missing inputs here.
+                # The runner handles other evaluation errors and false checks.
+                continue
+    return findings
 
 
 def _required_field_refs(

@@ -41,7 +41,10 @@ into a scenario-only validation that skips invariants, flows or queries.
 Action `ensures` rules have their own reachability checks. A violation or
 evaluation error is reported under `exploration` at `action:<id>`, with the
 action path through the offending edge. Use `--fast` to try symbolic rule
-checking. If a combined root domain is too wide, the checker can verify each
+checking. Separate rules on an action can share a BDD graph when they retain
+the same transitions and differ only in singleton fields that are fixed
+throughout exploration and agree across its roots. Witnesses still use each
+rule's own slice. If a combined root domain is too wide, the checker can verify each
 group of roots that agrees on fields no action can change. If any group remains
 undecided, stock checks the full root set and any replayed violations remain
 visible. The informational `fast.ensure_fallback` finding gives the rule,

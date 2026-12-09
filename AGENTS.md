@@ -336,8 +336,12 @@ business transitions.
 reachability checks within action scope. Close each rule's slice over its reads
 and the action's dependencies, including presence and terminal locks. Rule-only
 reads never enter query slices. Stock checks inspect each accepted edge before
-state deduplication, including self-loops. Fast searches enabled source states
-and replays the final edge through the kernel. On a domain-width failure it may
+state deduplication, including self-loops. Fast shares a BDD graph across
+rules with the same retained actions whose slices differ only by singleton
+fields that no model action writes and whose values agree across all roots.
+Only complete positive proofs use the shared graph. Each rule still searches
+its own slice for witnesses and replays the final edge through the kernel.
+On a domain-width failure it may
 retry a rule on all partitions of the projected roots by fields with no writers
 in the model. Preserve the representative root numbers. An undecided partition
 returns the whole obligation to stock, retains replayed findings, and reports

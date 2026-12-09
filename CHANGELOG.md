@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- FAST shares BDD reachability work for compatible change rules on the same
+  action and preserves individual rule diagnostics and witnesses. (#178)
 - FAST can prove invariants on slices with event-gated actions when their
   payload-independent effects preserve safety. Concrete reachability still
   excludes those actions. (#185)

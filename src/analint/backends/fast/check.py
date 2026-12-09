@@ -43,7 +43,7 @@ from analint.validator.structural import _collect_field_refs, _describe
 
 from . import native, smt_bmc
 from .circuits import DOMAIN_LIMIT, DomainTooWide, field_var
-from .graph import DomainInferenceTimeout, Graph, GraphRules, Witness, _root_atom
+from .graph import DomainInferenceTimeout, Graph, GraphRules, Transition, Witness, _root_atom
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
 
 if TYPE_CHECKING:
@@ -544,6 +544,7 @@ class FastRun:
         deadline: float | None = None,
         *,
         inputs: _GraphInputs | None = None,
+        speculative: bool = False,
     ) -> Graph | Exception:
         if isinstance(self.library, NativeUnavailable):
             return self.library
@@ -571,6 +572,8 @@ class FastRun:
                 prepared=self.graph_rules[id(analysis)],
             )
         except (Unsupported, _Unsliceable, RecursionError) as exc:
+            if speculative:
+                return exc.with_traceback(None)
             # Keep the error type for fallback reporting, without retaining its arena.
             graph = exc.with_traceback(None)
             if isinstance(exc, DomainInferenceTimeout) and not any(
@@ -671,15 +674,18 @@ class FastRun:
         whole: bool = True,
         probe: BDDAttempt | None = None,
         inputs: _GraphInputs | None = None,
+        speculative: bool = False,
     ) -> tuple[Any, Graph, Slice] | None:
         deadline = probe.deadline if probe is not None else None
         strict = probe is not None and probe.strict
         extra = (
             self._whole_graph(analysis, initials, deadline) if whole and not self.selected else None
         )
-        graph = extra or self._graph(analysis, piece, initials, deadline, inputs=inputs)
+        graph = extra or self._graph(
+            analysis, piece, initials, deadline, inputs=inputs, speculative=speculative
+        )
         if isinstance(graph, Exception):
-            if isinstance(graph, LimitReached):
+            if not speculative and isinstance(graph, LimitReached):
                 self._warn_limit(location, f"graph construction: {graph}", strict=strict)
             self._failed(probe, graph)
             logger.debug("%s: fast graph unavailable: %s", location, graph)
@@ -695,13 +701,14 @@ class FastRun:
             return result, graph, used
         except ReplayError as exc:
             self._failed(probe, exc)
-            self._warn(location, exc, strict=strict)
+            if not speculative:
+                self._warn(location, exc, strict=strict)
             return None
         except (Unsupported, RecursionError) as exc:
             if isinstance(exc, LimitReached):
                 # Interrupted native operations can leave partial tables.
                 self.cache.pop((inputs or self._graph_inputs(analysis, used, initials))[0], None)
-                if reused and (deadline is None or monotonic() < deadline):
+                if reused and not speculative and (deadline is None or monotonic() < deadline):
                     # Earlier checks used up the limit. Retry on a new arena, so
                     # that an answer doesn't depend on the order of the checks.
                     return self._run(
@@ -723,7 +730,7 @@ class FastRun:
                 return self._run(
                     analysis, piece, initials, location, decide, whole=False, probe=probe
                 )
-            if isinstance(exc, LimitReached):
+            if not speculative and isinstance(exc, LimitReached):
                 self._warn_limit(location, str(exc), strict=strict)
             self._failed(probe, exc)
             logger.debug("%s: fast check could not decide: %s", location, exc)
@@ -762,6 +769,99 @@ class FastRun:
             graph.summary = _summarize(graph)
         return graph.summary
 
+    def ensure_shared(
+        self,
+        entries: list[tuple[EnsurePlan, Slice]],
+        analysis: SliceAnalysis,
+        initials: list[dict],
+    ) -> set[int]:
+        """Prove compatible rules on one graph, leaving witnesses to their own slices."""
+        fields = {piece.vars for _, piece in entries if piece.vars is not None}
+        if len(fields) < 2 or not initials:
+            return set()  # identical slices already share their graph
+        extra = frozenset().union(*fields) - frozenset.intersection(*fields)
+        fixed = set()
+        for var in extra - analysis.writers.keys():
+            if isinstance(var[0], InstanceRef):
+                continue
+            try:
+                first = _root_atom(initials[0], var)
+                if all(_root_atom(root, var) == first for root in initials):
+                    fixed.add(var)
+            except Unsupported:
+                continue
+        if not fixed:
+            return set()
+
+        # With the same actions and only fixed extra fields, each narrow
+        # graph has the same root projection and transitions as the union.
+        groups: dict[tuple, list[tuple[EnsurePlan, Slice]]] = {}
+        for plan, piece in entries:
+            if piece.vars is not None:
+                key = piece.vars - fixed, *piece.key[1:]
+                groups.setdefault(key, []).append((plan, piece))
+
+        passed = set()
+        for group in groups.values():
+            merged_fields = {piece.vars for _, piece in group if piece.vars is not None}
+            if len(merged_fields) < 2:
+                continue
+            sample = group[0][1]
+            merged = Slice(frozenset().union(*merged_fields), sample.actions, sample.invariants)
+            passed.update(self._prove_shared_ensures(group, analysis, merged, initials))
+        return passed
+
+    def _prove_shared_ensures(
+        self,
+        group: list[tuple[EnsurePlan, Slice]],
+        analysis: SliceAnalysis,
+        merged: Slice,
+        initials: list[dict],
+    ) -> set[int]:
+        action = group[0][0].action
+
+        def decide(graph: Graph) -> set[int]:
+            transition = self._ensure_transition(graph, action)
+            if not transition.gate:
+                return {plan.index for plan, _ in group}
+            enabled = graph.bdd.both(graph.reached, transition.gate)
+            return {
+                plan.index
+                for plan, _ in group
+                if not any(
+                    target for _, target in self._ensure_targets(graph, transition, enabled, plan)
+                )
+            }
+
+        attempt = self._run(
+            analysis,
+            merged,
+            initials,
+            f"action:{action.id}",
+            decide,
+            whole=False,
+            speculative=True,
+        )
+        return attempt[0] if attempt is not None else set()
+
+    @staticmethod
+    def _ensure_transition(graph: Graph, action: Action) -> Transition:
+        if graph.excluded:
+            raise Unsupported("change rule depends on excluded actions")
+        return graph.by_action[id(action)]
+
+    @staticmethod
+    def _ensure_targets(
+        graph: Graph, transition: Transition, enabled: int, plan: EnsurePlan
+    ) -> tuple[tuple[Code, int], tuple[Code, int]]:
+        assert transition.post is not None
+        bdd = graph.bdd
+        yes, no = transition.post.predicate(plan.predicate)
+        return (
+            (Code.ENSURE_VIOLATED, bdd.both(enabled, no)),
+            (Code.ENSURE_EVALUATION_ERROR, bdd.both(enabled, bdd.either(yes, no) ^ 1)),
+        )
+
     def ensure(
         self,
         plan: EnsurePlan,
@@ -776,21 +876,12 @@ class FastRun:
         multi_root = len(inputs[1]) > 1
 
         def decide(graph: Graph) -> list[tuple[Witness, Finding]]:
-            if graph.excluded:
-                raise Unsupported("change rule depends on excluded actions")
-            transition = next(t for t in graph.transitions if t.action is action)
+            transition = self._ensure_transition(graph, action)
             if not transition.gate:
                 return []
-            assert transition.post is not None
-            bdd = graph.bdd
-            yes, no = transition.post.predicate(plan.predicate)
-            enabled = bdd.both(graph.reached, transition.gate)
+            enabled = graph.bdd.both(graph.reached, transition.gate)
             findings = []
-            for code, mask in (
-                (Code.ENSURE_VIOLATED, no),
-                (Code.ENSURE_EVALUATION_ERROR, bdd.either(yes, no) ^ 1),
-            ):
-                target = bdd.both(enabled, mask)
+            for code, target in self._ensure_targets(graph, transition, enabled, plan):
                 if not target:
                     continue
                 witness = graph.witness(target)

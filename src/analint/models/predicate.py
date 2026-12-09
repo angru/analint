@@ -137,24 +137,31 @@ class _IsNotNull(Predicate):
 # ── Public DSL factory functions ───────────────────────────────────────────────
 
 
-def And(*exprs: Predicate) -> _And:
+def _logical_operand(value: Predicate | bool) -> Predicate:
+    # Keep constants in place to preserve short-circuiting and evaluation errors.
+    if type(value) is bool:
+        return _Eq(left=value, right=True)
+    return normalize_predicate(value)
+
+
+def And(*exprs: Predicate | bool) -> _And:
     """All sub-predicates must hold."""
-    return _And(exprs=[normalize_predicate(expr) for expr in exprs])
+    return _And(exprs=[_logical_operand(expr) for expr in exprs])
 
 
-def Or(*exprs: Predicate) -> _Or:
+def Or(*exprs: Predicate | bool) -> _Or:
     """At least one sub-predicate must hold."""
-    return _Or(exprs=[normalize_predicate(expr) for expr in exprs])
+    return _Or(exprs=[_logical_operand(expr) for expr in exprs])
 
 
-def Not(expr: Predicate) -> _Not:
+def Not(expr: Predicate | bool) -> _Not:
     """Negation of a predicate."""
-    return _Not(expr=normalize_predicate(expr))
+    return _Not(expr=_logical_operand(expr))
 
 
-def Implies(left: Predicate, right: Predicate) -> _Implies:
+def Implies(left: Predicate | bool, right: Predicate | bool) -> _Implies:
     """If `left` holds, `right` must hold too (vacuously true when `left` is false)."""
-    return _Implies(left=normalize_predicate(left), right=normalize_predicate(right))
+    return _Implies(left=_logical_operand(left), right=_logical_operand(right))
 
 
 def In(operand: Any, values: list[Any]) -> _In:

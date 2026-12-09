@@ -177,6 +177,11 @@ Use `And(...)`, `Or(...)`, `Not(...)` and `Implies(a, b)`, rather than Python
 and `IsNotNull(field)` cover membership and null checks. Boolean fields can
 appear directly in predicate positions, such as `pre=[Client.active]`.
 
+`And`, `Or`, `Not` and `Implies` accept literal `True` and `False` operands.
+For example, `Or(Not(Market.closed), False)` uses a constant for one arm of a
+reusable condition. Operands still short-circuit in order, and any evaluation
+error in a reached operand is reported.
+
 ## Invariant
 
 `Invariant(predicate, id="", label="")` describes a state relationship.

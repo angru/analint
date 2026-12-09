@@ -1887,6 +1887,8 @@ def _describe_operand(op: Any) -> str:
 
 def _describe(pred: Predicate) -> str:
     if isinstance(pred, _Eq):
+        if type(pred.left) is bool and pred.right is True:
+            return repr(pred.left)
         return f"{_describe_operand(pred.left)} == {_describe_operand(pred.right)}"
     if isinstance(pred, _Ne):
         return f"{_describe_operand(pred.left)} != {_describe_operand(pred.right)}"

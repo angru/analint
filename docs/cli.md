@@ -60,6 +60,11 @@ engine routes for each invariant and query. The BDD engine replays witnesses
 through the transition kernel. Scenarios, flows, action defect coverage, and change-rule coverage keep
 their own verification rules.
 
+BDD checks with the same slice and projected graph inputs share its graph
+within one command. Different slices can reuse action preparation, small
+inferred domains, and circuits with matching field encodings. Each check
+still uses its own selected roots and reports its own state count.
+
 A plain check with a lock runs each check on its learned engine. On a miss it
 tries the normal portfolio and updates the lock. A plain check without a lock
 uses stock. The digest covers the check's logical slice, root snapshots,

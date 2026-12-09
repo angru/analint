@@ -28,6 +28,7 @@ model (research/14 §7 — an unsupported node is never silently ignored).
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from copy import copy
 from copyreg import dispatch_table
 from dataclasses import dataclass
@@ -319,6 +320,14 @@ def _disable_only_flags(spec: Spec) -> dict[Var, Any]:
                 for value in emitted.__dict__.values():
                     _operand_vars(value, strict_reads)
     lifecycle = {(lc.entity_cls, lc.field_name) for lc in spec.lifecycles}
+    readers: dict[Var, list[Action]] = {}
+    candidates = writes.keys() - nonconstant - strict_reads
+    for action in spec.actions:
+        reads: set[Var] = set()
+        for pred in action.pre:
+            _pred_vars(pred, reads)
+        for var in reads & candidates:
+            readers.setdefault(var, []).append(action)
 
     flags: dict[Var, Any] = {}
     for var, values in writes.items():
@@ -329,19 +338,14 @@ def _disable_only_flags(spec: Spec) -> dict[Var, Any]:
         for off in sorted(set(values), key=repr):
             if is_lifecycle and set(values) != {off}:
                 continue
-            if _flag_reads_are_safe(spec, var, off):
+            if _flag_reads_are_safe(readers.get(var, ()), var, off):
                 flags[var] = off
                 break
     return flags
 
 
-def _flag_reads_are_safe(spec: Spec, var: Var, off: Any) -> bool:
-    for action in spec.actions:
-        reads: set[Var] = set()
-        for pred in action.pre:
-            _pred_vars(pred, reads)
-        if var not in reads:
-            continue
+def _flag_reads_are_safe(actions: Iterable[Action], var: Var, off: Any) -> bool:
+    for action in actions:
         if all(_antitone(pred, var, off) for pred in action.pre):
             continue
         # a two-valued flag may be switched back on by an action doing only

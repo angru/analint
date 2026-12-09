@@ -17,6 +17,7 @@ from analint.models.entity import all_fields
 from analint.models.invariant import Invariant
 from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
 from analint.models.root import Query
+from analint.models.scope import InstanceRef
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
 from analint.validator.engine_routes import Preference, Route
 from analint.validator.explorer import (
@@ -29,12 +30,20 @@ from analint.validator.explorer import (
 )
 from analint.validator.kernel import EnsurePlan, Outcome, ensure_witness
 from analint.validator.rule_checker import evaluate
-from analint.validator.slicing import Slice, SliceAnalysis, _entity_cls, _Unsliceable, _value
+from analint.validator.slicing import (
+    PRESENT,
+    Slice,
+    SliceAnalysis,
+    Var,
+    _entity_cls,
+    _Unsliceable,
+    _value,
+)
 from analint.validator.structural import _collect_field_refs, _describe
 
 from . import native, smt_bmc
 from .circuits import DOMAIN_LIMIT, field_var
-from .graph import DomainInferenceTimeout, Graph, Witness, _root_atom
+from .graph import DomainInferenceTimeout, Graph, GraphRules, Witness, _root_atom
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
 
 if TYPE_CHECKING:
@@ -384,6 +393,9 @@ class FastRun:
         # A learned route may skip the attempt that produced a resource notice.
         self.limit_severity = Severity.INFO if lock is not None else Severity.WARNING
         self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
+        self.graph_inputs: dict[tuple, tuple[tuple, list[dict], list[int]]] = {}
+        self.graph_variables: dict[tuple, tuple[Var, ...]] = {}
+        self.graph_rules: dict[int, GraphRules] = {}
         self.warnings: list[Finding] = []
         if lock is None:
             # Preserve the runtime diagnostic for explicit, invocation-only routing.
@@ -503,14 +515,18 @@ class FastRun:
             return self.library
         if deadline is not None and monotonic() >= deadline:
             return RouteDeadline("BDD check deadline reached")
-        key = (piece.key, analysis.roots_key(initials))
+        key, roots, numbers = self._graph_inputs(analysis, piece, initials)
         if key in self.cache:
             self.cache.move_to_end(key)
-            return self.cache[key]
+            graph = self.cache[key]
+            if isinstance(graph, Graph):
+                graph.roots = roots
+            return graph
         graph: Graph | Exception
         try:
-            roots, numbers = analysis.project_roots(piece, initials)
             _check_root_domains(piece, roots)
+            if id(analysis) not in self.graph_rules:
+                self.graph_rules[id(analysis)] = GraphRules(analysis.spec)
             graph = Graph(
                 self.library,
                 analysis.sliced_spec(piece),
@@ -518,6 +534,7 @@ class FastRun:
                 numbers,
                 piece.vars,
                 deadline=deadline,
+                prepared=self.graph_rules[id(analysis)],
             )
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             # Keep the error type for fallback reporting, without retaining its arena.
@@ -541,6 +558,45 @@ class FastRun:
         self.cache[key] = graph
         self._trim_cache()
         return graph
+
+    def _graph_inputs(
+        self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
+    ) -> tuple[tuple, list[dict], list[int]]:
+        shape = id(analysis), piece.key
+        full_key = shape, analysis.roots_key(initials)
+        if full_key in self.graph_inputs:
+            return self.graph_inputs[full_key]
+        roots, numbers = analysis.project_roots(piece, initials)
+        key = full_key
+        if piece.vars is not None and analysis.sliceable:
+            if shape not in self.graph_variables:
+                reads = piece.vars.union(
+                    *(analysis.action_vars[id(action)] for action in piece.actions),
+                    *(analysis.lock_vars[id(action)] for action in piece.actions),
+                    *(analysis.inv_vars[id(inv)] for inv in piece.invariants),
+                    *(reads for _, reads in analysis.state_limit_reads),
+                )
+                reads = reads.union(
+                    (slot, PRESENT) for slot, _ in reads if isinstance(slot, InstanceRef)
+                )
+                self.graph_variables[shape] = tuple(reads)
+            # Slot order determines the bit order. Retain the representative
+            # root numbers and all values seen by the graph or kernel replay.
+            try:
+                projected = tuple(
+                    (
+                        tuple((slot, type(snapshot)) for slot, snapshot in root.items()),
+                        tuple(_root_atom(root, var) for var in self.graph_variables[shape]),
+                    )
+                    for root in roots
+                )
+            except Unsupported:
+                pass  # let the graph apply its existing unsupported-input checks
+            else:
+                key = shape, tuple(numbers), projected
+        entry = key, roots, numbers
+        self.graph_inputs[full_key] = entry
+        return entry
 
     def _trim_cache(self) -> None:
         active = [
@@ -609,7 +665,7 @@ class FastRun:
         except (Unsupported, RecursionError) as exc:
             if isinstance(exc, LimitReached):
                 # Interrupted native operations can leave partial tables.
-                self.cache.pop((used.key, analysis.roots_key(initials)), None)
+                self.cache.pop(self._graph_inputs(analysis, used, initials)[0], None)
                 if reused and (deadline is None or monotonic() < deadline):
                     # Earlier checks used up the limit. Retry on a new arena, so
                     # that an answer doesn't depend on the order of the checks.

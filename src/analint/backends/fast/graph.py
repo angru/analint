@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterator
 from copyreg import dispatch_table
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import cache
 from time import monotonic
 from typing import Any
+from weakref import ReferenceType, ref
 
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
@@ -21,17 +22,19 @@ from analint.models.predicate import Predicate, _And, _BinaryComparison, _Implie
 from analint.models.root import Spec
 from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
-from analint.validator.exploration_limits import build_limit_plans, check_roots, step_explored
+from analint.validator.exploration_limits import check_roots, step_explored
 from analint.validator.explorer import action_exclusion
-from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, build_plan
+from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, _Plan, build_plan
 from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import (
     PRESENT,
     Var,
     _action_vars,
+    _action_writes,
     _entity_cls,
     _operand_vars,
     _pred_vars,
+    _Unsliceable,
 )
 from analint.validator.state_checks import invariant_is_applicable
 from analint.validator.structural import _collect_field_refs
@@ -60,6 +63,8 @@ class Update:
     expression: Any
     constraint: FieldSpec | None = None
     absent: bool = False
+    reads: frozenset[Var] = frozenset()
+    domains: dict[tuple, set[Atom]] = field(default_factory=dict)
 
 
 @dataclass
@@ -67,8 +72,65 @@ class Rule:
     action: Action
     updates: list[Update]
     reads: set[Var]
-    plan: Any
+    plan: _Plan
     state_limits: tuple[Predicate, ...]
+    circuit_reads: tuple[Var, ...]
+    circuits: dict[tuple, ReferenceType[Graph]] = field(default_factory=dict)
+
+
+class GraphRules:
+    """Lower each action once for the graph builds in a check run."""
+
+    def __init__(self, spec: Spec) -> None:
+        self.spec = spec
+        self.states = set(spec.entities)
+        self.locks: dict[type, list[str]] = defaultdict(list)
+        for lc in spec.lifecycles:
+            if lc.terminal:
+                self.locks[lc.entity_cls].append(lc.field_name)
+        self.state_reads: list[tuple[Predicate, set[Var] | None]] = []
+        for pred in spec.explore_states:
+            reads: set[Var] = set()
+            try:
+                _pred_vars(pred, reads)
+            except _Unsliceable:
+                self.state_reads.append((pred, None))
+            else:
+                self.state_reads.append((pred, reads))
+        self.rules: dict[int, Rule | str] = {}
+
+    def rule(self, action: Action) -> Rule | str:
+        key = id(action)
+        if key not in self.rules:
+            if reason := action_exclusion(action, self.states):
+                self.rules[key] = reason
+            else:
+                reads, lock_reads = _action_vars(action, self.locks)
+                plan = build_plan(action, self.spec.lifecycles)
+                if any(not plain for _, plain in plan.copy_types.values()):
+                    raise Unsupported("custom entity copy behaviour")
+                updates = _updates(action)
+                for update in updates:
+                    _validate_constraint(update.constraint)
+                    deps: set[Var] = set()
+                    if update.expression is not _MISSING:
+                        _operand_vars(update.expression, deps)
+                    update.reads = frozenset(deps)
+                writes = _action_writes(action)
+                changed = tuple(
+                    pred for pred, uses in self.state_reads if uses is None or uses & writes
+                )
+                reads |= lock_reads
+                circuit_reads = reads.union(
+                    *(uses for pred, uses in self.state_reads if uses is not None and uses & writes)
+                )
+                circuit_reads.update(
+                    (slot, PRESENT)
+                    for slot, _ in tuple(circuit_reads)
+                    if isinstance(slot, InstanceRef)
+                )
+                self.rules[key] = Rule(action, updates, reads, plan, changed, tuple(circuit_reads))
+        return self.rules[key]
 
 
 def _validate_constraint(spec: FieldSpec | None) -> None:
@@ -119,7 +181,6 @@ def _narrow(
     fields: dict[Var, set[Atom]], guards: list, check: Callable[[], None]
 ) -> dict[Var, set[Atom]]:
     """Use simple necessary guards to bound updates to unbounded counters."""
-    result = fields.copy()
     for pred in guards:
         check()
         if type(pred) not in COMPARE:
@@ -129,22 +190,23 @@ def _narrow(
         if left_field == right_field:
             continue
         field, value = (left, right) if left_field else (right, left)
+        var = field_var(field)
+        if var not in fields:
+            continue
         try:
             constant = atom(value)[1]
         except Unsupported:
             continue
-        var = field_var(field)
         keep = set()
-        for candidate in result.get(var, ()):
+        for candidate in fields[var]:
             try:
                 a, b = (candidate[1], constant) if left_field else (constant, candidate[1])
                 if COMPARE[type(pred)](a, b):
                     keep.add(candidate)
             except (TypeError, ValueError, ArithmeticError):
                 continue
-        if var in result:
-            result[var] = keep
-    return result
+        fields[var] = keep
+    return fields
 
 
 def _limit_terms(
@@ -244,6 +306,37 @@ def _root_atom(ctx: dict, var: Var) -> Atom:
     return atom(value)
 
 
+def _update_domain(
+    update: Update,
+    operands: dict[Var, set[Atom]],
+    state_bounds: LocalLimits,
+    check: Callable[[], None],
+) -> set[Atom]:
+    # Small operand domains commonly recur across slices. Limit each update's
+    # memo so wide or gradually growing domains stay local to their build.
+    bounded = update.variable in state_bounds
+    key = None
+    if sum(map(len, operands.values())) <= 32:
+        key = bounded, frozenset((var, frozenset(values)) for var, values in operands.items())
+        if key in update.domains:
+            return update.domains[key]
+    # Size state variables from admitted values. The transition circuit
+    # computes the wider set of temporary post-state values independently.
+    values = abstract(update.expression, operands, check, allow_wide_result=bounded)
+    candidates = set()
+    for _, value in values:
+        try:
+            value, valid = _constraint(update.constraint, value)
+        except (ValueError, TypeError, ArithmeticError) as exc:
+            raise Unsupported("unsupported field constraint") from exc
+        if valid:
+            candidates.add(atom(value))
+    candidates = _limit_values(update.variable, candidates, state_bounds, check)
+    if key is not None and len(candidates) <= 64 and len(update.domains) < 32:
+        update.domains[key] = candidates
+    return candidates
+
+
 def _domains(
     variables: list[Var],
     roots: list[dict],
@@ -273,12 +366,9 @@ def _domains(
     watchers: dict[Var, list[int]] = defaultdict(list)
     for i, (_, update, _) in enumerate(jobs):
         check()
-        deps: set[Var] = set()
         if update.variable not in fields:
             raise Unsupported("an effect changes the state layout")
-        if update.expression is not _MISSING:
-            _operand_vars(update.expression, deps)
-        for var in deps & fields.keys():
+        for var in update.reads & fields.keys():
             watchers[var].append(i)
         # A guard can grow the allowed subset only when an operand grows.
     pending = set(range(len(jobs)))
@@ -290,24 +380,13 @@ def _domains(
         rule, update, source_bounds = jobs[i]
         if update.expression is _MISSING:
             continue
-        operands = _narrow(fields, rule.action.pre, check)
+        operands = _narrow(
+            {var: fields[var] for var in update.reads if var in fields}, rule.action.pre, check
+        )
         for var in source_bounds.keys() & operands.keys():
             operands[var] = _limit_values(var, operands[var], source_bounds, check)
         previous = fields[update.variable]
-        # Size state variables from admitted values. The transition circuit
-        # computes the wider set of temporary post-state values independently.
-        values = abstract(
-            update.expression, operands, check, allow_wide_result=update.variable in state_bounds
-        )
-        candidates = set()
-        for _, value in values:
-            try:
-                value, valid = _constraint(update.constraint, value)
-            except (ValueError, TypeError, ArithmeticError) as exc:
-                raise Unsupported("unsupported field constraint") from exc
-            if valid:
-                candidates.add(atom(value))
-        candidates = _limit_values(update.variable, candidates, state_bounds, check)
+        candidates = _update_domain(update, operands, state_bounds, check)
         new = previous | candidates
         if new == previous:
             continue
@@ -392,6 +471,7 @@ class Graph:
         variables: frozenset[Var] | None = None,
         *,
         deadline: float | None = None,
+        prepared: GraphRules | None = None,
     ) -> None:
         started = monotonic()
         _, root_error = check_roots(spec, roots)
@@ -407,25 +487,18 @@ class Graph:
         if any(root.keys() != roots[0].keys() for root in roots):
             raise Unsupported("variable singleton presence")
         self.present_keys = frozenset(slots)
-        states = set(spec.entities)
-        locks: dict[type, list[str]] = defaultdict(list)
-        for lc in spec.lifecycles:
-            if lc.terminal:
-                locks[lc.entity_cls].append(lc.field_name)
+        prepared = prepared if prepared is not None else GraphRules(spec)
         selected = set(variables or ())
         rules = []
-        for action, limits in zip(spec.actions, build_limit_plans(spec), strict=True):
-            if reason := action_exclusion(action, states):
-                self.excluded[action.id] = reason
+        self.plans: dict[int, _Plan] = {}
+        for action in spec.actions:
+            rule = prepared.rule(action)
+            if isinstance(rule, str):
+                self.excluded[action.id] = rule
                 continue
-            reads, lock_reads = _action_vars(action, locks)
-            reads |= lock_reads
-            selected.update(reads)
-            plan = build_plan(action, spec.lifecycles)
-            if any(not plain for _, plain in plan.copy_types.values()):
-                raise Unsupported("custom entity copy behaviour")
-            changed = tuple(pred for pred, _ in limits.changed_state) if limits else ()
-            rules.append(Rule(action, _updates(action), reads, plan, changed))
+            selected.update(rule.reads)
+            rules.append(rule)
+            self.plans[id(action)] = rule.plan
         inv_reads = []
         for inv in spec.invariants:
             reads = set()
@@ -450,9 +523,6 @@ class Graph:
             cls = _entity_cls(key)
             if not _has_plain_copy(cls) or cls in dispatch_table:
                 raise Unsupported("custom entity snapshot behaviour")
-        for rule in rules:
-            for update in rule.updates:
-                _validate_constraint(update.constraint)
         for lc in spec.lifecycles:
             for value in (
                 *lc.terminal,
@@ -501,7 +571,20 @@ class Graph:
             self.future[var] = tuple(bdd.var(2 * bit + 1) for bit in levels)
             self.fields[var] = {value: bdd.cube(current, i) for i, value in enumerate(values)}
         self.circuits = Circuits(bdd, self.fields, self.present_keys)
-        self.transitions = [self._compile(rule) for rule in rules]
+        self.transitions = []
+        self.by_action: dict[int, Transition] = {}
+        imports: dict[Graph, tuple[int, Any]] = {}
+        signatures = []
+        for rule in rules:
+            signature = tuple(self.atoms.get(var) for var in rule.circuit_reads)
+            source_ref = rule.circuits.get(signature)
+            source = source_ref() if source_ref is not None else None
+            transition = (
+                self._compile(rule) if source is None else self._import(rule, source, imports)
+            )
+            self.transitions.append(transition)
+            self.by_action[id(rule.action)] = transition
+            signatures.append(signature)
         self.events = self._events()
         self.trace_events = None
         self.root_codes = [self.encode(root) for root in roots]
@@ -511,6 +594,56 @@ class Graph:
         bdd.ensure()
         if overflow:
             raise Unsupported("reachable value lies outside the inferred encoding")
+        for rule, signature in zip(rules, signatures, strict=True):
+            if len(rule.circuits) >= 8 and signature not in rule.circuits:
+                del rule.circuits[next(iter(rule.circuits))]
+            rule.circuits[signature] = ref(self)
+
+    def _import(
+        self, rule: Rule, source: Graph, imports: dict[Graph, tuple[int, Any]]
+    ) -> Transition:
+        bdd = self.bdd
+        if source not in imports:
+            levels = {
+                old: new
+                for var, old_bits in source.levels.items()
+                if source.atoms[var] == self.atoms.get(var)
+                for old, new in zip(old_bits, self.levels[var], strict=True)
+            }
+            imports[source] = len(imports), source.bdd.level_map(levels)
+        importer, levels = imports[source]
+        transition = source.by_action[id(rule.action)]
+        changed = {}
+        if transition.post is not None:
+            changed = {
+                update.variable: transition.post.fields[update.variable]
+                for update in rule.updates
+                if update.variable[0] in source.present_keys
+            }
+        refs = bdd.import_refs(
+            source.bdd,
+            levels,
+            importer,
+            [
+                transition.entered,
+                transition.overflow,
+                transition.gate,
+                *transition.defects.values(),
+                *(part for part, _ in transition.parts.values()),
+                *(guard for values in changed.values() for guard in values.values()),
+            ],
+        )
+        masks = iter(refs)
+        entered, overflow, gate = next(masks), next(masks), next(masks)
+        defects = {code: next(masks) for code in transition.defects}
+        parts = {var: (next(masks), set(self.levels[var])) for var in transition.parts}
+        post = None
+        if transition.post is not None:
+            fields = self.fields | {
+                var: {value: next(masks) for value in values} for var, values in changed.items()
+            }
+            post = Circuits(bdd, fields, self.present_keys, previous=self.circuits)
+        return Transition(rule.action, entered, defects, overflow, gate, parts, post)
 
     def invariant(self, invariant: Invariant) -> tuple[int, int, int]:
         bdd = self.bdd
@@ -813,7 +946,9 @@ class Graph:
         trace: list[str] | None = None,
     ) -> TransitionResult:
         try:
-            return step_explored(self.spec, action, context, trace=trace)
+            return step_explored(
+                self.spec, action, context, trace=trace, plan=self.plans[id(action)]
+            )
         except Exception as exc:
             raise ReplayError(f"kernel could not replay {action.id}: {exc}") from exc
 

@@ -304,6 +304,32 @@ Ref bdd_and(Ref a, Ref b)
 
 static Ref join(Ref a, Ref b) { return meet(a ^ 1, b ^ 1) ^ 1; }
 
+/* Import a function from another live arena. Each importer id names one
+ * source arena and one level map for the lifetime of the destination arena. */
+static Ref import_ref(const Node *source, Ref ref, const uint32_t *levels, uint32_t key)
+{
+    if (ref < 2 || stopped())
+        return ref & 1;
+    Ref index = ref >> 1;
+    Entry *entry = &cache[hash(index, 0, key) & cache_mask];
+    if (entry->a == index && entry->b == 0 && entry->c == key)
+        return entry->result ^ (ref & 1);
+    Node node = source[index];
+    uint32_t at = levels[node.level / 2];
+    if (at >= dimensions) {
+        resource_limit();
+        return 0;
+    }
+    at = 2 * at + (node.level & 1);
+    Ref low = import_ref(source, node.low, levels, key);
+    Ref high = import_ref(source, node.high, levels, key);
+    /* A differently ordered slice can move a child before its parent. */
+    Ref result = at < minimum(level(low), level(high))
+        ? make(at, low, high) : ite(make(at, 0, 1), high, low);
+    *entry = (Entry){index, 0, key, result};
+    return result ^ (ref & 1);
+}
+
 /*
  * Fused image, abstraction and renaming. Unwritten bits retain their names,
  * and are never quantified. For a preimage, set's written levels are read as
@@ -569,6 +595,24 @@ int bdd_pick(Ref set, uint8_t *bits, uint32_t size)
 #undef capacity
 #undef buckets
 #undef cache_mask
+#undef nodes
+#undef count
+
+void bdd_import(const Arena *source, const uint32_t *levels, uint32_t importer,
+                Ref *refs, uint32_t length)
+{
+    if (!source || source == arena || !levels || importer >= 0x10000000u || !refs) {
+        resource_limit();
+        return;
+    }
+    for (uint32_t i = 0; i < length && !stopped(); ++i) {
+        if ((refs[i] >> 1) >= source->count) {
+            resource_limit();
+            return;
+        }
+        refs[i] = import_ref(source->nodes, refs[i], levels, 0xe0000000u | importer);
+    }
+}
 
 size_t bdd_memory(const Arena *owner)
 {

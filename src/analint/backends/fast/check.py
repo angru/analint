@@ -120,7 +120,7 @@ def _origin(graph: Graph, witness: Witness, *, multi_root: bool = False) -> str:
     return ""
 
 
-def _invariant_result(graph: Graph, inv: Invariant) -> InvariantResult:
+def _invariant_result(graph: Graph, inv: Invariant, deadline: float | None) -> InvariantResult:
     bdd = graph.bdd
     applies, yes, no = graph.invariant(inv)
     label = inv.label or _describe(inv.expression)
@@ -158,7 +158,7 @@ def _invariant_result(graph: Graph, inv: Invariant) -> InvariantResult:
                     Code.INVARIANT_EVALUATION_ERROR if error else Code.INVARIANT_VIOLATED,
                 )
             )
-    elif graph.excluded:
+    elif graph.excluded and (not applicable or not graph.proves_with_event_effects(inv, deadline)):
         raise Unsupported("excluded actions prevent a symbolic invariant proof")
     elif not applicable:
         result.status = QueryStatus.NOT_CHECKED
@@ -867,7 +867,7 @@ class FastRun:
         whole: bool = True,
     ) -> InvariantResult | None:
         def decide(graph: Graph) -> tuple[InvariantResult, Summary | None]:
-            result = _invariant_result(graph, inv)
+            result = _invariant_result(graph, inv, probe.deadline)
             summary = None
             if result.status is QueryStatus.FAIL:
                 summary = self._diagnostics(graph)

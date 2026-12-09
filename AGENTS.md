@@ -388,6 +388,10 @@ before filtering with `--check`. Exact matches take precedence within a source.
   Use the logical slice, effective roots, budgets and selected profile rule for
   portable keys. Bump `engine_lock.POLICY` on routing or default-budget changes.
   Library runs only write routes when explicitly requested.
+  BDD may prove an invariant on a wider graph with excluded event-gated
+  actions reduced to their payload-independent effects. Drop state limits
+  that read their writes. Use the wider graph only for a positive proof,
+  and keep counts, action coverage, and witnesses on the concrete graph.
 Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
 mode report the deciding engine in `backend`. The optional `analint[smt]` extra
 supplies Z3 for bounded `Reachable` and `DeadActions` firing witnesses. Auto

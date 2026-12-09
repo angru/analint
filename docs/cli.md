@@ -77,6 +77,13 @@ reduced by the matched volume. The BDD validates the encoding against reachable
 edges. If the slice search cannot finish within its budget or the encoding
 overflows, the portfolio follows its usual fallback rules.
 
+For an invariant whose slice includes event-gated actions, BDD can try a
+safety proof with their payload-independent effects enabled regardless of
+their event guards. The proof covers transitive effects through other
+actions. An unsafe or unsupported proof leaves the check to the usual
+fallback. Reported state counts, action coverage and witnesses still come
+from concrete exploration, which excludes event-gated actions.
+
 A plain check with a lock runs each check on its learned engine. On a miss it
 tries the normal portfolio and updates the lock. A plain check without a lock
 uses stock. The digest covers the check's logical slice, root snapshots,

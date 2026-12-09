@@ -42,7 +42,7 @@ from analint.validator.slicing import (
 from analint.validator.structural import _collect_field_refs, _describe
 
 from . import native, smt_bmc
-from .circuits import DOMAIN_LIMIT, field_var
+from .circuits import DOMAIN_LIMIT, DomainTooWide, field_var
 from .graph import DomainInferenceTimeout, Graph, GraphRules, Witness, _root_atom
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
 
@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 ARENA_CACHE_BYTES = 512 * 1024**2
 _Result = TypeVar("_Result", QueryResult, InvariantResult)
+_GraphInputs = tuple[tuple, list[dict], list[int]]
 
 
 def _check_root_domains(piece: Slice, roots: list[dict]) -> None:
@@ -72,7 +73,35 @@ def _check_root_domains(piece: Slice, roots: list[dict]) -> None:
             except Unsupported:
                 break
             if len(values) > DOMAIN_LIMIT:
-                raise Unsupported(f"initial values exceed the finite domain limit for {var[1]}")
+                raise DomainTooWide(f"initial values exceed the finite domain limit for {var[1]}")
+
+
+def _immutable_partitions(
+    analysis: SliceAnalysis, piece: Slice, inputs: _GraphInputs
+) -> list[_GraphInputs]:
+    key, roots, numbers = inputs
+    if not analysis.sliceable or piece.vars is None or len(roots) < 2:
+        return []
+    # The writer index covers all expanded model actions, including scoped
+    # creation and deletion. Partition every projected root exactly once.
+    variables = tuple(piece.vars - analysis.writers.keys())
+    groups: dict[tuple, list[int]] = {}
+    try:
+        for i, root in enumerate(roots):
+            signature = tuple(_root_atom(root, var) for var in variables)
+            groups.setdefault(signature, []).append(i)
+    except Unsupported:
+        return []
+    if len(groups) < 2:
+        return []
+    return [
+        (
+            (key, tuple(indices)),
+            [roots[i] for i in indices],
+            [numbers[i] for i in indices],
+        )
+        for indices in groups.values()
+    ]
 
 
 class Summary(Exploration):
@@ -85,8 +114,10 @@ class Summary(Exploration):
         return self.total
 
 
-def _origin(graph: Graph, witness: Witness) -> str:
-    return f"init #{witness.number} ⊢ " if len(graph.roots) > 1 or witness.number > 1 else ""
+def _origin(graph: Graph, witness: Witness, *, multi_root: bool = False) -> str:
+    if multi_root or len(graph.roots) > 1 or witness.number > 1:
+        return f"init #{witness.number} ⊢ "
+    return ""
 
 
 def _invariant_result(graph: Graph, inv: Invariant) -> InvariantResult:
@@ -371,9 +402,10 @@ def _summarize(graph: Graph) -> Summary:
 
 @dataclass
 class BDDAttempt:
-    deadline: float
+    deadline: float | None
     strict: bool
     failure: tuple[str, str] | None = None
+    failure_type: type[Exception] | None = None
 
 
 class FastRun:
@@ -393,7 +425,7 @@ class FastRun:
         # A learned route may skip the attempt that produced a resource notice.
         self.limit_severity = Severity.INFO if lock is not None else Severity.WARNING
         self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
-        self.graph_inputs: dict[tuple, tuple[tuple, list[dict], list[int]]] = {}
+        self.graph_inputs: dict[tuple, _GraphInputs] = {}
         self.graph_variables: dict[tuple, tuple[Var, ...]] = {}
         self.graph_rules: dict[int, GraphRules] = {}
         self.warnings: list[Finding] = []
@@ -510,12 +542,14 @@ class FastRun:
         piece: Slice,
         initials: list[dict],
         deadline: float | None = None,
+        *,
+        inputs: _GraphInputs | None = None,
     ) -> Graph | Exception:
         if isinstance(self.library, NativeUnavailable):
             return self.library
         if deadline is not None and monotonic() >= deadline:
             return RouteDeadline("BDD check deadline reached")
-        key, roots, numbers = self._graph_inputs(analysis, piece, initials)
+        key, roots, numbers = inputs or self._graph_inputs(analysis, piece, initials)
         if key in self.cache:
             self.cache.move_to_end(key)
             graph = self.cache[key]
@@ -561,7 +595,7 @@ class FastRun:
 
     def _graph_inputs(
         self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
-    ) -> tuple[tuple, list[dict], list[int]]:
+    ) -> _GraphInputs:
         shape = id(analysis), piece.key
         full_key = shape, analysis.roots_key(initials)
         if full_key in self.graph_inputs:
@@ -636,18 +670,19 @@ class FastRun:
         *,
         whole: bool = True,
         probe: BDDAttempt | None = None,
+        inputs: _GraphInputs | None = None,
     ) -> tuple[Any, Graph, Slice] | None:
         deadline = probe.deadline if probe is not None else None
         strict = probe is not None and probe.strict
         extra = (
             self._whole_graph(analysis, initials, deadline) if whole and not self.selected else None
         )
-        graph = extra or self._graph(analysis, piece, initials, deadline)
+        graph = extra or self._graph(analysis, piece, initials, deadline, inputs=inputs)
         if isinstance(graph, Exception):
             if isinstance(graph, LimitReached):
                 self._warn_limit(location, f"graph construction: {graph}", strict=strict)
             self._failed(probe, graph)
-            logger.debug("%s: fast graph unavailable, using stock: %s", location, graph)
+            logger.debug("%s: fast graph unavailable: %s", location, graph)
             return None
         used = analysis.whole if extra is not None else piece
         reused, graph.used = graph.used, True
@@ -665,12 +700,19 @@ class FastRun:
         except (Unsupported, RecursionError) as exc:
             if isinstance(exc, LimitReached):
                 # Interrupted native operations can leave partial tables.
-                self.cache.pop(self._graph_inputs(analysis, used, initials)[0], None)
+                self.cache.pop((inputs or self._graph_inputs(analysis, used, initials))[0], None)
                 if reused and (deadline is None or monotonic() < deadline):
                     # Earlier checks used up the limit. Retry on a new arena, so
                     # that an answer doesn't depend on the order of the checks.
                     return self._run(
-                        analysis, piece, initials, location, decide, whole=whole, probe=probe
+                        analysis,
+                        piece,
+                        initials,
+                        location,
+                        decide,
+                        whole=whole,
+                        probe=probe,
+                        inputs=inputs,
                     )
             same_graph = (
                 len(initials) == 1
@@ -684,7 +726,7 @@ class FastRun:
             if isinstance(exc, LimitReached):
                 self._warn_limit(location, str(exc), strict=strict)
             self._failed(probe, exc)
-            logger.debug("%s: fast check fell back to stock: %s", location, exc)
+            logger.debug("%s: fast check could not decide: %s", location, exc)
         return None
 
     @staticmethod
@@ -700,6 +742,7 @@ class FastRun:
         else:
             outcome = "unsupported"
         probe.failure = outcome, str(exc) or type(exc).__name__
+        probe.failure_type = type(exc)
 
     def _record(
         self,
@@ -720,11 +763,19 @@ class FastRun:
         return graph.summary
 
     def ensure(
-        self, plan: EnsurePlan, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
-    ) -> list[Finding] | None:
+        self,
+        plan: EnsurePlan,
+        analysis: SliceAnalysis,
+        piece: Slice,
+        initials: list[dict],
+        source: str,
+    ) -> tuple[list[Finding], bool]:
         action = plan.action
+        location = f"action:{action.id}"
+        inputs = self._graph_inputs(analysis, piece, initials)
+        multi_root = len(inputs[1]) > 1
 
-        def decide(graph: Graph) -> list[Finding]:
+        def decide(graph: Graph) -> list[tuple[Witness, Finding]]:
             if graph.excluded:
                 raise Unsupported("change rule depends on excluded actions")
             transition = next(t for t in graph.transitions if t.action is action)
@@ -749,13 +800,60 @@ class FastRun:
                 finding = plan.check(witness.context, replay.post_context)
                 if finding is None or finding.code != code:
                     raise ReplayError(f"change rule #{plan.index + 1} evaluated differently")
+                origin = _origin(graph, witness, multi_root=multi_root)
                 findings.append(
-                    ensure_witness(finding, action, witness.trace, origin=_origin(graph, witness))
+                    (witness, ensure_witness(finding, action, witness.trace, origin=origin))
                 )
             return findings
 
-        attempt = self._run(analysis, piece, initials, f"action:{action.id}", decide, whole=False)
-        return attempt[0] if attempt is not None else None
+        probe = BDDAttempt(None, False)
+        attempt = self._run(
+            analysis, piece, initials, location, decide, whole=False, probe=probe, inputs=inputs
+        )
+        if attempt is not None:
+            return [finding for _, finding in attempt[0]], True
+        assert probe.failure is not None
+        failure = probe.failure
+        findings: dict[Code, Finding] = {}
+        if probe.failure_type is DomainTooWide:
+            partitions = _immutable_partitions(analysis, piece, inputs)
+            if partitions:
+                # Share one ordinary BDD time allowance across the retries.
+                probe.deadline = monotonic() + Route(Preference(), "auto").bdd_seconds
+                partition_failure = None
+                candidates = []
+                for partition in partitions:
+                    attempt = self._run(
+                        analysis,
+                        piece,
+                        initials,
+                        location,
+                        decide,
+                        whole=False,
+                        probe=probe,
+                        inputs=partition,
+                    )
+                    if attempt is None:
+                        partition_failure = partition_failure or probe.failure
+                    else:
+                        candidates.extend(attempt[0])
+                # Preserve the shortest witness per failure kind across the union.
+                for _, finding in sorted(
+                    candidates, key=lambda pair: (len(pair[0].trace), pair[0].number)
+                ):
+                    findings.setdefault(finding.code, finding)
+                if partition_failure is None:
+                    return list(findings.values()), True
+                failure = partition_failure
+        self.warnings.append(
+            Finding(
+                Severity.INFO,
+                location,
+                f"{source}: ensures #{plan.index + 1} using stock: {failure[1]}",
+                Code.FAST_ENSURE_FALLBACK,
+            )
+        )
+        return list(findings.values()), False
 
     def invariant(
         self,

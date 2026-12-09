@@ -41,7 +41,12 @@ into a scenario-only validation that skips invariants, flows or queries.
 Action `ensures` rules have their own reachability checks. A violation or
 evaluation error is reported under `exploration` at `action:<id>`, with the
 action path through the offending edge. Use `--fast` to try symbolic rule
-checking. Incomplete coverage reports `transition.ensure_not_checked` and
+checking. If a combined root domain is too wide, the checker can verify each
+group of roots that agrees on fields no action can change. If any group remains
+undecided, stock checks the full root set and any replayed violations remain
+visible. The informational `fast.ensure_fallback` finding gives the rule,
+root source and reason.
+Incomplete coverage reports `transition.ensure_not_checked` and
 prevents an overall PASS. TLC can decide supported state properties while
 change-rule coverage remains incomplete.
 
@@ -487,7 +492,7 @@ with severity `ERROR` and fails the scenario or flow.
 | `query.` | `query.invalid`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
 | `engine.` | `engine.inconclusive` |
-| `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed`, `fast.limit_reached` |
+| `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed`, `fast.limit_reached`, `fast.ensure_fallback` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
 
 ## show

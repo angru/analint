@@ -1,18 +1,14 @@
 """Run a Flow: an initial state, then a sequence of actions and checkpoints.
 
-Each action goes through the shared transition kernel and must be accepted; its
-post-state becomes the next step's pre-state. The reached state must also stay a
-legal world — applicable invariants are checked on the initial state and after
-every accepted action. Checkpoints (``Assert`` / a required ``Emitted`` event)
-are evaluated against the state reached so far. The first illegal state, rejected
-action or failed checkpoint stops the flow and fails it, with the trace of the
-actions that ran up to that point.
+Each action goes through the shared transition kernel. Plain actions must be
+accepted and advance the state. ``Refused`` steps must be rejected and preserve
+the state. Applicable invariants are checked initially and after each accepted
+action. Checkpoints use the state and events accumulated so far.
 """
 
 from __future__ import annotations
 
-from analint.models.action import Action
-from analint.models.flow import Assert, Emitted, Flow
+from analint.models.flow import Assert, Emitted, Flow, Refused, step_action
 from analint.models.root import Spec
 from analint.reporter.base import Code, Finding, FlowResult, Severity
 from analint.validator.kernel import Outcome, step
@@ -50,25 +46,33 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
         )
 
     for index, entry in enumerate(flow.steps, start=1):
-        if isinstance(entry, Action):
-            result = step(spec, entry, context, trace=trace)
+        if (action := step_action(entry)) is not None:
+            result = step(spec, action, context, trace=trace)
             findings.extend(result.findings)
+            if isinstance(entry, Refused):
+                if result.mark_expected_rejection():
+                    continue
+                return fail(
+                    Code.FLOW_NOT_REJECTED,
+                    f"step {index} expected '{action.id}' to be refused, got "
+                    f"{result.outcome.value} [after: {_trace_str(trace)}]",
+                )
             if result.outcome is not Outcome.ACCEPTED:
                 return fail(
                     Code.STEP_NOT_RUN,
-                    f"step {index} '{entry.id}' did not run ({result.outcome.value}) — the "
+                    f"step {index} '{action.id}' did not run ({result.outcome.value}) — the "
                     f"journey cannot continue [after: {_trace_str(trace)}]",
                 )
             assert result.post_context is not None  # ACCEPTED always materialises it
             context = result.post_context
             emitted_so_far.extend(result.emitted)
-            trace.append(entry.id)
+            trace.append(action.id)
             post_inv = check_invariants(spec, context, "INVARIANT (post)")
             if post_inv:
                 findings.extend(post_inv)
                 return fail(
                     Code.FLOW_INVARIANT_VIOLATED,
-                    f"step {index} '{entry.id}' reaches a state that violates an invariant "
+                    f"step {index} '{action.id}' reaches a state that violates an invariant "
                     f"[after: {_trace_str(trace)}]",
                 )
         elif isinstance(entry, Assert):
@@ -98,13 +102,13 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
         else:
             return fail(
                 Code.INVALID_ENTRY,
-                f"step {index} '{entry!r}' is not an Action, Assert(...) or Emitted(...)",
+                f"step {index} must be an Action, Refused(Action), Assert(...) or Emitted(...)",
             )
 
     return FlowResult(
         flow_id=flow.id,
         flow_name=flow.name,
-        passed=not findings,
+        passed=all(finding.expected for finding in findings),
         findings=findings,
         actions_run=len(trace),
         trace=list(trace),

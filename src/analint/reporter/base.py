@@ -98,6 +98,7 @@ class Code(StrEnum):
     EVENT_NOT_EMITTED = "scenario.event_not_emitted"
     # flows
     STEP_NOT_RUN = "flow.step_not_run"
+    FLOW_NOT_REJECTED = "flow.not_rejected"
     FLOW_INVARIANT_VIOLATED = "flow.invariant_violated"
     CHECKPOINT_FAILED = "flow.checkpoint_failed"
     CHECKPOINT_EVALUATION_ERROR = "flow.checkpoint_evaluation_error"
@@ -141,8 +142,7 @@ class Finding:
     location: str
     message: str
     code: Code = Code.UNCLASSIFIED
-    # True only on the rejection reason inside a passing Expect.FAIL scenario:
-    # the action was blocked as intended, so the ERROR is not actionable.
+    # True on the rejection reason of a satisfied refusal expectation.
     expected: bool = False
 
     def to_dict(self) -> dict:

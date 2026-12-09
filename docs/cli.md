@@ -470,7 +470,7 @@ with severity `ERROR` and fails the scenario or flow.
 | `exploration.` | `exploration.action_excluded`, `exploration.unsupported_value` |
 | `invariant.` | `invariant.violated`, `invariant.evaluation_error`, `invariant.not_checked` |
 | `scenario.` | `scenario.expected_rejection`, `scenario.not_rejected`, `scenario.then_failed`, `scenario.then_evaluation_error`, `scenario.event_not_emitted` |
-| `flow.` | `flow.step_not_run`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
+| `flow.` | `flow.step_not_run`, `flow.not_rejected`, `flow.invariant_violated`, `flow.checkpoint_failed`, `flow.checkpoint_evaluation_error`, `flow.event_not_emitted` |
 | `query.` | `query.invalid`, `query.evaluation_error`, `query.vacuous`, `query.witness`, `query.holds`, `query.reached_forbidden`, `query.not_reachable`, `query.property_violated`, `query.dead_end`, `query.goal_unreachable`, `query.dead_actions`, `query.not_assessed`, `query.undecided`, `query.initial_state` |
 | `check.` | `check.budget_exhausted`, `check.excluded_actions` |
 | `engine.` | `engine.inconclusive` |

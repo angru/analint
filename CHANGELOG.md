@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `Refused(action)` checks that an action is refused in the state reached by
+  earlier flow steps. A satisfied refusal leaves the flow state intact. (#173)
+
 ## [0.7.2] — 2026-12-09
 
 ### Changed

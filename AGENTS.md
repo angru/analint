@@ -120,6 +120,9 @@ DSL predicate, boolean field or boolean literal. Traverse all three children
 for binding, structure, slices and cache identity. Applicability leaves reads
 in the arms to evaluation. Keep compiled evaluation, symbolic true/false
 masks and TLC branch-local presence guards aligned with the interpreter.
+Two predicate arms make `If` usable as a predicate, including in `Action.pre`.
+This form lowers to a comparison of the existing lazy `If` with `BoolValue` arms,
+so only the selected predicate runs and its evaluation errors propagate.
 
 `Action.ensures` checks accepted edges, with ordinary reads in the final
 post-state and `Old(expr)` reads in the pre-state. `Old` is legal only there.

@@ -679,7 +679,7 @@ numeric field constraints on these values. Existing unsupported predicates (for
 example a `Min`/`Max` expression) still refuse export. A refused fallback remains
 INCONCLUSIVE with `tlc.not_exported`, never an approximated proof.
 
-### Conditional values
+### Conditional values and predicates
 
 `If(condition, then_value, else_value)` selects a value for an effect,
 predicate operand, payload or another expression. For example, a payment
@@ -691,9 +691,20 @@ from analint import Add, If
 Add(Client.prepaid_due, If(method == Method.PREPAID, amount, 0))
 ```
 
+When both arms are DSL predicates, `If` is itself a predicate. Use it directly
+in `Action.pre` or wherever a predicate is accepted.
+
+```python
+from analint import Action, And, If, Not
+
+remove = Action(
+    pre=[If(Sample.special, Not(Sample.removed), And(Sample.group, Not(Sample.removed)))]
+)
+```
+
 The condition is a DSL predicate, a boolean field reference or a literal
 `True` or `False`. Evaluation checks the condition once and reads only the
-selected value. Errors in the condition or selected value propagate.
+selected arm. Errors in the condition or selected arm propagate.
 `If(Present(slot), slot.amount, 0)` can therefore read a scoped field safely.
 
 The condition and both arms contribute static references, including slice

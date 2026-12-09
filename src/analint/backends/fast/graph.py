@@ -7,12 +7,13 @@ from collections.abc import Callable, Iterator
 from copyreg import dispatch_table
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import cache
+from functools import cache, cached_property
 from time import monotonic
 from typing import Any
 from weakref import ReferenceType, ref
 
 from analint.models.action import Action
+from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import _MISSING, FieldSpec, all_fields
 from analint.models.event import Event as ModelEvent
@@ -98,6 +99,13 @@ class GraphRules:
             else:
                 self.state_reads.append((pred, reads))
         self.rules: dict[int, Rule | str] = {}
+
+    @cached_property
+    def writes(self) -> set[Var] | None:
+        try:
+            return set().union(*(_action_writes(action) for action in self.spec.actions))
+        except _Unsliceable:
+            return None
 
     def rule(self, action: Action) -> Rule | str:
         key = id(action)
@@ -311,18 +319,27 @@ def _update_domain(
     operands: dict[Var, set[Atom]],
     state_bounds: LocalLimits,
     check: Callable[[], None],
+    fixed: dict[Var, Atom],
+    select_arm: Callable[[_If], int | None],
 ) -> set[Atom]:
     # Small operand domains commonly recur across slices. Limit each update's
     # memo so wide or gradually growing domains stay local to their build.
     bounded = update.variable in state_bounds
     key = None
     if sum(map(len, operands.values())) <= 32:
-        key = bounded, frozenset((var, frozenset(values)) for var, values in operands.items())
+        # Guard narrowing can make a writable input look like a fixed fact.
+        key = (
+            bounded,
+            frozenset((var, frozenset(values)) for var, values in operands.items()),
+            frozenset((var, fixed[var]) for var in operands.keys() & fixed.keys()),
+        )
         if key in update.domains:
             return update.domains[key]
     # Size state variables from admitted values. The transition circuit
     # computes the wider set of temporary post-state values independently.
-    values = abstract(update.expression, operands, check, allow_wide_result=bounded)
+    values = abstract(
+        update.expression, operands, check, allow_wide_result=bounded, select_arm=select_arm
+    )
     candidates = set()
     for _, value in values:
         try:
@@ -338,10 +355,12 @@ def _update_domain(
 
 
 def _domains(
+    library: Any,
     variables: list[Var],
     roots: list[dict],
     rules: list[Rule],
     state_limits: list[Predicate],
+    writes: set[Var] | None,
     *,
     check_deadline: float | None = None,
 ) -> dict[Var, set[Atom]]:
@@ -358,6 +377,42 @@ def _domains(
     for var in variables:
         check()
         fields[var] = {_root_atom(root, var) for root in roots}
+    fixed = {
+        var: next(iter(values))
+        for var, values in fields.items()
+        if writes is not None and var not in writes and len(values) == 1
+    }
+    constants: Circuits | None = None
+
+    @cache
+    def select_arm(node: _If) -> int | None:
+        nonlocal constants
+        if writes is None:
+            return None
+        condition = node.condition
+        reads: set[Var] = set()
+        walk = _pred_vars if isinstance(condition, Predicate) else _operand_vars
+        walk(condition, reads)
+        if not reads <= fixed.keys():
+            return None
+        try:
+            if constants is None:
+                # Constant masks let inference use the exact transition condition compiler.
+                bdd = BDD(library, 0, deadline=min(deadline, check_deadline or deadline))
+                constants = Circuits(
+                    bdd, {var: {value: 1} for var, value in fixed.items()}, frozenset(roots[0])
+                )
+            masks = constants.condition(condition)
+            constants.bdd.ensure()
+        except Unsupported:
+            check()
+            return None
+        if masks == (1, 0):
+            return 0
+        if masks == (0, 1):
+            return 1
+        return None
+
     state_bounds = _local_limits(state_limits, check)
     jobs = []
     for rule in rules:
@@ -386,7 +441,7 @@ def _domains(
         for var in source_bounds.keys() & operands.keys():
             operands[var] = _limit_values(var, operands[var], source_bounds, check)
         previous = fields[update.variable]
-        candidates = _update_domain(update, operands, state_bounds, check)
+        candidates = _update_domain(update, operands, state_bounds, check, fixed, select_arm)
         new = previous | candidates
         if new == previous:
             continue
@@ -531,7 +586,13 @@ class Graph:
             ):
                 atom(value)
         fields = _domains(
-            variables_ordered, roots, rules, spec.explore_states, check_deadline=deadline
+            library,
+            variables_ordered,
+            roots,
+            rules,
+            spec.explore_states,
+            prepared.writes,
+            check_deadline=deadline,
         )
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
         self.atoms = {var: tuple(sorted(fields[var], key=_atom_order)) for var in order}

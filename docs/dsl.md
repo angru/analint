@@ -714,7 +714,10 @@ dependencies. Even a statically unselected arm is validated. Definite type
 conflicts fail validation, and booleans are distinct from numeric operands.
 Effect operands use the pre-state. Emitted payloads use the post-state.
 
-The symbolic checker supports finite conditionals. TLC renders
+The BDD checker infers an effect's domain from the selected arm when the
+condition evaluates to a definite boolean, all of its inputs agree across
+the exploration roots, and no model action writes those inputs. Otherwise
+domain inference considers both arms. TLC renders
 `IF … THEN … ELSE …`, including presence guards on either arm, and reports
 `tlc.not_exported` if it cannot represent an arm exactly.
 

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- BDD effect inference uses only the selected `If` arm when its condition is
+  fixed across the exploration roots and no model action can change it. (#186)
 - `Emitted` matches payload fields by type and value. Expectations that conflict
   with event field annotations fail structural validation. (#192)
 - `And`, `Or`, `Not` and `Implies` accept Boolean literal operands and

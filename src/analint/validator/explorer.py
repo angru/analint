@@ -61,7 +61,7 @@ from analint.validator.exploration_limits import (
     check_roots,
     step_explored,
 )
-from analint.validator.exploration_work import current_work
+from analint.validator.exploration_work import current_work, measure_stage
 from analint.validator.kernel import EnsurePlan, Outcome, build_plan, ensure_witness, step
 from analint.validator.rule_checker import compile_predicate, evaluate
 from analint.validator.slicing import (
@@ -1560,6 +1560,7 @@ def _existing_slice(
     return None
 
 
+@measure_stage("action_coverage", "stock")
 def cover_actions(
     analysis: SliceAnalysis,
     initials: list[dict],
@@ -1890,6 +1891,7 @@ def verify_invariants(
                         max_states,
                         whole=not own_roots,
                     ),
+                    location=f"invariant:{inv.id}",
                 )
                 if route.strict and route.attempts and route.attempts[-1].outcome != "decided":
                     if symbolic is None:

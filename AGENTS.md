@@ -411,6 +411,12 @@ before filtering with `--check`. Exact matches take precedence within a source.
   actions reduced to their payload-independent effects. Drop state limits
   that read their writes. Use the wider graph only for a positive proof,
   and keep counts, action coverage, and witnesses on the concrete graph.
+`--explain-work` preserves stock, FAST and locked routing. Record graph builds
+and reuse, coverage, change rules, property decisions, solving and replay at
+their existing execution boundaries. Change-rule fallback rows identify the
+action, rule, root source and reason even when every property is decided
+symbolically.
+
 Keep ordered engine `attempts` separate from `model.attempts`. In portfolio
 mode report the deciding engine in `backend`. The optional `analint[smt]` extra
 supplies Z3 for bounded `Reachable` and `DeadActions` firing witnesses. Auto

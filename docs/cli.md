@@ -34,6 +34,7 @@ The overall verdict includes all of these stages.
 | `--tlc` | Hand supported INCONCLUSIVE properties to TLC |
 | `--tlc-timeout SECONDS` | Timeout per exported TLC check, at least 1 second; default unlimited |
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
+| `--explain-work` | Report graph reuse, engine stage timings and change-rule fallbacks |
 
 `--scenario` without `--check` runs the selected scenarios after structural
 validation and skips canonical root expansion, lifecycle fixture warnings,
@@ -190,9 +191,9 @@ analint prints one stderr notice per run and records a `fast.limit_reached`
 finding with the check location and reason. With a lock in use or being
 learned, BDD resource limits and inference timeouts are informational so a
 learned fallback preserves the `--strict` verdict.
-`--no-slice`, `--tlc`, `--tlc-timeout`, `--cache` and the `--explain-*`
-options suppress implicit portfolio activation. They are incompatible with
-explicit `--fast` and `--locked`. Use `analint trace` for standard checker traces.
+`--no-slice`, `--tlc`, `--tlc-timeout`, `--cache`, `--explain-slice` and
+`--explain-recovery` suppress implicit portfolio activation. They are incompatible
+with explicit `--fast` and `--locked`. Use `analint trace` for standard checker traces.
 
 ### Selecting checks over one model
 
@@ -339,8 +340,10 @@ the decision:
 
 ### Account for exploration work
 
-Run `analint check PATH --explain-work`, optionally with `--check ID` and
-`--cache`. Full and compact JSON include an `exploration_work` object.
+Run `analint check PATH --explain-work` with stock, `--fast`, or `--locked`.
+The flag preserves engine selection, including routes learned in an existing
+lock. Add `--check ID` to focus on specific properties. Full and compact JSON
+include an `exploration_work` object.
 
 | Field | Meaning |
 | --- | --- |
@@ -350,11 +353,13 @@ Run `analint check PATH --explain-work`, optionally with `--check ID` and
 | `max_reported_states_per_check` | Largest existing `states_explored` value among returned properties, or `null` for an empty selection of properties. |
 | `tlc_runs` | One entry per executed TLC process, including failures, with the property, input root count, timeout, outcome and reported distinct states when available. A requested backend that could not run has no entry. See the accompanying findings. |
 | `total_search_states` | Fresh native BFS states plus distinct states reported by each TLC run. A missing TLC count makes the total `null`. |
+| `stages` | Portfolio call counts and elapsed milliseconds grouped by stage, backend, location, phase and root source. BDD reports graph build attempts, graph and coverage cache hits, action coverage, change rules, property decisions, saturation and witness extraction and replay. SMT-BMC reports property decisions, solver calls and replay. |
+| `change_rule_fallbacks` | In a portfolio run, one row per change rule and root set handed to stock, with its action location, one-based rule number, symbolic outcome and reason. A progress notice on stderr identifies each handoff as it starts. |
 
-These counts measure search in units of recorded states. Timings, decoding a
-cached graph, checking transitions during witness replay, and the number of
-unique reachable states in the whole system are separate measurements. A
-graph can be partial because the budget ran out or actions were excluded.
+Stage times include any nested stages. For example, a BDD graph build
+includes its domain inference and forward saturation, and witness extraction
+includes kernel replay. State counts describe recorded states. A graph can
+be partial because the budget ran out or actions were excluded.
 
 ### Explain slice dependencies
 

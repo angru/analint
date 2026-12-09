@@ -1,11 +1,12 @@
-"""Invocation-local accounting at native BFS and TLC boundaries."""
+"""Invocation-local accounting for exploration and engine work."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
+from time import perf_counter
+from typing import TYPE_CHECKING, TypedDict
 from weakref import WeakKeyDictionary
 
 from analint.models.query import query_budget
@@ -17,10 +18,24 @@ if TYPE_CHECKING:
     from analint.validator.explorer import Exploration
 
 
+class Stage(TypedDict):
+    stage: str
+    backend: str
+    phase: str
+    root_source: str
+    location: str
+    calls: int
+    elapsed_ms: float
+
+
 class ExplorationWork:
-    def __init__(self) -> None:
+    def __init__(self, *, portfolio: bool) -> None:
+        self.portfolio = portfolio
         self.phase = "canonical"
         self.root_source = "canonical"
+        self.location: str | None = None
+        self.stages: dict[tuple[str, str, str, str, str], Stage] = {}
+        self.change_rule_fallbacks: list[dict] = []
         self.graphs: list[dict] = []
         self.tlc_runs: list[dict] = []
         self.ids: WeakKeyDictionary[Exploration, int] = WeakKeyDictionary()
@@ -53,6 +68,24 @@ class ExplorationWork:
 
     def link(self, prop: str, graph: Exploration | None) -> None:
         self.native_results[prop] = self.ids.get(graph) if graph is not None else None
+
+    def stage(self, stage: str, backend: str, elapsed_ms: float) -> None:
+        location = self.location or self.phase
+        key = stage, backend, self.phase, self.root_source, location
+        row = self.stages.get(key)
+        if row is None:
+            row = Stage(
+                stage=stage,
+                backend=backend,
+                phase=self.phase,
+                root_source=self.root_source,
+                location=location,
+                calls=0,
+                elapsed_ms=0.0,
+            )
+            self.stages[key] = row
+        row["calls"] += 1
+        row["elapsed_ms"] += elapsed_ms
 
     def report(
         self, result: ValidationResult, spec: Spec | None, budget: int | None, tlc: bool
@@ -93,6 +126,14 @@ class ExplorationWork:
             ),
             "properties": properties,
             "tlc_runs": self.tlc_runs,
+            **(
+                {
+                    "stages": list(self.stages.values()),
+                    "change_rule_fallbacks": self.change_rule_fallbacks,
+                }
+                if self.portfolio
+                else {}
+            ),
         }
 
 
@@ -102,10 +143,27 @@ current_work: ContextVar[ExplorationWork | None] = ContextVar(
 
 
 @contextmanager
-def measure_work(enabled: bool) -> Iterator[ExplorationWork | None]:
-    work = ExplorationWork() if enabled else None
+def measure_work(enabled: bool, *, portfolio: bool) -> Iterator[ExplorationWork | None]:
+    work = ExplorationWork(portfolio=portfolio) if enabled else None
     token = current_work.set(work)
     try:
         yield work
     finally:
         current_work.reset(token)
+
+
+@contextmanager
+def measure_stage(stage: str, backend: str, location: str | None = None) -> Iterator[None]:
+    work = current_work.get()
+    if work is None or not work.portfolio:
+        yield
+        return
+    previous = work.location
+    if location is not None:
+        work.location = location
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        work.stage(stage, backend, (perf_counter() - started) * 1000)
+        work.location = previous

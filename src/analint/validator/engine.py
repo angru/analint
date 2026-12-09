@@ -33,7 +33,7 @@ from analint.reporter.base import (
     ValidationResult,
 )
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
-from analint.validator.exploration_work import current_work, measure_work
+from analint.validator.exploration_work import current_work, measure_stage, measure_work
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import Selection, SelectionError, select_checks
 from analint.validator.structural import scenario_lifecycle_findings, validate_structural
@@ -301,11 +301,11 @@ def _validate_prepared(
         raise SelectionError("max_states must be a positive integer")
     if tlc_timeout is not None and tlc_timeout <= 0:
         raise SelectionError("tlc_timeout must be positive")
-    stock_only = not sliced or tlc or cache or explain_slice or explain_work or explain_recovery
+    stock_only = not sliced or tlc or cache or explain_slice or explain_recovery
     if ((fast or locked) and stock_only) or (locked and tlc_timeout is not None):
         raise SelectionError(
             "--fast and --locked are incompatible with --no-slice, --tlc, "
-            "--tlc-timeout, --cache and --explain-*"
+            "--tlc-timeout, --cache, --explain-slice and --explain-recovery"
         )
     if locked and (
         fast is False or profile is not None or engines or max_states is not None or what_if
@@ -338,14 +338,20 @@ def _validate_prepared(
                 selected=checks is not None or scenario_ids is not None or tags is not None,
             )
         fast = fast or locked or has_lock
-    if fast and can_route and spec is not None:
-        from analint.backends.fast.check import FastRun
-        from analint.validator.engine_routes import resolve_routes
+    portfolio = bool(fast and can_route and spec is not None)
+    with (
+        measure_work(explain_work, portfolio=portfolio) as work,
+        use_store(None) if cache else nullcontext(),
+    ):
+        if fast and can_route and spec is not None:
+            from analint.backends.fast.check import FastRun
+            from analint.validator.engine_routes import resolve_routes
 
-        default_profile = lock_entry.with_name("analint.toml") if lock_entry is not None else None
-        routes = resolve_routes(spec, profile, default_profile, engines)
-        fast_run = FastRun(spec.id, selected=checks is not None, routes=routes, lock=route_lock)
-    with measure_work(explain_work) as work, use_store(None) if cache else nullcontext():
+            default_profile = (
+                lock_entry.with_name("analint.toml") if lock_entry is not None else None
+            )
+            routes = resolve_routes(spec, profile, default_profile, engines)
+            fast_run = FastRun(spec.id, selected=checks is not None, routes=routes, lock=route_lock)
         result = _run_checks(
             prepared,
             selection,
@@ -757,6 +763,7 @@ def _run_checks(
                                 else {}
                             ),
                         ),
+                        location=f"query:{query.id}",
                     )
                 if (
                     eligible
@@ -804,7 +811,10 @@ def _run_checks(
             if query_result is None:
                 stock_started = perf_counter()
                 try:
-                    with stock_time_limit(route):
+                    with (
+                        measure_stage("property_decision", "stock", f"query:{query.id}"),
+                        stock_time_limit(route),
+                    ):
                         if (
                             isinstance(query, DeadActions)
                             and fast_run is not None
@@ -1061,18 +1071,25 @@ def _check_change_rules(
             for source, initials, budget in runs.values():
                 if work is not None:
                     work.phase = "change_rules"
-                    work.root_source = source
+                    work.root_source = (
+                        "canonical" if work.portfolio and source == "canonical roots" else source
+                    )
                 checked, complete = [], False
                 if initials is not None and fast_run is not None:
                     key = id(initials)
                     if index == 0 and len(entries) > 1:
-                        shared[key] = fast_run.ensure_shared(entries, analysis, initials)
+                        with measure_stage("change_rules_shared", "bdd", f"action:{action.id}"):
+                            shared[key] = fast_run.ensure_shared(entries, analysis, initials)
                     if index in shared.get(key, ()):
                         complete = True
                     else:
-                        checked, complete = fast_run.ensure(plan, analysis, piece, initials, source)
+                        with measure_stage("change_rule", "bdd", f"action:{action.id}"):
+                            checked, complete = fast_run.ensure(
+                                plan, analysis, piece, initials, source
+                            )
                 if not complete and initials is not None:
-                    stock, complete = explore_ensure(analysis, piece, initials, budget, plan)
+                    with measure_stage("change_rule", "stock", f"action:{action.id}"):
+                        stock, complete = explore_ensure(analysis, piece, initials, budget, plan)
                     checked = [*stock, *checked]
                 for finding in checked:
                     if finding.code not in reported:

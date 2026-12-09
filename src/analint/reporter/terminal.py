@@ -177,6 +177,20 @@ def _print_work(work: dict) -> None:
         console.print(
             f"  TLC {run['property']}: {run['status']}, distinct states {count}", markup=False
         )
+    for row in work.get("stages", ()):
+        stage = row["stage"].replace("_", " ")
+        root = f", {row['root_source']} roots" if row["root_source"] != "canonical" else ""
+        console.print(
+            f"  {row['backend']} {stage} ({row['location']}{root}): "
+            f"{row['elapsed_ms']:.1f} ms across {row['calls']} calls",
+            markup=False,
+        )
+    for fallback in work.get("change_rule_fallbacks", ()):
+        console.print(
+            f"  {fallback['location']} ensures #{fallback['rule']} "
+            f"({fallback['root_source']}): using stock because {fallback['reason']}",
+            markup=False,
+        )
     console.print()
 
 

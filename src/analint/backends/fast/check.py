@@ -20,6 +20,7 @@ from analint.models.root import Query
 from analint.models.scope import InstanceRef
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
 from analint.validator.engine_routes import Preference, Route
+from analint.validator.exploration_work import current_work, measure_stage
 from analint.validator.explorer import (
     Exploration,
     _dead_actions_result,
@@ -369,7 +370,8 @@ def _summarize(graph: Graph) -> Summary:
             if not broken:
                 continue
             witness = graph.witness(broken)
-            result = graph.replay_step(action, witness.context, witness.trace)
+            with measure_stage("witness_replay", "bdd", f"action:{action.id}"):
+                result = graph.replay_step(action, witness.context, witness.trace)
             if result.outcome is not Outcome.DEFECT or not any(
                 f.code == code for f in result.findings
             ):
@@ -434,6 +436,7 @@ class FastRun:
             _ = self.library
 
     @cached_property
+    @measure_stage("backend_load", "bdd")
     def library(self) -> CDLL | NativeUnavailable:
         try:
             return native.load()
@@ -476,7 +479,7 @@ class FastRun:
             self.lock.record(route, mixed=mixed)
 
     def decide(
-        self, route: Route, attempt: Callable[[BDDAttempt], _Result | None]
+        self, route: Route, attempt: Callable[[BDDAttempt], _Result | None], *, location: str
     ) -> _Result | None:
         if route.engine == "smt-bmc" and not route.attempts:
             smt_bmc.attempt(route, None, None, None)
@@ -489,7 +492,8 @@ class FastRun:
             result = None
         else:
             route.bdd_ran = True
-            result = attempt(probe)
+            with measure_stage("property_decision", "bdd", location):
+                result = attempt(probe)
         decided = result is not None and result.status in (
             QueryStatus.PASS,
             QueryStatus.FAIL,
@@ -545,6 +549,7 @@ class FastRun:
         *,
         inputs: _GraphInputs | None = None,
         speculative: bool = False,
+        location: str | None = None,
     ) -> Graph | Exception:
         if isinstance(self.library, NativeUnavailable):
             return self.library
@@ -552,25 +557,27 @@ class FastRun:
             return RouteDeadline("BDD check deadline reached")
         key, roots, numbers = inputs or self._graph_inputs(analysis, piece, initials)
         if key in self.cache:
-            self.cache.move_to_end(key)
-            graph = self.cache[key]
-            if isinstance(graph, Graph):
-                graph.roots = roots
-            return graph
+            with measure_stage("graph_cache_hit", "bdd", location):
+                self.cache.move_to_end(key)
+                graph = self.cache[key]
+                if isinstance(graph, Graph):
+                    graph.roots = roots
+                return graph
         graph: Graph | Exception
         try:
-            _check_root_domains(piece, roots)
-            if id(analysis) not in self.graph_rules:
-                self.graph_rules[id(analysis)] = GraphRules(analysis.spec)
-            graph = Graph(
-                self.library,
-                analysis.sliced_spec(piece),
-                roots,
-                numbers,
-                piece.vars,
-                deadline=deadline,
-                prepared=self.graph_rules[id(analysis)],
-            )
+            with measure_stage("graph_build", "bdd", location):
+                _check_root_domains(piece, roots)
+                if id(analysis) not in self.graph_rules:
+                    self.graph_rules[id(analysis)] = GraphRules(analysis.spec)
+                graph = Graph(
+                    self.library,
+                    analysis.sliced_spec(piece),
+                    roots,
+                    numbers,
+                    piece.vars,
+                    deadline=deadline,
+                    prepared=self.graph_rules[id(analysis)],
+                )
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             if speculative:
                 return exc.with_traceback(None)
@@ -596,6 +603,7 @@ class FastRun:
         self._trim_cache()
         return graph
 
+    @measure_stage("graph_inputs", "bdd")
     def _graph_inputs(
         self, analysis: SliceAnalysis, piece: Slice, initials: list[dict]
     ) -> _GraphInputs:
@@ -682,7 +690,13 @@ class FastRun:
             self._whole_graph(analysis, initials, deadline) if whole and not self.selected else None
         )
         graph = extra or self._graph(
-            analysis, piece, initials, deadline, inputs=inputs, speculative=speculative
+            analysis,
+            piece,
+            initials,
+            deadline,
+            inputs=inputs,
+            speculative=speculative,
+            location=location,
         )
         if isinstance(graph, Exception):
             if not speculative and isinstance(graph, LimitReached):
@@ -766,7 +780,8 @@ class FastRun:
 
     def _diagnostics(self, graph: Graph) -> Summary:
         if graph.summary is None:
-            graph.summary = _summarize(graph)
+            with measure_stage("graph_summary", "bdd"):
+                graph.summary = _summarize(graph)
         return graph.summary
 
     def ensure_shared(
@@ -885,7 +900,8 @@ class FastRun:
                 if not target:
                     continue
                 witness = graph.witness(target)
-                replay = graph.replay_step(action, witness.context)
+                with measure_stage("witness_replay", "bdd"):
+                    replay = graph.replay_step(action, witness.context)
                 if replay.outcome is not Outcome.ACCEPTED or replay.post_context is None:
                     raise ReplayError(f"kernel rejected change-rule edge {action.id}")
                 finding = plan.check(witness.context, replay.post_context)
@@ -936,14 +952,19 @@ class FastRun:
                 if partition_failure is None:
                     return list(findings.values()), True
                 failure = partition_failure
-        self.warnings.append(
-            Finding(
-                Severity.INFO,
-                location,
-                f"{source}: ensures #{plan.index + 1} using stock: {failure[1]}",
-                Code.FAST_ENSURE_FALLBACK,
+        message = f"{source}: ensures #{plan.index + 1} using stock: {failure[1]}"
+        self.warnings.append(Finding(Severity.INFO, location, message, Code.FAST_ENSURE_FALLBACK))
+        if (work := current_work.get()) is not None:
+            work.change_rule_fallbacks.append(
+                {
+                    "location": location,
+                    "root_source": work.root_source,
+                    "rule": plan.index + 1,
+                    "outcome": failure[0],
+                    "reason": failure[1],
+                }
             )
-        )
+            print(f"analint: {location}: {message}", file=sys.stderr, flush=True)
         return list(findings.values()), False
 
     def invariant(
@@ -1022,7 +1043,8 @@ class FastRun:
         key = analysis.roots_key(initials), budget
         for piece, summary in analysis.symbolic.get(key, ()):
             if piece.key == analysis.whole.key and not summary.excluded:
-                return summary
+                with measure_stage("coverage_cache_hit", "bdd"):
+                    return summary
         deadline = probe.deadline if probe is not None else None
         if not build or self._whole_graph(analysis, initials, deadline) is None:
             return None
@@ -1041,6 +1063,7 @@ class FastRun:
         self._record(analysis, analysis.whole, initials, budget, summary)
         return summary
 
+    @measure_stage("action_coverage", "bdd")
     def cover(
         self,
         analysis: SliceAnalysis,
@@ -1068,7 +1091,8 @@ class FastRun:
         for action in analysis.spec.actions if actions is None else actions:
             piece = analysis.action_slice(action, initials)
             if (summary := summaries.get(piece.key)) is not None:
-                covered[id(action)] = summary
+                with measure_stage("coverage_cache_hit", "bdd", f"action:{action.id}"):
+                    covered[id(action)] = summary
                 continue
             # A stock firing check can reuse completed symbolic summaries.
             attempt = (

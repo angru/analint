@@ -25,6 +25,7 @@ from analint.models.scope import InstanceRef, is_field_ref, is_present
 from analint.reporter.base import Code
 from analint.validator.engine_routes import StockTimeout, stock_deadline
 from analint.validator.exploration_limits import check_roots, step_explored
+from analint.validator.exploration_work import measure_stage
 from analint.validator.explorer import action_exclusion, decode_state, explore
 from analint.validator.kernel import Outcome, TransitionResult, _has_plain_copy, _Plan, build_plan
 from analint.validator.rule_checker import evaluate
@@ -642,15 +643,16 @@ class Graph:
                 *(v for values in lc.transitions.values() for v in values),
             ):
                 atom(value)
-        fields = _domains(
-            library,
-            variables_ordered,
-            roots,
-            rules,
-            spec,
-            prepared.writes,
-            check_deadline=deadline,
-        )
+        with measure_stage("domain_inference", "bdd"):
+            fields = _domains(
+                library,
+                variables_ordered,
+                roots,
+                rules,
+                spec,
+                prepared.writes,
+                check_deadline=deadline,
+            )
         order = list(fields) if len(spec.scopes) >= 3 else _order(fields, rules, inv_reads)
         self.atoms = {var: tuple(sorted(fields[var], key=_atom_order)) for var in order}
         widths = {var: (len(values) - 1).bit_length() for var, values in self.atoms.items()}
@@ -707,7 +709,8 @@ class Graph:
         self.trace_events = None
         self.root_codes = [self.encode(root) for root in roots]
         self.root_set = bdd.any(self.root_codes)
-        self.reached = bdd.close(self.root_set, 1, self.events)
+        with measure_stage("solve", "bdd"):
+            self.reached = bdd.close(self.root_set, 1, self.events)
         overflow = any(bdd.both(self.reached, rule.overflow) for rule in self.transitions)
         bdd.ensure()
         if overflow:
@@ -1005,6 +1008,7 @@ class Graph:
             self.fields[var].get(_root_atom(ctx, var), 0) for var in reversed(self.fields)
         )
 
+    @measure_stage("solve", "bdd")
     def back(self, goal: int, support: tuple[int, ...], *, project: bool) -> tuple[int, int]:
         bdd = self.bdd
         if project:
@@ -1039,6 +1043,7 @@ class Graph:
                 return reached, bdd.close(projected_goal, reached, events, backward=True)
         return self.reached, bdd.close(goal, self.reached, self.events, backward=True)
 
+    @measure_stage("witness_extraction", "bdd")
     def witness(self, target: int, *, allowed_roots: int | None = None) -> Witness:
         bdd = self.bdd
         roots = self.root_set if allowed_roots is None else allowed_roots
@@ -1156,6 +1161,7 @@ class Graph:
         except Exception as exc:
             raise ReplayError(f"kernel could not replay {action.id}: {exc}") from exc
 
+    @measure_stage("witness_replay", "bdd")
     def _replay(self, root: int, path: list[Action], target: int) -> Witness:
         ctx = self.roots[root]
         trace = []

@@ -43,14 +43,18 @@ def emitted_mismatch(assertion: Emitted, events: Iterable[Event | type[Event]]) 
         if not assertion.payload:
             return None
         if not isinstance(event, type) and all(
-            getattr(event, field) == expected for field, expected in assertion.payload.items()
+            isinstance(actual := getattr(event, field), bool) is isinstance(expected, bool)
+            and actual == expected
+            for field, expected in assertion.payload.items()
         ):
             return None
         seen.append(
             f"{event_cls.__name__} (no payload)" if isinstance(event, type) else repr(event)
         )
-    actual = ", ".join(seen) or "none"
-    return f"expected emitted event {assertion.event_label()}, actual same-type emissions: {actual}"
+    observed = ", ".join(seen) or "none"
+    return (
+        f"expected emitted event {assertion.event_label()}, actual same-type emissions: {observed}"
+    )
 
 
 def build_snapshot_context(spec: Spec, given: list) -> dict:

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- `Emitted` matches payload fields by type and value. Expectations that conflict
+  with event field annotations fail structural validation. (#192)
 - `And`, `Or`, `Not` and `Implies` accept Boolean literal operands and
   preserve short-circuit evaluation. (#182)
 - `check --scenario` runs only the selected scenarios after structural validation.

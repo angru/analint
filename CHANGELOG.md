@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.2] — 2026-12-09
+
 ### Changed
 
 - BDD checks share compatible graph inputs, domain inference work and

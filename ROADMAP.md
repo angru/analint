@@ -1,12 +1,12 @@
 # analint roadmap
 
-**0.7.1** was published on 2026-12-07. It makes `DeadActions(given_any=…)` reuse canonical coverage (#164).
-[PyPI](https://pypi.org/project/analint/0.7.1/) · [Changelog](CHANGELOG.md)
+**0.7.2** was published on 2026-12-09. BDD checks reuse graphs and compiled circuits within a run (#168).
+[PyPI](https://pypi.org/project/analint/0.7.2/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
-`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.0
-its full `--fast` run passes in about 41 s (454 scenarios, 27 queries,
-17 invariants, 80 flows); #164 cut its `DeadActions` check from 10.2 s to 1.4 s.
+`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.2
+its full `--locked` run passes in about 32 s (951 scenarios, 28 queries,
+20 invariants, 173 flows, all BDD); #168 cut it from about 53 s.
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 
 ## Current priorities (2026-12-06)

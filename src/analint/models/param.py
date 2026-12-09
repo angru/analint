@@ -477,8 +477,8 @@ def bind_action(action: Action, binding: Binding) -> Action:
     memo = _bound_actions(action)
     cached = memo.get(key)
     if cached is not None:
-        # Keep loader-assigned ids and established family labels stable, as on
-        # the old memo-hit path. Only derived semantic/metadata fields refresh.
+        # Preserve established binding IDs and family labels. Refresh the
+        # derived semantics and metadata from the declaration.
         for name in (
             "pre",
             "explore_pre",

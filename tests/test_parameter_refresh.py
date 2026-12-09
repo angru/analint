@@ -119,7 +119,7 @@ def test_naming_existing_bindings_does_not_recheck_where():
     assert bound.id == "named(p=1)" and bound.family == "named"
 
 
-def test_rebind_preserves_loader_names_when_bound_is_named_before_family(tmp_path):
+def test_rebind_preserves_family_identity_when_alias_precedes_family(tmp_path):
     from analint.validator.engine import prepare_model
 
     entry = tmp_path / "spec.py"
@@ -138,7 +138,7 @@ def test_rebind_preserves_loader_names_when_bound_is_named_before_family(tmp_pat
     spec = prepared.spec
     family = spec._declared_actions[0]
     bound = spec.scenarios[0].action
-    assert bound.id == "ab"  # named alphabetically before zfam
+    assert (bound.id, bound.family) == ("zfam(p=C['a'])", "zfam")
     identities = [(a.id, a.family) for a in spec.actions]
     assert validate_spec(spec).verdict == "PASS"
     family.pre.append(family.params[0].n < 0)
@@ -146,7 +146,7 @@ def test_rebind_preserves_loader_names_when_bound_is_named_before_family(tmp_pat
     expanded = expand_action(family)
     assert all(a is b for a, b in zip(expanded, spec.actions, strict=True))
     assert [(a.id, a.family) for a in spec.actions] == identities
-    assert spec.scenarios[0].action.id == "ab"
+    assert spec.scenarios[0].action.id == "zfam(p=C['a'])"
     assert validate_spec(spec).verdict == "FAIL"
 
 

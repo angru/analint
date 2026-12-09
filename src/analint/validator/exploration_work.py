@@ -26,6 +26,7 @@ class Stage(TypedDict):
     location: str
     calls: int
     elapsed_ms: float
+    coverage_self_ms: float
 
 
 class ExplorationWork:
@@ -34,6 +35,8 @@ class ExplorationWork:
         self.phase = "canonical"
         self.root_source = "canonical"
         self.location: str | None = None
+        self.coverage_depth = 0
+        self.child_ms = 0.0
         self.stages: dict[tuple[str, str, str, str, str], Stage] = {}
         self.change_rule_fallbacks: list[dict] = []
         self.graphs: list[dict] = []
@@ -69,7 +72,7 @@ class ExplorationWork:
     def link(self, prop: str, graph: Exploration | None) -> None:
         self.native_results[prop] = self.ids.get(graph) if graph is not None else None
 
-    def stage(self, stage: str, backend: str, elapsed_ms: float) -> None:
+    def stage(self, stage: str, backend: str, elapsed_ms: float, coverage_self_ms: float) -> None:
         location = self.location or self.phase
         key = stage, backend, self.phase, self.root_source, location
         row = self.stages.get(key)
@@ -82,10 +85,12 @@ class ExplorationWork:
                 location=location,
                 calls=0,
                 elapsed_ms=0.0,
+                coverage_self_ms=0.0,
             )
             self.stages[key] = row
         row["calls"] += 1
         row["elapsed_ms"] += elapsed_ms
+        row["coverage_self_ms"] += coverage_self_ms
 
     def report(
         self, result: ValidationResult, spec: Spec | None, budget: int | None, tlc: bool
@@ -161,9 +166,17 @@ def measure_stage(stage: str, backend: str, location: str | None = None) -> Iter
     previous = work.location
     if location is not None:
         work.location = location
+    parent_child_ms = work.child_ms
+    work.child_ms = 0.0
+    is_coverage = stage == "action_coverage"
+    work.coverage_depth += is_coverage
     started = perf_counter()
     try:
         yield
     finally:
-        work.stage(stage, backend, (perf_counter() - started) * 1000)
+        elapsed_ms = (perf_counter() - started) * 1000
+        coverage_self_ms = elapsed_ms - work.child_ms if work.coverage_depth else 0.0
+        work.stage(stage, backend, elapsed_ms, coverage_self_ms)
+        work.child_ms = parent_child_ms + elapsed_ms
+        work.coverage_depth -= is_coverage
         work.location = previous

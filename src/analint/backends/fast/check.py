@@ -44,7 +44,15 @@ from analint.validator.structural import _collect_field_refs, _describe
 
 from . import native, smt_bmc
 from .circuits import DOMAIN_LIMIT, DomainTooWide, field_var
-from .graph import DomainInferenceTimeout, Graph, GraphRules, Transition, Witness, _root_atom
+from .graph import (
+    ClosureImportLimit,
+    DomainInferenceTimeout,
+    Graph,
+    GraphRules,
+    Transition,
+    Witness,
+    _root_atom,
+)
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
 
 if TYPE_CHECKING:
@@ -569,15 +577,29 @@ class FastRun:
                 _check_root_domains(piece, roots)
                 if id(analysis) not in self.graph_rules:
                     self.graph_rules[id(analysis)] = GraphRules(analysis.spec)
-                graph = Graph(
-                    self.library,
-                    analysis.sliced_spec(piece),
-                    roots,
-                    numbers,
-                    piece.vars,
-                    deadline=deadline,
-                    prepared=self.graph_rules[id(analysis)],
-                )
+                spec = analysis.sliced_spec(piece)
+                prepared = self.graph_rules[id(analysis)]
+                try:
+                    graph = Graph(
+                        self.library,
+                        spec,
+                        roots,
+                        numbers,
+                        piece.vars,
+                        deadline=deadline,
+                        prepared=prepared,
+                    )
+                except ClosureImportLimit:
+                    graph = Graph(
+                        self.library,
+                        spec,
+                        roots,
+                        numbers,
+                        piece.vars,
+                        deadline=deadline,
+                        prepared=prepared,
+                        reuse_closure=False,
+                    )
         except (Unsupported, _Unsliceable, RecursionError) as exc:
             if speculative:
                 return exc.with_traceback(None)

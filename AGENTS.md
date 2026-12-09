@@ -389,6 +389,11 @@ check's root snapshots. Action preparation and small operand domains can be
 shared across slices. A circuit can move between native arenas only when
 its input and output domains match. Remap both current and next bits and
 preserve the existing arena budgets and eviction.
+Share inferred writer domains only for identical writer inputs. Skip
+memoizing inference that needed correlated stock probes. Reuse a symbolic
+forward closure only when its encoded roots, variable domains and
+state-changing circuits match. Check overflow, firings and defects using
+the current slice's own circuits and replay context.
 Narrow conditional effect domains only when the selector's reads, including
 slot presence, agree across the roots and no model action writes them. Use
 the same BDD condition masks as transition compilation. Include these fixed
@@ -416,7 +421,9 @@ before filtering with `--check`. Exact matches take precedence within a source.
   actions reduced to their payload-independent effects. Drop state limits
   that read their writes. Use the wider graph only for a positive proof,
   and keep counts, action coverage, and witnesses on the concrete graph.
-`--explain-work` preserves stock, FAST and locked routing. Record graph builds
+`--explain-work` preserves stock, FAST and locked routing. The exclusive
+`coverage_self_ms` per stage accounts for coverage without counting nested
+stages twice. Record graph builds
 and reuse, coverage, change rules, property decisions, solving and replay at
 their existing execution boundaries. Change-rule fallback rows identify the
 action, rule, root source and reason even when every property is decided

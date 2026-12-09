@@ -15,8 +15,10 @@ again — so callers must re-evaluate against each state, not a precomputed list
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
+from analint.models.event import Event
+from analint.models.flow import Emitted
 from analint.models.invariant import Invariant
 from analint.models.root import Spec
 from analint.models.scope import (
@@ -29,6 +31,26 @@ from analint.models.scope import (
 from analint.reporter.base import Code, Finding, Severity
 from analint.validator.rule_checker import compile_predicate, evaluate
 from analint.validator.structural import _collect_field_refs, _describe
+
+
+def emitted_mismatch(assertion: Emitted, events: Iterable[Event | type[Event]]) -> str | None:
+    """Return a diagnostic if no single emission satisfies the checkpoint."""
+    seen = []
+    for event in events:
+        event_cls = event if isinstance(event, type) else type(event)
+        if event_cls is not assertion.event_cls:
+            continue
+        if not assertion.payload:
+            return None
+        if not isinstance(event, type) and all(
+            getattr(event, field) == expected for field, expected in assertion.payload.items()
+        ):
+            return None
+        seen.append(
+            f"{event_cls.__name__} (no payload)" if isinstance(event, type) else repr(event)
+        )
+    actual = ", ".join(seen) or "none"
+    return f"expected emitted event {assertion.event_label()}, actual same-type emissions: {actual}"
 
 
 def build_snapshot_context(spec: Spec, given: list) -> dict:

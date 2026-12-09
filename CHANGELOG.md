@@ -11,6 +11,8 @@ All notable changes to this project are documented here. The format is based on
 
 - `Refused(action)` checks that an action is refused in the state reached by
   earlier flow steps. A satisfied refusal leaves the flow state intact. (#173)
+- `Emitted(EventClass, field=value)` checks materialized payload fields in
+  scenarios and flows and reports observed payloads on a mismatch. (#187)
 
 ### Fixed
 

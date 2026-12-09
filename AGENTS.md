@@ -168,9 +168,10 @@ is marked expected. Acceptance or a transition defect fails the flow.
 `Scenario.given` and `Flow.given` share validation for entity and event
 snapshots, including duplicate keys and scope membership. Supplied event
 payloads remain available across flow steps. `Emitted` checks the events
-produced by actions. Each payload check matches all supplied concrete fields
-on one instance of the exact event class. Flow checkpoints search emissions
-from prior steps. Class-only checks also accept bare event class emissions.
+produced by actions. Structural validation checks expected payload values against
+resolved field annotations. Each payload check matches the type and value of all
+supplied fields on one instance of the exact event class. Flow checkpoints search
+emissions from prior steps. Class-only checks also accept bare event class emissions.
 Exploration roots use entity snapshots.
 
 `check --scenario ID` validates the whole model structure and runs only the

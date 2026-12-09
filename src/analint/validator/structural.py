@@ -724,6 +724,11 @@ def _check_emitted(assertion: Emitted, loc: str) -> list[Finding]:
         elif not is_literal_operand(value):
             message = f"Emitted({event_cls.__name__}) requires a concrete value for '{field}'"
         else:
+            findings.extend(
+                _check_value_against_field(
+                    value, event_cls, field, loc, "Emitted payload field", exact_type=True
+                )
+            )
             continue
         findings.append(Finding(Severity.ERROR, loc, message, Code.INVALID_ENTRY))
     return findings
@@ -1142,6 +1147,8 @@ def _check_value_against_field(
     field_name: str,
     loc: str,
     context_desc: str,
+    *,
+    exact_type: bool = False,
 ) -> list[Finding]:
     if _contains_bool_value(val, in_arithmetic=False):
         return [
@@ -1156,7 +1163,12 @@ def _check_value_against_field(
     target = _field_types(target_cls, field_name)
     if target is None:
         return []
-    if isinstance(val, _If):
+    if exact_type:
+        # bool is never an int here; an int may sit in a float field (no coercion on Set/emit).
+        number = isinstance(val, int) and not isinstance(val, bool)
+        compatible = type(val) in target or (number and (int in target or float in target))
+        description = f"{type(val).__name__} {val!r}"
+    elif isinstance(val, _If):
         compatible = not _conditional_assignment_conflict(val, target)
         description = _describe_operand(val)
     else:

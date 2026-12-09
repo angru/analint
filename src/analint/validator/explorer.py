@@ -1871,7 +1871,7 @@ def verify_invariants(
         stock_routes = {}
         for inv in targets:
             started = perf_counter()
-            piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
+            piece = analysis.invariant_slice(inv, initials, reasons=analysis.explain(inv))
             route = None
             if fast_run is not None:
                 route = (
@@ -1976,7 +1976,7 @@ def verify_invariants(
             for inv in targets:
                 if id(inv) not in probes or id(inv) not in proved:
                     continue
-                piece = analysis.invariant_slice(inv, reasons=analysis.explain(inv))
+                piece = analysis.invariant_slice(inv, initials, reasons=analysis.explain(inv))
                 if not any(coverage[id(action)].capped for action in piece.actions):
                     continue
                 # A safety proof may erase a real diagnostic. Preserve the

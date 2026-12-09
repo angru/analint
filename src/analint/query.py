@@ -379,6 +379,10 @@ def _describe_invariant(spec: Spec, name: str) -> dict:
     inv = next((i for i in spec.invariants if i.id == name), None)
     if inv is None:
         return _not_found("invariant", name, [i.id for i in spec.invariants])
+    from analint.validator.explorer import build_canonical_initials
+
+    analysis = SliceAnalysis(spec)
+    initials, _ = build_canonical_initials(spec) if analysis.neutral_modes else (None, None)
     return {
         "kind": "invariant",
         "id": inv.id,
@@ -387,6 +391,7 @@ def _describe_invariant(spec: Spec, name: str) -> dict:
         "entities": sorted(
             {_entity_cls(key).__name__ for key, _ in _predicate_reads(inv.expression)}
         ),
+        "slice": analysis.invariant_slice(inv, initials).summary(),
     }
 
 
@@ -498,6 +503,16 @@ def _describe_query(spec: Spec, name: str) -> dict:
         payload["slice"] = (
             SliceAnalysis(spec).query_slice(query, None if multiple else []).summary()
         )
+    elif isinstance(query, (Unreachable, AlwaysHolds)):
+        from analint.validator.explorer import resolve_query_initials
+
+        analysis = SliceAnalysis(spec)
+        initials, _ = (
+            resolve_query_initials(query, spec, intern=False)
+            if analysis.neutral_modes
+            else (None, None)
+        )
+        payload["slice"] = analysis.query_slice(query, initials).summary()
     return payload
 
 

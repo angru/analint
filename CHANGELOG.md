@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Safety checks can omit standalone enum mode switches when each root is
+  already neutral and switching modes can only disable relevant actions.
+  The shared slice planner applies this reduction to stock, BDD and TLC. (#171)
 - FAST can replay unambiguous one-edge witnesses before building
   reached-state event restrictions and check action coverage without building
   intersection diagrams. This reduces native limit fallbacks for equivalent

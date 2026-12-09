@@ -201,6 +201,20 @@ exact slice. Reachable and DeadActions can use concrete replay for witnesses,
 and NoDeadEnd can prove recovery through ranked intact steps. Unsupported or
 unsuccessful proofs fall back to exact verification.
 
+For invariants, `Unreachable` and `AlwaysHolds`, a singleton enum mode can
+stay at its starting value when that value is neutral in every root. For
+example, a guard `mode != CLOSED` and an implication
+`Implies(mode == RESTRICTED, small)` are most permissive in `NORMAL`. When the
+property does not read the mode, its slice can omit actions that only switch
+the mode. The search starts from the original roots, so counterexamples
+remain executable.
+
+The planner retains switch writers when a root is restricted, a switch has
+other effects, or the guard proof cannot rule out newly enabled actions or
+evaluation errors. Reads in effects, postconditions, payloads and exploration
+limits also keep the mode dependency. Recovery, reachability and per-action
+checks use their usual dependencies, including the switches they need.
+
 ## TLC fallback
 
 `check --tlc` hands supported properties left INCONCLUSIVE to TLC on the same

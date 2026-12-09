@@ -31,6 +31,7 @@ class VerificationScope:
         self,
         spec: Spec,
         selection: Selection,
+        canonical_initials: list[dict] | None,
         *,
         sliced: bool,
         planner: SliceAnalysis | None,
@@ -40,15 +41,21 @@ class VerificationScope:
         self.selection = selection
         self.planner = planner or SliceAnalysis(spec)
         self.pieces = {
-            f"invariant:{inv.id}": self.planner.invariant_slice(inv) for inv in selection.invariants
+            f"invariant:{inv.id}": self.planner.invariant_slice(
+                inv, canonical_initials if sliced else None
+            )
+            for inv in selection.invariants
         }
+        self.invariants = {f"invariant:{inv.id}": inv for inv in selection.invariants}
         self.known = {f"action:{a.id}" for a in spec.actions} | {
             f"invariant:{inv.id}" for inv in spec.invariants
         }
         self.routes: dict[tuple, set[str]] = {}
 
     def plan_query(self, query: Query, initials: list[dict] | None) -> None:
-        self.pieces[f"query:{query.id}"] = self.planner.query_slice(query, initials)
+        self.pieces[f"query:{query.id}"] = self.planner.query_slice(
+            query, initials, reduce_modes=self.sliced
+        )
 
     def actions_for(self, checks: Iterable[str]) -> tuple[Action, ...]:
         targets = {id(action) for name in checks for action in self.pieces[name].actions}
@@ -75,7 +82,13 @@ class VerificationScope:
         # roots also belongs to a selected check with a smaller search budget.
         allowed = self.routes.setdefault(root_key, set())
         for name in checks:
-            allowed.update(_locations(name, self.pieces[name]))
+            inv = self.invariants.get(name)
+            piece = (
+                self.planner.invariant_slice(inv, initials)
+                if self.sliced and inv is not None
+                else self.pieces[name]
+            )
+            allowed.update(_locations(name, piece))
 
     def collect(
         self,

@@ -70,7 +70,7 @@ from analint.models.quantifier import (
     bind_operand,
     bind_predicate,
 )
-from analint.models.query import DeadActions, NoDeadEnd, Reachable
+from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
 from analint.models.root import Query, Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label, is_present
 from analint.models.value import is_literal_operand
@@ -279,10 +279,100 @@ def _antitone(pred: Any, var: Var, off: Any, positive: bool = True) -> bool:
     return not true_when_off if positive else true_when_off
 
 
-def _disable_only_flags(spec: Spec) -> dict[Var, Any]:
+@dataclass(frozen=True)
+class _NeutralMode:
+    members: tuple[Enum, ...]
+    guard_reads: set[Var]
+
+
+def _plain_scalar(value: Any) -> bool:
+    cls = type(value)
+    return cls in (bool, int, str, type(None)) or (
+        isinstance(value, Enum)
+        and cls.__eq__ in (object.__eq__, int.__eq__, str.__eq__)
+        and cls.__ne__ in (object.__ne__, int.__ne__, str.__ne__)
+    )
+
+
+def _scalar_guard(pred: Predicate) -> bool:
+    """Total on plain singleton scalar inputs, including short-circuited terms."""
+    if isinstance(pred, (_And, _Or)):
+        return all(_scalar_guard(term) for term in pred.exprs)
+    if isinstance(pred, _Not):
+        return _scalar_guard(pred.expr)
+    if isinstance(pred, _Implies):
+        return _scalar_guard(pred.left) and _scalar_guard(pred.right)
+    if isinstance(pred, (_Eq, _Ne)):
+        operands = (pred.left, pred.right)
+    elif isinstance(pred, _In):
+        operands = (pred.operand, *pred.values)
+    else:
+        return False
+    return all(
+        _plain_scalar(op)
+        or (isinstance(op, FieldDescriptor) and (op.spec is None or not op.spec.saturate))
+        for op in operands
+    )
+
+
+def _mode_guard_reads(pred: Predicate, var: Var, reads: set[Var]) -> bool:
+    # A positive conjunction can stop earlier when restricted. Only its
+    # mode-dependent terms need to be total to preserve an accepted transition.
+    if isinstance(pred, _And):
+        return all(_mode_guard_reads(term, var, reads) for term in pred.exprs)
+    term_reads: set[Var] = set()
+    _pred_vars(pred, term_reads)
+    if var not in term_reads:
+        return True
+    reads.update(term_reads)
+    return _scalar_guard(pred)
+
+
+def _neutral_mode(
+    var: Var,
+    values: list[Any],
+    writers: list[Action],
+    readers: Iterable[Action],
+    unsafe_inputs: set[Var],
+) -> _NeutralMode | None:
+    key, name = var
+    enum_type = type(values[0])
+    if (
+        isinstance(key, InstanceRef)
+        or not issubclass(enum_type, Enum)
+        or all_fields(key)[name].spec is not None
+        or not all(type(value) is enum_type and _plain_scalar(value) for value in values)
+        or any(
+            len(action.effect) != 1
+            or action.post
+            or action.emits
+            or action.explore_pre
+            or action.ensures
+            for action in writers
+        )
+    ):
+        return None
+    switch_ids = {id(action) for action in writers}
+    guards = [pred for action in readers if id(action) not in switch_ids for pred in action.pre]
+    reads: set[Var] = set()
+    if not all(_mode_guard_reads(pred, var, reads) for pred in guards) or reads & unsafe_inputs:
+        return None
+    # Reverse the disable-only polarity: every mode comparison is at its
+    # most permissive at the neutral member, under its surrounding connectives.
+    members = tuple(
+        member
+        for member in enum_type
+        if all(_antitone(pred, var, member, positive=False) for pred in guards)
+    )
+    return _NeutralMode(members, reads) if members else None
+
+
+def _restriction_fields(
+    spec: Spec, writers: dict[Var, list[Action]]
+) -> tuple[dict[Var, Any], dict[Var, _NeutralMode]]:
     """Fields that some writers only ever switch *off* — to a constant value
     that can only disable what reads it (a spent one-time code, a closed
-    profile). Returns flag → its ``off`` value (see ``SliceAnalysis._close``).
+    profile), plus enum modes that can stay at the neutral value of a root.
 
     A field qualifies when every write is a constant ``Set``; no
     postcondition, effect right-hand side or emitted payload reads it (an
@@ -330,18 +420,26 @@ def _disable_only_flags(spec: Spec) -> dict[Var, Any]:
             readers.setdefault(var, []).append(action)
 
     flags: dict[Var, Any] = {}
+    modes: dict[Var, _NeutralMode] = {}
+    unsafe_inputs = nonconstant | {
+        var for var, values in writes.items() if not all(map(_plain_scalar, values))
+    }
     for var, values in writes.items():
         key, name = var
         if var in nonconstant or var in strict_reads:
             continue
         is_lifecycle = (_entity_cls(key), name) in lifecycle
+        if not is_lifecycle and var in readers:
+            mode = _neutral_mode(var, values, writers[var], readers[var], unsafe_inputs)
+            if mode is not None:
+                modes[var] = mode
         for off in sorted(set(values), key=repr):
             if is_lifecycle and set(values) != {off}:
                 continue
             if _flag_reads_are_safe(readers.get(var, ()), var, off):
                 flags[var] = off
                 break
-    return flags
+    return flags, modes
 
 
 def _flag_reads_are_safe(actions: Iterable[Action], var: Var, off: Any) -> bool:
@@ -484,6 +582,7 @@ class SliceAnalysis:
         self.inv_vars: dict[int, set[Var]] = {}
         self.flags: dict[Var, bool] = {}
         self.disablers: dict[Var, set[int]] = {}
+        self.neutral_modes: dict[Var, _NeutralMode] = {}
         try:
             limit_vars: set[Var] = set()
             for pred in spec.explore_states:
@@ -512,7 +611,7 @@ class SliceAnalysis:
                 found: set[Var] = set()
                 _pred_vars(inv.expression, found)
                 self.inv_vars[id(inv)] = found
-            self.flags = _disable_only_flags(spec)
+            self.flags, self.neutral_modes = _restriction_fields(spec, self.writers)
             # flag → ids of the actions that only switch it off there
             self.disablers: dict[Var, set[int]] = {
                 var: {
@@ -541,6 +640,7 @@ class SliceAnalysis:
         *predicates: Any,
         locks: bool = False,
         reasons: SliceReasons | None = None,
+        safety_roots: list[dict] | None = None,
     ) -> Slice:
         if not self.sliceable:
             return self.whole
@@ -553,7 +653,9 @@ class SliceAnalysis:
         # a flag the property itself reads keeps every writer: switching it
         # off is then an observable change, not just a disabled guard
         keep = frozenset(seed & self.flags.keys())
-        return self._close(seed, (), locks=locks, keep=keep, reasons=reasons)
+        return self._close(
+            seed, (), locks=locks, keep=keep, reasons=reasons, safety_roots=safety_roots
+        )
 
     def query_slice(
         self,
@@ -561,13 +663,17 @@ class SliceAnalysis:
         initials: list[dict] | None,
         *,
         reasons: SliceReasons | None = None,
+        reduce_modes: bool = True,
     ) -> Slice:
         if isinstance(query, DeadActions):
             return self.whole
         if isinstance(query, NoDeadEnd):
             preds = (query.goal,) if query.where is None else (query.goal, query.where)
             return self.predicate_slice(*preds, locks=True, reasons=reasons)
-        piece = self.predicate_slice(query.predicate, reasons=reasons)
+        safety_roots = (
+            initials if reduce_modes and isinstance(query, (Unreachable, AlwaysHolds)) else None
+        )
+        piece = self.predicate_slice(query.predicate, reasons=reasons, safety_roots=safety_roots)
         if isinstance(query, Reachable) and self._varying_omitted_locks(piece, initials):
             return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
         return piece
@@ -588,14 +694,20 @@ class SliceAnalysis:
             )
         )
 
-    def invariant_slice(self, inv: Invariant, *, reasons: SliceReasons | None = None) -> Slice:
+    def invariant_slice(
+        self,
+        inv: Invariant,
+        initials: list[dict] | None = None,
+        *,
+        reasons: SliceReasons | None = None,
+    ) -> Slice:
         if not self.sliceable:
             return self.whole
         seed = set(self.inv_vars[id(inv)])
         keep = frozenset(seed & self.flags.keys())  # the invariant reads them
         # no invariant inside: invariants over the same variables share one
         # exploration, and each invariant is checked over its states
-        return self._close(seed, (), keep=keep, reasons=reasons)
+        return self._close(seed, (), keep=keep, reasons=reasons, safety_roots=initials)
 
     def domain_slice(self, var: Var) -> Slice:
         """Retain every writer and dependency of a field for domain inference."""
@@ -763,6 +875,7 @@ class SliceAnalysis:
         locks: bool = False,
         keep: frozenset = frozenset(),
         reasons: SliceReasons | None = None,
+        safety_roots: list[dict] | None = None,
     ) -> Slice:
         """The least closed variable set containing ``seed``.
 
@@ -783,7 +896,25 @@ class SliceAnalysis:
         stutter there), and every slice trace is a real one. A writer still
         joins through any other variable it writes. Like a closed lock, a
         switched-off flag can create dead ends, hence ``locks``; and a property
-        reading the flag would see the difference, hence ``keep``."""
+        reading the flag would see the difference, hence ``keep``.
+
+        For safety checks, a mode-only switch is a stutter when every root
+        already has a neutral member and the property cannot observe the mode.
+        No root is changed, so the resulting paths are still executable."""
+        neutral = {
+            var
+            for var, mode in self.neutral_modes.items()
+            if var not in seed
+            and safety_roots
+            and all(
+                any(_value(root, var) is member for member in mode.members)
+                and all(
+                    _plain_scalar(_value(root, read)) and read[0] in root
+                    for read in mode.guard_reads
+                )
+                for root in safety_roots
+            )
+        }
         in_actions = {id(a) for a in actions}
         variables: set[Var] = set()
         # A root already satisfies every state limit. Only an action writing
@@ -802,6 +933,8 @@ class SliceAnalysis:
             if var in variables:
                 continue
             variables.add(var)
+            if var in neutral:
+                continue  # retain the guard input, frozen at its actual root value
             skip = (
                 self.disablers.get(var, ())
                 if var in self.flags and not locks and var not in keep

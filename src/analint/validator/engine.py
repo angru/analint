@@ -488,7 +488,9 @@ def _run_checks(
     if explicit_checks:
         from analint.validator.verification_scope import VerificationScope
 
-        verification_scope = VerificationScope(spec, selection, sliced=sliced, planner=analysis)
+        verification_scope = VerificationScope(
+            spec, selection, canonical_initials, sliced=sliced, planner=analysis
+        )
     explorations = ExplorationStorage(analysis)
     canonical_group = explorations.register(canonical_initials, max_states or spec.max_states)
     query_runs = []
@@ -632,7 +634,7 @@ def _run_checks(
                         _retain_exact_statistics(
                             checked,
                             analysis,
-                            analysis.invariant_slice(inv),
+                            analysis.invariant_slice(inv, canonical_initials),
                             canonical_initials,
                             max_states or spec.max_states,
                         )

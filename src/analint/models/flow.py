@@ -21,9 +21,21 @@ class Assert:
 
 @dataclass
 class Emitted:
-    """Assert that a specific event class was emitted during execution."""
+    """Require one emitted event of this exact class to match all supplied fields."""
 
     event_cls: type[Event]
+    payload: dict[str, Any]
+
+    def __init__(self, event_cls: type[Event], /, **payload: Any) -> None:
+        self.event_cls = event_cls
+        self.payload = payload
+
+    def event_label(self) -> str:
+        name = self.event_cls.__name__
+        if not self.payload:
+            return name
+        fields = ", ".join(f"{key}={value!r}" for key, value in self.payload.items())
+        return f"{name}({fields})"
 
 
 @dataclass

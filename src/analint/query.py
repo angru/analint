@@ -566,7 +566,7 @@ def _flow_step_str(step: Any) -> str:
     if isinstance(step, Assert):
         return f"assert: {_describe(step.predicate)}"
     if isinstance(step, Emitted):
-        return f"emitted: {step.event_cls.__name__}"
+        return f"emitted: {step.event_label()}"
     return repr(step)
 
 
@@ -580,7 +580,7 @@ def _describe_scenario(spec: Spec, name: str) -> dict:
         "name": sc.name,
         "action": sc.action.id,
         "given": [repr(inst) for inst in sc.given],
-        "then": [repr(t) for t in sc.then],
+        "then": [_flow_step_str(t) if isinstance(t, Emitted) else repr(t) for t in sc.then],
         "expected": sc.expected.value,
         "tags": list(sc.tags),
     }

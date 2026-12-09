@@ -145,7 +145,8 @@ evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
 2. Terminal guard: entity whose lifecycle field is terminal must not be touched by effects
 3. Effects applied **simultaneously**: all right-hand sides resolved against the *pre*-state
 4. `action.post` + invariants re-checked against the post-state
-5. `then` assertions; `Emitted` accepts both event classes and payload templates in `emits`
+5. `then` assertions, including `Emitted(EventClass, field=value)` over the
+   kernel's materialized emissions
 6. `Expect.FAIL` passes when an evaluated precondition or an implicit presence
    or terminal guard rejects the action in a valid starting state. Missing
    entity inputs to a precondition are evaluation errors under either
@@ -159,7 +160,10 @@ is marked expected. Acceptance or a transition defect fails the flow.
 `Scenario.given` and `Flow.given` share validation for entity and event
 snapshots, including duplicate keys and scope membership. Supplied event
 payloads remain available across flow steps. `Emitted` checks the events
-produced by actions. Exploration roots use entity snapshots.
+produced by actions. Each payload check matches all supplied concrete fields
+on one instance of the exact event class. Flow checkpoints search emissions
+from prior steps. Class-only checks also accept bare event class emissions.
+Exploration roots use entity snapshots.
 
 ### Loader (python_loader.py)
 

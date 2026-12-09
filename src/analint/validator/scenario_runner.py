@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from analint.models.event import Event
 from analint.models.flow import Emitted
 from analint.models.predicate import Predicate
 from analint.models.root import Spec
@@ -11,6 +12,7 @@ from analint.validator.state_checks import (
     applicable_invariants,
     build_snapshot_context,
     check_invariants,
+    emitted_mismatch,
 )
 from analint.validator.structural import _describe
 
@@ -55,7 +57,7 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
         # have changed which invariants apply.
         post_inv_findings = check_invariants(spec, post, "INVARIANT (post)")
         findings.extend(post_inv_findings)
-        then_failed = _check_then(findings, scenario, post)
+        then_failed = _check_then(findings, scenario, post, result.emitted)
         post_defect = post_defect or bool(post_inv_findings) or then_failed
 
     # Only a genuine pre-execution rejection (a guard) legitimises Expect.FAIL;
@@ -94,10 +96,10 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
     )
 
 
-def _check_then(findings: list[Finding], scenario: Scenario, post: dict) -> bool:
-    """Evaluate the scenario's ``then`` assertions over the next state."""
-    # Match emitted events by class identity, not name (two events can share one).
-    emitted_classes = {e if isinstance(e, type) else type(e) for e in scenario.action.emits}
+def _check_then(
+    findings: list[Finding], scenario: Scenario, post: dict, emitted: list[Event | type[Event]]
+) -> bool:
+    """Evaluate the scenario's ``then`` assertions over the next state and emissions."""
     failed = False
     for assertion in scenario.then:
         if isinstance(assertion, Predicate):
@@ -123,12 +125,12 @@ def _check_then(findings: list[Finding], scenario: Scenario, post: dict) -> bool
                 )
                 failed = True
         elif isinstance(assertion, Emitted):
-            if assertion.event_cls not in emitted_classes:
+            if (mismatch := emitted_mismatch(assertion, emitted)) is not None:
                 findings.append(
                     Finding(
                         Severity.ERROR,
                         f"scenario:{scenario.id}",
-                        f"then: event '{assertion.event_cls.__name__}' not in action.emits",
+                        f"then: {mismatch}",
                         Code.EVENT_NOT_EMITTED,
                     )
                 )

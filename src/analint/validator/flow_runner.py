@@ -8,12 +8,17 @@ action. Checkpoints use the state and events accumulated so far.
 
 from __future__ import annotations
 
+from analint.models.event import Event
 from analint.models.flow import Assert, Emitted, Flow, Refused, step_action
 from analint.models.root import Spec
 from analint.reporter.base import Code, Finding, FlowResult, Severity
 from analint.validator.kernel import Outcome, step
 from analint.validator.rule_checker import evaluate
-from analint.validator.state_checks import build_snapshot_context, check_invariants
+from analint.validator.state_checks import (
+    build_snapshot_context,
+    check_invariants,
+    emitted_mismatch,
+)
 from analint.validator.structural import _describe
 
 
@@ -22,7 +27,7 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
     context = build_snapshot_context(spec, flow.given)
 
     findings: list[Finding] = []
-    emitted_so_far: list = []
+    emitted_so_far: list[Event | type[Event]] = []
     trace: list[str] = []
 
     def fail(code: Code, message: str) -> FlowResult:
@@ -91,13 +96,10 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
                     f"[after: {_trace_str(trace)}]",
                 )
         elif isinstance(entry, Emitted):
-            # Compare the class object, not its name: two events can share a name.
-            seen = {e if isinstance(e, type) else type(e) for e in emitted_so_far}
-            if entry.event_cls not in seen:
+            if (mismatch := emitted_mismatch(entry, emitted_so_far)) is not None:
                 return fail(
                     Code.CHECKPOINT_EVENT_NOT_EMITTED,
-                    f"checkpoint {index}: event '{entry.event_cls.__name__}' has not been "
-                    f"emitted by this point [after: {_trace_str(trace)}]",
+                    f"checkpoint {index}: {mismatch} [after: {_trace_str(trace)}]",
                 )
         else:
             return fail(

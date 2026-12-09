@@ -573,16 +573,7 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     _check_scoped_refs(_collect_field_refs(assertion), scoped_entities, loc)
                 )
             elif isinstance(assertion, Emitted):
-                if not (
-                    isinstance(assertion.event_cls, type) and issubclass(assertion.event_cls, Event)
-                ):
-                    findings.append(
-                        err(
-                            Code.INVALID_ENTRY,
-                            loc,
-                            f"Emitted(...) needs an Event class, got {assertion.event_cls!r}",
-                        )
-                    )
+                findings.extend(_check_emitted(assertion, loc))
             else:
                 findings.append(
                     err(
@@ -683,15 +674,9 @@ def validate_structural(spec: Spec) -> list[Finding]:
                     _check_scoped_refs(_collect_field_refs(step.predicate), scoped_entities, loc)
                 )
             elif isinstance(step, Emitted):
-                if not (isinstance(step.event_cls, type) and issubclass(step.event_cls, Event)):
-                    findings.append(
-                        err(
-                            Code.INVALID_ENTRY,
-                            loc,
-                            f"Emitted(...) needs an Event class, got {step.event_cls!r}",
-                        )
-                    )
-                elif step.event_cls not in spec.events:
+                errors = _check_emitted(step, loc)
+                findings.extend(errors)
+                if not errors and step.event_cls not in spec.events:
                     # Identity, not name: a checkpoint asserts this exact Event type.
                     findings.append(
                         err(
@@ -717,6 +702,30 @@ def validate_structural(spec: Spec) -> list[Finding]:
                 warn(Code.EMPTY_FLOW, loc, "flow has no action steps — it does nothing")
             )
 
+    return findings
+
+
+def _check_emitted(assertion: Emitted, loc: str) -> list[Finding]:
+    event_cls = assertion.event_cls
+    if not (isinstance(event_cls, type) and issubclass(event_cls, Event)):
+        return [
+            Finding(
+                Severity.ERROR,
+                loc,
+                f"Emitted(...) needs an Event class, got {event_cls!r}",
+                Code.INVALID_ENTRY,
+            )
+        ]
+    findings: list[Finding] = []
+    fields = all_fields(event_cls)
+    for field, value in assertion.payload.items():
+        if field not in fields:
+            message = f"Emitted({event_cls.__name__}) has no payload field '{field}'"
+        elif not is_literal_operand(value):
+            message = f"Emitted({event_cls.__name__}) requires a concrete value for '{field}'"
+        else:
+            continue
+        findings.append(Finding(Severity.ERROR, loc, message, Code.INVALID_ENTRY))
     return findings
 
 

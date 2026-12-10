@@ -370,18 +370,6 @@ def _update_domain(
     return candidates
 
 
-def _is_translation(update: Update, fixed: dict[Var, Atom]) -> bool:
-    expression = update.expression
-    if not isinstance(expression, (_AddExpr, _SubExpr)):
-        return False
-    left, right = expression.left, expression.right
-    if not is_field_ref(left) or field_var(left) != update.variable:
-        return False
-    if is_field_ref(right):
-        return fixed.get(field_var(right), (type(None), None))[0] is int
-    return type(right) is int
-
-
 def _domains(
     library: Any,
     variables: list[Var],
@@ -463,16 +451,14 @@ def _domains(
     for rule in writers:
         subject = rule.action.id
         source_bounds = _local_limits(rule.action.explore_pre, check)
-        jobs.extend(
-            (rule, update, source_bounds, _is_translation(update, fixed)) for update in rule.updates
-        )
+        jobs.extend((rule, update, source_bounds) for update in rule.updates)
         related.update(
             update.variable
             for update in rule.updates
             if len(rule.updates) > 1 or update.reads - {update.variable}
         )
     watchers: dict[Var, list[int]] = defaultdict(list)
-    for i, (_, update, _, _) in enumerate(jobs):
+    for i, (_, update, _) in enumerate(jobs):
         check()
         if update.variable not in fields:
             raise Unsupported("an effect changes the state layout")
@@ -488,15 +474,16 @@ def _domains(
             check()
             i = queue.popleft()
             pending.remove(i)
-            rule, update, source_bounds, translation = jobs[i]
+            rule, update, source_bounds = jobs[i]
             var = update.variable
             if var in seeds or update.expression is _MISSING:
                 continue
             previous = fields[var]
             subject = f"{_entity_cls(var[0]).__name__}.{var[1]} in action {rule.action.id}"
-            # A translation distributes over union. Close it over each frontier
-            # once, keeping the exact atoms of every lattice and any holes.
-            close = translation and all(kind is int for kind, _ in previous)
+            # Each concrete evaluation uses one value of the target, even
+            # when the expression reads it twice. With other inputs fixed,
+            # each batch covers all evaluations for its target values.
+            close = var in update.reads and all(kind is int for kind, _ in previous)
             inputs = {dep: fields[dep] for dep in update.reads if dep in fields}
             new = previous.copy()
             try:

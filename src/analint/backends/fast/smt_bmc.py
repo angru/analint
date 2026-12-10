@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 DEFAULT_DEPTH = 24
 DEFAULT_SECONDS = 2.0
+SMT_PREFERRED_SPAN = 512
 
 
 def _increment_values(value: Any) -> Iterator[int]:
@@ -83,7 +84,10 @@ def prefer_first(analysis: SliceAnalysis, piece: Slice) -> bool:
                 type(lo) is int
                 and type(hi) is int
                 # This cost heuristic is independent of the hard inference limit.
-                and any(hi - lo >= step * 512 for step in _increment_values(effect.amount))
+                and any(
+                    hi - lo >= step * SMT_PREFERRED_SPAN
+                    for step in _increment_values(effect.amount)
+                )
             ):
                 return True
     return False

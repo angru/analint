@@ -130,7 +130,9 @@ def _bounded(values: Iterable[Atom]) -> set[Atom]:
     for value in values:
         result.add(value)
         if len(result) > DOMAIN_LIMIT:
-            raise DomainTooWide("could not infer a small finite field domain")
+            raise DomainTooWide(
+                f"expression has at least {len(result)} values (limit {DOMAIN_LIMIT})"
+            )
     return result
 
 
@@ -169,8 +171,9 @@ def _arithmetic_values(
             for value in da:
                 result |= mask << (value // step)
             return (atom(lo_a + lo_b + i * step) for i in range(width + 1) if result >> i & 1)
-    if len(left) * len(right) > PAIR_LIMIT:
-        raise Unsupported("arithmetic field domain is too wide")
+    pairs = len(left) * len(right)
+    if pairs > PAIR_LIMIT:
+        raise Unsupported(f"arithmetic domain requires {pairs} operand pairs (limit {PAIR_LIMIT})")
     return _pairs(left, right, fn, check)
 
 
@@ -182,7 +185,7 @@ def abstract(
     allow_wide_result: bool = False,
     select_arm: Callable[[_If], int | None] | None = None,
 ) -> set[Atom]:
-    """Over-approximate the successful values of an expression."""
+    """Over-approximate successful values, allowing assignment results to be wider."""
     check()
     if is_field_ref(node):
         return fields.get(field_var(node), set())
@@ -194,8 +197,13 @@ def abstract(
     if isinstance(node, _If):
         selected = select_arm(node) if select_arm is not None else None
         arms = node.arms if selected is None else (node.arms[selected],)
+        # Each arm is itself a possible assignment result.
         return collect(
-            value for arm in arms for value in abstract(arm, fields, check, select_arm=select_arm)
+            value
+            for arm in arms
+            for value in abstract(
+                arm, fields, check, allow_wide_result=allow_wide_result, select_arm=select_arm
+            )
         )
     if isinstance(node, _Lookup):
         return {atom(value) for _, value in node.entries}
@@ -216,7 +224,7 @@ def abstract(
             else:
                 result |= values
             if len(result) > DOMAIN_LIMIT:
-                raise Unsupported("aggregate field domain is too wide")
+                raise Unsupported(f"aggregate has {len(result)} values (limit {DOMAIN_LIMIT})")
         return result
     return {atom(node)}
 
@@ -257,10 +265,13 @@ class Circuits:
         return result
 
     def binary(self, left: Values, right: Values, fn: Callable[[Any, Any], Any]) -> Values:
-        if len(left) * len(right) > PAIR_LIMIT:
-            raise Unsupported("arithmetic circuit is too wide")
+        pairs = len(left) * len(right)
+        if pairs > PAIR_LIMIT:
+            raise Unsupported(
+                f"arithmetic circuit requires {pairs} operand pairs (limit {PAIR_LIMIT})"
+            )
         key = None
-        if fn in ARITHMETIC.values() and len(left) * len(right) >= 64:
+        if fn in ARITHMETIC.values() and pairs >= 64:
             key = fn, tuple(left.items()), tuple(right.items())
             if key in self.arithmetic_cache:
                 self.arithmetic_cache.move_to_end(key)

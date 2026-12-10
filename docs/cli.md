@@ -85,6 +85,14 @@ reduced by the matched volume. The BDD validates the encoding against reachable
 edges. If the slice search cannot finish within its budget or the encoding
 overflows, the portfolio follows its usual fallback rules.
 
+Single-field `explore_states` bounds can keep an assignment's encoded domain
+within 512 values even when an `If` arm's result is wider. The transition
+circuit still uses the full result for business checks before applying the
+state filter. Inference also limits ordinary arithmetic pair enumeration to
+150,000 operand pairs. It can infer larger integer sums and differences with
+an exact bitset when their span is at most 4,096 steps of the common stride.
+Arithmetic circuits have their own 150,000 operand-pair limit.
+
 For an invariant whose slice includes event-gated actions, BDD can try a
 safety proof with their payload-independent effects enabled regardless of
 their event guards. The proof covers transitive effects through other

@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Extend BDD frontier inference to integer self-updates, including conditional
+  assignments and updates with multiple inputs. (#222)
 - Reuse compiled expressions, field references and transition plans within a
   check, and batch scenario and flow output to reduce terminal rendering
   overhead. (#213)

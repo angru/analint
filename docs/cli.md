@@ -376,11 +376,12 @@ state-changing transitions match. Each slice still checks its own action
 firings and transition defects. State counts describe recorded states. A graph
 can be partial because the budget ran out or actions were excluded.
 
-BDD inference follows integer translations from the values already known for a
-field, preserving gaps between grid points. It encodes up to 1,024 distinct
-values per state field and limits inferred arithmetic intermediates to the
-same size. When a state limit can narrow the final result of an update,
-inference filters that result before applying the field cap. Inference has
+BDD inference follows newly discovered values for integer assignments that
+read their own target, including conditional updates. It preserves gaps between
+grid points and revisits the assignment when another input grows. It encodes up
+to 1,024 distinct values per state field and limits inferred arithmetic
+intermediates to the same size. When a state limit can narrow an update's
+final result, inference filters it before applying the field cap. Inference has
 1.5 seconds per graph build. Tabular arithmetic can enumerate at most 150,000
 operand pairs. JSON engine attempts report domain or pair counts and time limits
 when these budgets are exceeded.

@@ -186,6 +186,13 @@ def _print_work(work: dict) -> None:
             f"{row['elapsed_ms']:.1f} ms across {row['calls']} calls{coverage}",
             markup=False,
         )
+    for group in work.get("change_rule_groups", ()):
+        rules = ", ".join(f"#{number}" for number in group["rules"])
+        console.print(
+            f"  {group['backend']} shared change-rule attempt for {group['location']} "
+            f"({group['root_source']}): ensures {rules}",
+            markup=False,
+        )
     for fallback in work.get("change_rule_fallbacks", ()):
         console.print(
             f"  {fallback['location']} ensures #{fallback['rule']} "

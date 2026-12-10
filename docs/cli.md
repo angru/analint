@@ -78,6 +78,13 @@ within one command. Different slices can reuse action preparation, small
 inferred domains, and circuits with matching field encodings. Each check
 still uses its own selected roots and reports its own state count.
 
+Change rules on the same action share graph preparation when their slices
+match. BDD gives each action and root group one 20-second allowance for its
+proof attempts, including retries on immutable root partitions. Rules that
+still need stock and have the same slice share one search up to that root
+group's state budget. Each rule retains its own result and counterexample.
+An unfinished search leaves each undecided rule incomplete.
+
 When independent value sets grow too large for related integer updates, BDD
 can infer a small domain from a bounded search of the field's dependency slice.
 This handles balances incremented under a shared cash guard and hedge legs
@@ -364,7 +371,8 @@ include an `exploration_work` object.
 | `tlc_runs` | One entry per executed TLC process, including failures, with the property, input root count, timeout, outcome and reported distinct states when available. A requested backend that could not run has no entry. See the accompanying findings. |
 | `total_search_states` | Fresh native BFS states plus distinct states reported by each TLC run. A missing TLC count makes the total `null`. |
 | `stages` | Portfolio call counts and elapsed milliseconds grouped by stage, backend, location, phase and root source. BDD reports graph build attempts, graph and coverage cache hits, action coverage, change rules, property decisions, saturation and witness extraction and replay. SMT-BMC reports property decisions, solver calls and replay. |
-| `change_rule_fallbacks` | In a portfolio run, one row per change rule and root set handed to stock, with its action location, one-based rule number, symbolic outcome and reason. A progress notice on stderr identifies each handoff as it starts. |
+| `change_rule_groups` | Shared BDD or stock work, identified by action, root source, backend and one-based rule numbers. Each shared partition attempt has its own row. |
+| `change_rule_fallbacks` | In a portfolio run, one row per change rule and root set handed to stock, with its action location, one-based rule number, symbolic outcome and reason. The checker prints a progress notice on stderr when it hands off each rule. |
 
 Stage times include any nested stages. For example, a BDD graph build
 includes its domain inference and forward saturation, and witness extraction

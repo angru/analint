@@ -39,6 +39,7 @@ class ExplorationWork:
         self.child_ms = 0.0
         self.stages: dict[tuple[str, str, str, str, str], Stage] = {}
         self.change_rule_fallbacks: list[dict] = []
+        self.change_rule_groups: list[dict] = []
         self.graphs: list[dict] = []
         self.tlc_runs: list[dict] = []
         self.ids: WeakKeyDictionary[Exploration, int] = WeakKeyDictionary()
@@ -49,6 +50,17 @@ class ExplorationWork:
 
         self.phase = f"query:{query.id}"
         self.root_source = root_source(query)
+
+    def shared_rules(self, backend: str, location: str, indices: list[int]) -> None:
+        if len(indices) > 1:
+            self.change_rule_groups.append(
+                {
+                    "backend": backend,
+                    "location": location,
+                    "root_source": self.root_source,
+                    "rules": [index + 1 for index in indices],
+                }
+            )
 
     def native(self, exp: Exploration, budget: int, *, projected: bool, origin: str) -> None:
         number = len(self.graphs) + 1
@@ -131,6 +143,7 @@ class ExplorationWork:
             ),
             "properties": properties,
             "tlc_runs": self.tlc_runs,
+            "change_rule_groups": self.change_rule_groups,
             **(
                 {
                     "stages": list(self.stages.values()),

@@ -364,7 +364,10 @@ business transitions.
 reachability checks within action scope. Close each rule's slice over its reads
 and the action's dependencies, including presence and terminal locks. Rule-only
 reads never enter query slices. Stock checks inspect each accepted edge before
-state deduplication, including self-loops. Fast shares a BDD graph across
+state deduplication, including self-loops. Rules on the same action, root
+set and exact slice share one bounded stock search. Fast schedules symbolic
+work by root set to reuse graphs across actions and gives each action and
+root set one BDD deadline across slices and partition retries. It shares a BDD graph across
 rules with the same retained actions whose slices differ only by singleton
 fields that no model action writes and whose values agree across all roots.
 Only complete positive proofs use the shared graph. Each rule still searches
@@ -373,7 +376,9 @@ On a domain-width failure it may
 retry a rule on all partitions of the projected roots by fields with no writers
 in the model. Preserve the representative root numbers. An undecided partition
 returns the whole obligation to stock, retains replayed findings, and reports
-`fast.ensure_fallback`. Incomplete coverage reports
+`fast.ensure_fallback`. Keep each rule's findings and completion independent.
+`--explain-work` names the rules that shared a graph attempt or stock search.
+Incomplete coverage reports
 `transition.ensure_not_checked` and prevents PASS. TLC decides state
 properties and leaves any remaining change-rule coverage incomplete.
 

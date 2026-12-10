@@ -475,7 +475,10 @@ def _domains(
             if new == previous:
                 continue
             if len(new) > DOMAIN_LIMIT:
-                return var, DomainTooWide(f"could not infer a small finite domain for {var[1]}")
+                return var, DomainTooWide(
+                    f"could not infer a small finite domain for {var[1]} "
+                    f"({len(new)} values, limit {DOMAIN_LIMIT})"
+                )
             fields[var] = new
             for dependent in watchers[var]:
                 if dependent not in pending:

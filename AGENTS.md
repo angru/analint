@@ -406,6 +406,10 @@ Narrow conditional effect domains only when the selector's reads, including
 slot presence, agree across the roots and no model action writes them. Use
 the same BDD condition masks as transition compilation. Include these fixed
 facts in operand-domain memo keys and keep both arms in slice dependencies.
+When local post-state bounds constrain a target, allow wider assignment
+results through nested conditional arms. Cap the admitted encoding after
+applying the bounds. Keep full values in the transition circuits for business
+checks before the state limit.
 If independent value sets exceed the domain cap on related integer updates,
 try a bounded stock search of the field's dependency slice with all writers
 and terminal locks. Use only a complete search for the encoding and retain

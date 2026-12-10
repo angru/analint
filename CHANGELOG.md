@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format is based on
   check, and batch scenario and flow output to reduce terminal rendering
   overhead. (#213)
 
+### Fixed
+
+- BDD domain inference applies local exploration bounds to the result of a
+  conditional assignment, allowing wider arithmetic results in its arms.
+  Transition defects remain visible before state filtering. (#214)
+
 ## [0.7.4] — 2026-12-10
 
 ### Changed

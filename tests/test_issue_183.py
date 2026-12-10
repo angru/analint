@@ -19,7 +19,7 @@ def _findings(result, code):
     return [f for f in result.exploration_findings if f.code == code]
 
 
-@pytest.mark.parametrize(("fee", "count", "engine"), [(500, 11, "bdd"), (7, 715, "stock")])
+@pytest.mark.parametrize(("fee", "count", "engine"), [(500, 11, "bdd"), (3, 1667, "stock")])
 def test_issue_reproduction(fee, count, engine, monkeypatch):
     # Keep the BDD-to-stock comparison independent of the optional SMT solver.
     monkeypatch.setitem(sys.modules, "analint.backends.fast.smt_relation", None)
@@ -85,8 +85,8 @@ def _model(steps, bound, *, bad=None, undefined=None, mutable=False):
 
 
 def test_immutable_partitions_keep_change_rule_symbolic_at_tiny_stock_budget():
-    # 501 and 455 cash values fit separately. Their union exceeds the domain cap.
-    spec = _model([10, 11], 5000)
+    # 1001 and 910 cash values fit separately. Their union exceeds the domain cap.
+    spec = _model([10, 11], 10_000)
     fast = validate_spec(spec, fast=True, max_states=1)
     assert fast.verdict == "PASS"
     assert not _findings(fast, Code.FAST_ENSURE_FALLBACK)

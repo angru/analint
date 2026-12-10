@@ -51,6 +51,7 @@ from .graph import (
     GraphRules,
     Transition,
     Witness,
+    _domain_width,
     _root_atom,
 )
 from .native import LimitReached, NativeUnavailable, ReplayError, RouteDeadline, Unsupported
@@ -82,10 +83,7 @@ def _check_root_domains(piece: Slice, roots: list[dict]) -> None:
             except Unsupported:
                 break
             if len(values) > DOMAIN_LIMIT:
-                raise DomainTooWide(
-                    f"initial values exceed the finite domain limit for {var[1]} "
-                    f"({len(values)} values, limit {DOMAIN_LIMIT})"
-                )
+                raise _domain_width(var, len(values))
 
 
 def _immutable_partitions(

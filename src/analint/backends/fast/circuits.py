@@ -80,7 +80,7 @@ COMPARE = {
     _Lt: operator.lt,
     _Lte: operator.le,
 }
-DOMAIN_LIMIT = 512
+DOMAIN_LIMIT = 1024
 PAIR_LIMIT = 150_000
 _COMPARISONS = ("__eq__", "__ne__", "__lt__", "__le__", "__gt__", "__ge__")
 _OPERATORS = (
@@ -125,14 +125,16 @@ class DomainTooWide(Unsupported):
     """A value set exceeded the finite-domain budget."""
 
 
+class TooManyPairs(Unsupported):
+    """Tabular arithmetic exceeded the operand-pair budget."""
+
+
 def _bounded(values: Iterable[Atom]) -> set[Atom]:
     result: set[Atom] = set()
     for value in values:
         result.add(value)
         if len(result) > DOMAIN_LIMIT:
-            raise DomainTooWide(
-                f"expression has at least {len(result)} values (limit {DOMAIN_LIMIT})"
-            )
+            raise DomainTooWide(f"{len(result):,} atoms exceeds the {DOMAIN_LIMIT:,}-atom limit")
     return result
 
 
@@ -171,9 +173,10 @@ def _arithmetic_values(
             for value in da:
                 result |= mask << (value // step)
             return (atom(lo_a + lo_b + i * step) for i in range(width + 1) if result >> i & 1)
-    pairs = len(left) * len(right)
-    if pairs > PAIR_LIMIT:
-        raise Unsupported(f"arithmetic domain requires {pairs} operand pairs (limit {PAIR_LIMIT})")
+    if (pairs := len(left) * len(right)) > PAIR_LIMIT:
+        raise TooManyPairs(
+            f"arithmetic inference needs {pairs:,} operand pairs (limit {PAIR_LIMIT:,})"
+        )
     return _pairs(left, right, fn, check)
 
 
@@ -220,11 +223,13 @@ def abstract(
                 bind_operand(node.operand, node.variable, ref), fields, check, select_arm=select_arm
             )
             if isinstance(node, _Sum):
-                result |= _bounded(_pairs(result, values, operator.add, check))
+                result |= _bounded(_arithmetic_values(result, values, operator.add, check))
             else:
                 result |= values
             if len(result) > DOMAIN_LIMIT:
-                raise Unsupported(f"aggregate has {len(result)} values (limit {DOMAIN_LIMIT})")
+                raise DomainTooWide(
+                    f"{type(node).__name__[1:]} has {len(result):,} atoms (limit {DOMAIN_LIMIT:,})"
+                )
         return result
     return {atom(node)}
 
@@ -265,10 +270,9 @@ class Circuits:
         return result
 
     def binary(self, left: Values, right: Values, fn: Callable[[Any, Any], Any]) -> Values:
-        pairs = len(left) * len(right)
-        if pairs > PAIR_LIMIT:
-            raise Unsupported(
-                f"arithmetic circuit requires {pairs} operand pairs (limit {PAIR_LIMIT})"
+        if (pairs := len(left) * len(right)) > PAIR_LIMIT:
+            raise TooManyPairs(
+                f"tabular circuit needs {pairs:,} operand pairs (limit {PAIR_LIMIT:,})"
             )
         key = None
         if fn in ARITHMETIC.values() and pairs >= 64:
@@ -360,9 +364,11 @@ class Circuits:
         if isinstance(node, _Lookup):
             return self.transform(self.operand(node.selector), node.value)
         if isinstance(node, _BinaryExpr) and type(node) in ARITHMETIC:
-            return self.binary(
-                self.operand(node.left), self.operand(node.right), ARITHMETIC[type(node)]
-            )
+            left, right = self.operand(node.left), self.operand(node.right)
+            try:
+                return self.binary(left, right, ARITHMETIC[type(node)])
+            except TooManyPairs as exc:
+                raise TooManyPairs(f"{node!r}: {exc}") from exc
         if isinstance(node, (_Count, _Sum, _Min, _Max)):
             return self.aggregate(node)
         return literal(node)

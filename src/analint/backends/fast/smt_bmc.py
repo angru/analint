@@ -25,7 +25,6 @@ from analint.validator.rule_checker import evaluate
 from analint.validator.slicing import Slice, SliceAnalysis, Var, _entity_cls
 from analint.validator.structural import _describe
 
-from .circuits import DOMAIN_LIMIT
 from .native import ReplayError, Unsupported
 
 if TYPE_CHECKING:
@@ -61,7 +60,7 @@ def _bounds(predicates: list) -> Iterator[tuple[Var, bool, int]]:
 
 
 def prefer_first(analysis: SliceAnalysis, piece: Slice) -> bool:
-    """Rank fine additive steps spanning more values than the BDD atom limit."""
+    """Rank fine additive steps spanning an expensive BDD encoding."""
     state_bounds = list(_bounds(analysis.spec.explore_states))
     for action in piece.actions:
         additive = [effect for effect in action.effect if isinstance(effect, (Add, Subtract))]
@@ -83,7 +82,8 @@ def prefer_first(analysis: SliceAnalysis, piece: Slice) -> bool:
             if (
                 type(lo) is int
                 and type(hi) is int
-                and any(hi - lo >= step * DOMAIN_LIMIT for step in _increment_values(effect.amount))
+                # This cost heuristic is independent of the hard inference limit.
+                and any(hi - lo >= step * 512 for step in _increment_values(effect.amount))
             ):
                 return True
     return False

@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Share BDD preparation and bounded stock exploration for compatible action
+  change rules. Report the shared work and retain independent findings. (#218)
 - Extend BDD frontier inference to integer self-updates, including conditional
   assignments and updates with multiple inputs. (#222)
 - Reuse compiled expressions, field references and transition plans within a

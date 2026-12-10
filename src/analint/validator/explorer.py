@@ -823,10 +823,10 @@ def _explore(
     store_edges: bool = True,
     projection: frozenset[Var] | None = None,
     *,
-    ensure: EnsurePlan | None = None,
+    ensures: tuple[tuple[EnsurePlan, dict[Code, Finding]], ...] = (),
 ) -> Exploration:
     exp = Exploration(store_edges=store_edges)
-    ensure_findings: dict[Code, Finding] = {}
+    ensure_action = ensures[0][0].action if ensures else None
     _, root_error = check_roots(spec, initial_ctxs)
     if root_error is not None:
         exp.report_once(Severity.ERROR, f"spec:{spec.id}", root_error, Code.CANONICAL_INITIAL_ERROR)
@@ -945,13 +945,16 @@ def _explore(
 
             post = result.post_context
             assert post is not None
-            if ensure is not None and action is ensure.action and len(ensure_findings) < 2:
-                finding = ensure.check(ctx, post)
-                if finding is not None and finding.code not in ensure_findings:
-                    origin = exp.origin(exp.keys[idx]) if len(initial_ctxs) > 1 else ""
-                    ensure_findings[finding.code] = ensure_witness(
-                        finding, action, exp._trace(idx), origin=origin
-                    )
+            if action is ensure_action:
+                for plan, found in ensures:
+                    if len(found) == 2:
+                        continue
+                    finding = plan.check(ctx, post)
+                    if finding is not None and finding.code not in found:
+                        origin = exp.origin(exp.keys[idx]) if len(initial_ctxs) > 1 else ""
+                        found[finding.code] = ensure_witness(
+                            finding, action, exp._trace(idx), origin=origin
+                        )
             if not action.effect:
                 # an accepted effectless action is a self-loop with its post held true
                 if store_edges:
@@ -1007,29 +1010,35 @@ def _explore(
                 keys if len(post) == len(keys) else tuple(post),
             )
 
-    exp.findings.extend(ensure_findings.values())
     if (work := current_work.get()) is not None:
         work.native(exp, max_states, projected=projection is not None, origin="built")
     return exp
 
 
-def explore_ensure(
+def explore_ensures(
     analysis: SliceAnalysis,
     piece: Slice,
     initials: list[dict],
     budget: int,
-    ensure: EnsurePlan,
-) -> tuple[list[Finding], bool]:
+    ensures: tuple[EnsurePlan, ...],
+) -> tuple[dict[int, dict[Code, Finding]], bool]:
     """Observe exact accepted edges before state interning or edge retention."""
     roots, numbers = analysis.project_roots(piece, initials)
+    findings: dict[int, dict[Code, Finding]] = {plan.index: {} for plan in ensures}
     exp = _explore(
-        analysis.sliced_spec(piece), roots, budget, numbers, store_edges=False, ensure=ensure
+        analysis.sliced_spec(piece),
+        roots,
+        budget,
+        numbers,
+        store_edges=False,
+        ensures=tuple((plan, findings[plan.index]) for plan in ensures),
     )
-    findings = [
-        f for f in exp.findings if f.code in (Code.ENSURE_VIOLATED, Code.ENSURE_EVALUATION_ERROR)
-    ]
     complete = not (
-        exp.capped or exp.excluded or any(f.code == Code.UNSUPPORTED_VALUE for f in exp.findings)
+        exp.capped
+        or exp.excluded
+        or any(
+            f.code in (Code.UNSUPPORTED_VALUE, Code.CANONICAL_INITIAL_ERROR) for f in exp.findings
+        )
     )
     return findings, complete
 

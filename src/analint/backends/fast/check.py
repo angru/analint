@@ -61,6 +61,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 ARENA_CACHE_BYTES = 512 * 1024**2
+CHANGE_RULE_BDD_SECONDS = 20.0
 _Result = TypeVar("_Result", QueryResult, InvariantResult)
 _GraphInputs = tuple[tuple, list[dict], list[int]]
 
@@ -807,11 +808,34 @@ class FastRun:
                 graph.summary = _summarize(graph)
         return graph.summary
 
-    def ensure_shared(
+    def ensure_rules(
         self,
         entries: list[tuple[EnsurePlan, Slice]],
         analysis: SliceAnalysis,
         initials: list[dict],
+        source: str,
+    ) -> dict[int, tuple[list[Finding], bool]]:
+        deadline = monotonic() + CHANGE_RULE_BDD_SECONDS
+        location = f"action:{entries[0][0].action.id}"
+        with measure_stage("change_rule", "bdd", location):
+            passed = self._ensure_shared(entries, analysis, initials, deadline)
+            results: dict[int, tuple[list[Finding], bool]] = {index: ([], True) for index in passed}
+            groups: dict[tuple, tuple[Slice, list[EnsurePlan]]] = {}
+            for plan, piece in entries:
+                if plan.index not in passed:
+                    groups.setdefault(piece.key, (piece, []))[1].append(plan)
+            for piece, plans in groups.values():
+                results.update(
+                    self._ensure_group(plans, analysis, piece, initials, source, deadline)
+                )
+        return results
+
+    def _ensure_shared(
+        self,
+        entries: list[tuple[EnsurePlan, Slice]],
+        analysis: SliceAnalysis,
+        initials: list[dict],
+        deadline: float,
     ) -> set[int]:
         """Prove compatible rules on one graph, leaving witnesses to their own slices."""
         fields = {piece.vars for _, piece in entries if piece.vars is not None}
@@ -846,7 +870,10 @@ class FastRun:
                 continue
             sample = group[0][1]
             merged = Slice(frozenset().union(*merged_fields), sample.actions, sample.invariants)
-            passed.update(self._prove_shared_ensures(group, analysis, merged, initials))
+            proved = self._prove_shared_ensures(group, analysis, merged, initials, deadline)
+            if (work := current_work.get()) is not None:
+                work.shared_rules("bdd", f"action:{group[0][0].action.id}", sorted(proved))
+            passed.update(proved)
         return passed
 
     def _prove_shared_ensures(
@@ -855,6 +882,7 @@ class FastRun:
         analysis: SliceAnalysis,
         merged: Slice,
         initials: list[dict],
+        deadline: float,
     ) -> set[int]:
         action = group[0][0].action
 
@@ -878,6 +906,7 @@ class FastRun:
             f"action:{action.id}",
             decide,
             whole=False,
+            probe=BDDAttempt(deadline, False),
             speculative=True,
         )
         return attempt[0] if attempt is not None else set()
@@ -900,24 +929,24 @@ class FastRun:
             (Code.ENSURE_EVALUATION_ERROR, bdd.both(enabled, bdd.either(yes, no) ^ 1)),
         )
 
-    def ensure(
+    def _ensure_group(
         self,
-        plan: EnsurePlan,
+        plans: list[EnsurePlan],
         analysis: SliceAnalysis,
         piece: Slice,
         initials: list[dict],
         source: str,
-    ) -> tuple[list[Finding], bool]:
-        action = plan.action
+        deadline: float,
+    ) -> dict[int, tuple[list[Finding], bool]]:
+        action = plans[0].action
         location = f"action:{action.id}"
         inputs = self._graph_inputs(analysis, piece, initials)
         multi_root = len(inputs[1]) > 1
+        work = current_work.get()
 
-        def decide(graph: Graph) -> list[tuple[Witness, Finding]]:
-            transition = self._ensure_transition(graph, action)
-            if not transition.gate:
-                return []
-            enabled = graph.bdd.both(graph.reached, transition.gate)
+        def witnesses(
+            graph: Graph, transition: Transition, enabled: int, plan: EnsurePlan
+        ) -> list[tuple[Witness, Finding]]:
             findings = []
             for code, target in self._ensure_targets(graph, transition, enabled, plan):
                 if not target:
@@ -936,59 +965,102 @@ class FastRun:
                 )
             return findings
 
-        probe = BDDAttempt(None, False)
-        attempt = self._run(
-            analysis, piece, initials, location, decide, whole=False, probe=probe, inputs=inputs
-        )
-        if attempt is not None:
-            return [finding for _, finding in attempt[0]], True
-        assert probe.failure is not None
-        failure = probe.failure
-        findings: dict[Code, Finding] = {}
-        if probe.failure_type is DomainTooWide:
-            partitions = _immutable_partitions(analysis, piece, inputs)
-            if partitions:
-                # Share one ordinary BDD time allowance across the retries.
-                probe.deadline = monotonic() + Route(Preference(), "auto").bdd_seconds
-                partition_failure = None
-                candidates = []
-                for partition in partitions:
-                    attempt = self._run(
-                        analysis,
-                        piece,
-                        initials,
-                        location,
-                        decide,
-                        whole=False,
-                        probe=probe,
-                        inputs=partition,
-                    )
-                    if attempt is None:
-                        partition_failure = partition_failure or probe.failure
+        def attempt(
+            group: list[EnsurePlan], graph_inputs: _GraphInputs
+        ) -> tuple[dict[int, list[tuple[Witness, Finding]]], dict[int, BDDAttempt]]:
+            checked: dict[int, list[tuple[Witness, Finding]]] = {}
+            failures: dict[int, BDDAttempt] = {}
+            probe = BDDAttempt(deadline, False)
+
+            def decide(graph: Graph) -> None:
+                transition = self._ensure_transition(graph, action)
+                enabled = graph.bdd.both(graph.reached, transition.gate)
+                for plan in group:
+                    if plan.index in checked or plan.index in failures:
+                        continue
+                    try:
+                        found = witnesses(graph, transition, enabled, plan) if enabled else []
+                        graph.bdd.ensure()
+                    except LimitReached:
+                        raise
+                    except (ReplayError, Unsupported, RecursionError) as exc:
+                        if isinstance(exc, ReplayError):
+                            self._warn(location, exc, strict=False)
+                        rule_probe = BDDAttempt(deadline, False)
+                        self._failed(rule_probe, exc)
+                        failures[plan.index] = rule_probe
                     else:
-                        candidates.extend(attempt[0])
-                # Preserve the shortest witness per failure kind across the union.
-                for _, finding in sorted(
-                    candidates, key=lambda pair: (len(pair[0].trace), pair[0].number)
-                ):
-                    findings.setdefault(finding.code, finding)
-                if partition_failure is None:
-                    return list(findings.values()), True
-                failure = partition_failure
-        message = f"{source}: ensures #{plan.index + 1} using stock: {failure[1]}"
+                        checked[plan.index] = found
+
+            if work is not None:
+                work.shared_rules("bdd", location, [plan.index for plan in group])
+            self._run(
+                analysis,
+                piece,
+                initials,
+                location,
+                decide,
+                whole=False,
+                probe=probe,
+                inputs=graph_inputs,
+            )
+            for plan in group:
+                if plan.index not in checked and plan.index not in failures:
+                    assert probe.failure is not None
+                    failures[plan.index] = probe
+            return checked, failures
+
+        candidates, failures = attempt(plans, inputs)
+        wide = [
+            plan
+            for plan in plans
+            if plan.index in failures and failures[plan.index].failure_type is DomainTooWide
+        ]
+        partitions = _immutable_partitions(analysis, piece, inputs) if wide else []
+        if partitions:
+            for plan in wide:
+                failures.pop(plan.index)
+            for partition in partitions:
+                checked, incomplete = attempt(wide, partition)
+                for index, found in checked.items():
+                    candidates.setdefault(index, []).extend(found)
+                for index, reason in incomplete.items():
+                    failures.setdefault(index, reason)
+
+        results = {}
+        for plan in plans:
+            found_by_code: dict[Code, Finding] = {}
+            for _, finding in sorted(
+                candidates.get(plan.index, ()),
+                key=lambda pair: (len(pair[0].trace), pair[0].number),
+            ):
+                found_by_code.setdefault(finding.code, finding)
+            failed = failures.get(plan.index)
+            if failed is not None:
+                assert failed.failure is not None
+                outcome, reason = failed.failure
+                if failed.failure_type is RouteDeadline:
+                    reason = f"{reason} ({CHANGE_RULE_BDD_SECONDS:g}s shared change-rule budget)"
+                self._report_ensure_fallback(location, source, plan.index, (outcome, reason))
+            results[plan.index] = (list(found_by_code.values()), failed is None)
+        return results
+
+    def _report_ensure_fallback(
+        self, location: str, source: str, index: int, failure: tuple[str, str]
+    ) -> None:
+        message = f"{source}: ensures #{index + 1} using stock: {failure[1]}"
         self.warnings.append(Finding(Severity.INFO, location, message, Code.FAST_ENSURE_FALLBACK))
         if (work := current_work.get()) is not None:
             work.change_rule_fallbacks.append(
                 {
                     "location": location,
                     "root_source": work.root_source,
-                    "rule": plan.index + 1,
+                    "rule": index + 1,
                     "outcome": failure[0],
                     "reason": failure[1],
                 }
             )
             print(f"analint: {location}: {message}", file=sys.stderr, flush=True)
-        return list(findings.values()), False
 
     def invariant(
         self,

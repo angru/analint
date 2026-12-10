@@ -42,7 +42,7 @@ from analint.validator.structural import scenario_lifecycle_findings, validate_s
 if TYPE_CHECKING:
     from analint.backends.fast.check import FastRun
     from analint.validator.explorer import Exploration
-    from analint.validator.slicing import SliceAnalysis
+    from analint.validator.slicing import Slice, SliceAnalysis
 
 
 def build_spec(path: Path, extra: Path | None = None) -> tuple[Spec | None, list, list[LoadError]]:
@@ -1048,11 +1048,12 @@ def _check_change_rules(
     sliced: bool,
     fast_run: FastRun | None,
 ) -> list[Finding]:
-    from analint.validator.explorer import explore_ensure
+    from analint.validator.explorer import explore_ensures
     from analint.validator.kernel import EnsurePlan
 
     work = current_work.get()
-    findings = []
+    runs_by_action = []
+    symbolic_jobs: dict[tuple, list[tuple[list[tuple[EnsurePlan, Slice]], list[dict], str]]] = {}
     for action in actions:
         runs: dict[tuple, tuple[str, list[dict] | None, int]] = {}
         for source, initials, budget, scope in root_runs:
@@ -1068,33 +1069,61 @@ def _check_change_rules(
             )
             for index, predicate in enumerate(action.ensures)
         ]
-        shared: dict[int, set[int]] = {}
-        for plan, piece in entries:
-            index = plan.index
-            reported: dict[Code, Finding] = {}
-            for source, initials, budget in runs.values():
-                if work is not None:
-                    work.phase = "change_rules"
-                    work.root_source = (
-                        "canonical" if work.portfolio and source == "canonical roots" else source
+        runs_by_action.append((action, entries, runs))
+        if fast_run is not None:
+            for key, (source, initials, _) in runs.items():
+                if initials is not None:
+                    symbolic_jobs.setdefault(key, []).append((entries, initials, source))
+
+    def report_phase(source: str) -> None:
+        if work is not None:
+            work.phase = "change_rules"
+            work.root_source = (
+                "canonical" if work.portfolio and source == "canonical roots" else source
+            )
+
+    # Keep graphs for a root set warm across actions. Finish symbolic work
+    # before any large stock fallback can occupy the checker.
+    symbolic = {}
+    if fast_run is not None:
+        for key, jobs in symbolic_jobs.items():
+            for entries, initials, source in jobs:
+                report_phase(source)
+                action = entries[0][0].action
+                symbolic[id(action), key] = fast_run.ensure_rules(
+                    entries, analysis, initials, source
+                )
+
+    findings = []
+    for action, entries, runs in runs_by_action:
+        location = f"action:{action.id}"
+        reported_by_rule: list[dict[Code, Finding]] = [{} for _ in entries]
+        for key, (source, initials, budget) in runs.items():
+            report_phase(source)
+            checked_by_rule = symbolic.pop((id(action), key), {})
+            stock_by_rule: dict[int, tuple[dict[Code, Finding], bool]] = {}
+            if initials is not None:
+                groups: dict[tuple, tuple[Slice, list[EnsurePlan]]] = {}
+                for plan, piece in entries:
+                    if not checked_by_rule.get(plan.index, ([], False))[1]:
+                        groups.setdefault(piece.key, (piece, []))[1].append(plan)
+                for piece, plans in groups.values():
+                    if work is not None:
+                        work.shared_rules("stock", location, [plan.index for plan in plans])
+                    with measure_stage("change_rule", "stock", location):
+                        stock, complete = explore_ensures(
+                            analysis, piece, initials, budget, tuple(plans)
+                        )
+                    stock_by_rule.update(
+                        (index, (found, complete)) for index, found in stock.items()
                     )
-                checked, complete = [], False
-                if initials is not None and fast_run is not None:
-                    key = id(initials)
-                    if index == 0 and len(entries) > 1:
-                        with measure_stage("change_rules_shared", "bdd", f"action:{action.id}"):
-                            shared[key] = fast_run.ensure_shared(entries, analysis, initials)
-                    if index in shared.get(key, ()):
-                        complete = True
-                    else:
-                        with measure_stage("change_rule", "bdd", f"action:{action.id}"):
-                            checked, complete = fast_run.ensure(
-                                plan, analysis, piece, initials, source
-                            )
-                if not complete and initials is not None:
-                    with measure_stage("change_rule", "stock", f"action:{action.id}"):
-                        stock, complete = explore_ensure(analysis, piece, initials, budget, plan)
-                    checked = [*stock, *checked]
+            for plan, _ in entries:
+                index = plan.index
+                reported = reported_by_rule[index]
+                checked, complete = checked_by_rule.get(index, ([], False))
+                if index in stock_by_rule:
+                    stock_findings, complete = stock_by_rule[index]
+                    checked = [*stock_findings.values(), *checked]
                 for finding in checked:
                     if finding.code not in reported:
                         reported[finding.code] = replace(
@@ -1103,10 +1132,11 @@ def _check_change_rules(
                 if not complete and Code.ENSURE_NOT_CHECKED not in reported:
                     reported[Code.ENSURE_NOT_CHECKED] = Finding(
                         Severity.WARNING,
-                        f"action:{action.id}",
+                        location,
                         f"{source}: ensures #{index + 1} coverage is incomplete",
                         Code.ENSURE_NOT_CHECKED,
                     )
+        for reported in reported_by_rule:
             findings.extend(reported.values())
     return findings
 

@@ -7,8 +7,8 @@ multi-input self-updates), shared change-rule work, and lower Python overhead (#
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.5
-its full `--locked` run passes in about 33 s (1533 scenarios, 28 queries,
-20 invariants, 239 flows, all BDD).
+its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
+20 invariants, 240 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 
 ## Current priorities (2026-12-06)

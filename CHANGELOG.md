@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Reuse compiled expressions, field references and transition plans within a
+  check, and batch scenario and flow output to reduce terminal rendering
+  overhead. (#213)
+
 ## [0.7.4] — 2026-12-10
 
 ### Changed

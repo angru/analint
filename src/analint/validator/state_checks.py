@@ -29,7 +29,8 @@ from analint.models.scope import (
     is_present,
 )
 from analint.reporter.base import Code, Finding, Severity
-from analint.validator.rule_checker import compile_predicate, evaluate
+from analint.validator.model_memo import memoized
+from analint.validator.rule_checker import compile_predicate
 from analint.validator.structural import _collect_field_refs, _describe
 
 
@@ -128,6 +129,11 @@ class InvariantPlan:
         return self._present_keys[1]
 
 
+@memoized
+def _fixture_invariant_plan(inv: Invariant) -> InvariantPlan:
+    return InvariantPlan(inv)
+
+
 def invariant_is_applicable(inv: Invariant, context: dict) -> bool:
     """An invariant is applicable in this state only when every referenced entity
     is present — its key is in the context and (for a Scope slot) not absent.
@@ -135,7 +141,7 @@ def invariant_is_applicable(inv: Invariant, context: dict) -> bool:
     The single source of truth for presence-aware applicability, shared by the
     scenario/flow state checks, the explorer's per-state check and the canonical
     invariant scanner, so they can never diverge (review 8cca900)."""
-    return InvariantPlan(inv).is_applicable(context)
+    return _fixture_invariant_plan(inv).is_applicable(context)
 
 
 def applicable_invariants(spec: Spec, context: dict) -> list:
@@ -148,19 +154,22 @@ def check_invariants(spec: Spec, context: dict, label: str) -> list[Finding]:
     means all hold. A violation or an evaluation error is a model defect."""
     findings: list[Finding] = []
     for inv in spec.invariants:
-        if not invariant_is_applicable(inv, context):
+        plan = _fixture_invariant_plan(inv)
+        if not plan.is_applicable(context):
             continue
-        text = inv.label or _describe(inv.expression)
         loc = f"invariant:{inv.id}"
         try:
-            if not evaluate(inv.expression, context):
-                findings.append(
-                    Finding(Severity.ERROR, loc, f"{label} failed: {text}", Code.INVARIANT_VIOLATED)
-                )
+            holds = plan.holds(context)
         except Exception as exc:
             findings.append(
                 Finding(
                     Severity.ERROR, loc, f"evaluation error: {exc}", Code.INVARIANT_EVALUATION_ERROR
                 )
             )
+        else:
+            if not holds:
+                text = inv.label or _describe(inv.expression)
+                findings.append(
+                    Finding(Severity.ERROR, loc, f"{label} failed: {text}", Code.INVARIANT_VIOLATED)
+                )
     return findings

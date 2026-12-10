@@ -45,6 +45,7 @@ from analint.models.scope import (
     present_instances,
 )
 from analint.models.value import is_literal_operand
+from analint.validator.model_memo import memoized
 
 Context = dict[Any, Any]
 
@@ -241,24 +242,28 @@ def evaluate(
 # takes (context, bindings).
 
 
+@memoized
 def compile_predicate(pred: Predicate) -> Any:
     """``f(context) -> bool``, equivalent to ``evaluate(pred, context)``."""
     compiled = _compile_pred(pred)
     return lambda ctx: compiled(ctx, {})
 
 
+@memoized
 def compile_ensure(pred: Predicate) -> Any:
     """Compile f(pre, post), keeping the ordinary evaluator's lazy semantics."""
     compiled = _compile_pred(pred)
     return lambda pre, post: compiled(_ChangeContext(post, _ChangeContext(pre)), {})
 
 
+@memoized
 def compile_operand(operand: Any) -> Any:
     """Compile a value expression, preserving resolve's fallback and errors."""
     compiled = _compile_operand(operand)
     return lambda ctx: compiled(ctx, {})
 
 
+@memoized
 def _compile_pred(pred: Any) -> Any:
     if isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
         left, right = _compile_operand(pred.left), _compile_operand(pred.right)
@@ -319,6 +324,7 @@ def _compile_pred(pred: Any) -> Any:
     return lambda ctx, b: evaluate(pred, ctx, b)
 
 
+@memoized
 def _compile_operand(operand: Any) -> Any:
     if isinstance(operand, _Old):
         inner = _compile_operand(operand.operand)

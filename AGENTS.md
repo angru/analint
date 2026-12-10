@@ -143,6 +143,14 @@ resolve(Sum/Min/Max/Count, context, bindings) → exhaustive finite aggregation
 evaluate(_Gte(a, b), context) → resolve(a) >= resolve(b)
 ```
 
+### Check preparation
+
+A prepared check shares compiled predicate and operand closures, static and
+all-present field references, and transition plans by declaration identity.
+A transition plan also depends on the active lifecycle list. Fixture invariant
+plans recompute applicability as presence changes. Each preparation owns its
+memo, so edits to declarations between runs are seen by the next check.
+
 ### Scenario execution order (scenario_runner.py)
 
 1. World invariants (skipped when `given` lacks the referenced entities) + `action.pre`

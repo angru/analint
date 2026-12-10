@@ -15,7 +15,9 @@ analint check . --strict
 ```
 
 Checks loading and structure, scenarios, flows, invariants and queries.
-The overall verdict includes all of these stages.
+The overall verdict includes all of these stages. Within a check, repeated uses
+of the same expressions and actions share preparation across scenarios, flows,
+and verification. Each invocation sees the current spec declarations.
 
 | Option | Meaning |
 | --- | --- |

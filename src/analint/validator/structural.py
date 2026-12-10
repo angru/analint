@@ -65,6 +65,7 @@ from analint.models.scope import (
 )
 from analint.models.value import is_literal_operand
 from analint.reporter.base import Code, Finding, Severity
+from analint.validator.model_memo import memoized
 from analint.validator.rule_checker import MissingInputError, compile_ensure, evaluate
 
 _COPY_HOOKS = frozenset(
@@ -729,6 +730,7 @@ def _check_emitted(assertion: Emitted, loc: str) -> list[Finding]:
     return findings
 
 
+@memoized
 def _needed_keys(action: Action) -> set[Any]:
     """Entity/Event context keys an action's predicates and effects reference."""
     keys: set[Any] = set()
@@ -1773,20 +1775,51 @@ def _known_absent(context: dict, instance: InstanceRef) -> bool:
     return instance in context and not is_present(context, instance)
 
 
-def _operand_refs(
+type FieldRefs = tuple[FieldDescriptor | InstanceField, ...]
+
+
+@memoized
+def _operand_refs(operand: Any) -> FieldRefs:
+    return tuple(_walk_operand_refs(operand))
+
+
+@memoized
+def _static_field_refs(pred: Predicate) -> FieldRefs:
+    return tuple(_walk_field_refs(pred))
+
+
+@memoized
+def _all_present_field_refs(pred: Predicate) -> FieldRefs:
+    return tuple(_walk_field_refs(pred, {}))
+
+
+def _collect_field_refs(pred: Predicate, context: dict | None = None) -> FieldRefs:
+    """Collect static references, or applicability references in a context.
+
+    Applicability excludes absent quantified members and leaves conditional arms
+    to the evaluator. Only context-independent walks are shared across states.
+    """
+    if context is None:
+        return _static_field_refs(pred)
+    if not context:
+        return _all_present_field_refs(pred)
+    return tuple(_walk_field_refs(pred, context))
+
+
+def _walk_operand_refs(
     operand: Any, context: dict | None = None
 ) -> list[FieldDescriptor | InstanceField]:
     """Field references inside an operand: a descriptor or an expression tree."""
     if isinstance(operand, _Old):
-        return _operand_refs(operand.operand, context)
+        return _walk_operand_refs(operand.operand, context)
     if isinstance(operand, BoolValue):
-        return _collect_field_refs(operand.predicate, context)
+        return _walk_field_refs(operand.predicate, context)
     if isinstance(operand, _If):
-        walk = _collect_field_refs if isinstance(operand.condition, Predicate) else _operand_refs
+        walk = _walk_field_refs if isinstance(operand.condition, Predicate) else _walk_operand_refs
         refs = walk(operand.condition, context)
         if context is None:
             for arm in operand.arms:
-                refs.extend(_operand_refs(arm))
+                refs.extend(_walk_operand_refs(arm))
         return refs
     if is_field_ref(operand):
         return [operand]
@@ -1796,7 +1829,7 @@ def _operand_refs(
             if context is not None and _known_absent(context, instance):
                 continue
             refs.extend(
-                _collect_field_refs(
+                _walk_field_refs(
                     bind_predicate(operand.predicate, operand.variable, instance), context
                 )
             )
@@ -1807,51 +1840,48 @@ def _operand_refs(
             if context is not None and _known_absent(context, instance):
                 continue
             refs.extend(
-                _operand_refs(bind_operand(operand.operand, operand.variable, instance), context)
+                _walk_operand_refs(
+                    bind_operand(operand.operand, operand.variable, instance), context
+                )
             )
         return refs
     if isinstance(operand, _Lookup):
-        return _operand_refs(operand.selector, context)
+        return _walk_operand_refs(operand.selector, context)
     if isinstance(operand, _BinaryExpr):
-        return _operand_refs(operand.left, context) + _operand_refs(operand.right, context)
+        return _walk_operand_refs(operand.left, context) + _walk_operand_refs(
+            operand.right, context
+        )
     return []
 
 
-def _collect_field_refs(
+def _walk_field_refs(
     pred: Predicate, context: dict | None = None
 ) -> list[FieldDescriptor | InstanceField]:
-    """Collect all static references, or only applicability references with a context.
-
-    Applicability excludes absent quantified members and leaves conditional arms
-    to the evaluator, where a missing read matters only on the chosen path.
-    """
     refs: list[FieldDescriptor | InstanceField] = []
     if isinstance(pred, (_And, _Or)):
         for e in pred.exprs:
-            refs.extend(_collect_field_refs(e, context))
+            refs.extend(_walk_field_refs(e, context))
     elif isinstance(pred, _Not):
-        refs.extend(_collect_field_refs(pred.expr, context))
+        refs.extend(_walk_field_refs(pred.expr, context))
     elif isinstance(pred, _Implies):
-        refs.extend(_collect_field_refs(pred.left, context))
-        refs.extend(_collect_field_refs(pred.right, context))
+        refs.extend(_walk_field_refs(pred.left, context))
+        refs.extend(_walk_field_refs(pred.right, context))
     elif isinstance(pred, (_ForAll, _Exists)):
         for instance in pred.variable.scope:
             if context is not None and _known_absent(context, instance):
                 continue
             refs.extend(
-                _collect_field_refs(
-                    bind_predicate(pred.predicate, pred.variable, instance), context
-                )
+                _walk_field_refs(bind_predicate(pred.predicate, pred.variable, instance), context)
             )
     elif isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
-        refs.extend(_operand_refs(pred.left, context))
-        refs.extend(_operand_refs(pred.right, context))
+        refs.extend(_walk_operand_refs(pred.left, context))
+        refs.extend(_walk_operand_refs(pred.right, context))
     elif isinstance(pred, _In):
-        refs.extend(_operand_refs(pred.operand, context))
+        refs.extend(_walk_operand_refs(pred.operand, context))
         for value in pred.values:
-            refs.extend(_operand_refs(value, context))
+            refs.extend(_walk_operand_refs(value, context))
     elif isinstance(pred, (_IsNull, _IsNotNull)):
-        refs.extend(_operand_refs(pred.operand, context))
+        refs.extend(_walk_operand_refs(pred.operand, context))
     elif isinstance(pred, _Present):
         pass
     return refs

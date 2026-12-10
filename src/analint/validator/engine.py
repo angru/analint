@@ -3,7 +3,7 @@ from __future__ import annotations
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from time import perf_counter
@@ -34,6 +34,7 @@ from analint.reporter.base import (
 )
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_stage, measure_work
+from analint.validator.model_memo import ModelMemo
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import Selection, SelectionError, select_checks
 from analint.validator.structural import scenario_lifecycle_findings, validate_structural
@@ -135,6 +136,7 @@ class PreparedModel:
     modules: list
     load_errors: list
     structural_findings: list[Finding]
+    memo: ModelMemo = field(default_factory=ModelMemo, repr=False, compare=False)
 
     @property
     def has_structural_errors(self) -> bool:
@@ -146,14 +148,13 @@ def prepare_model(path: Path, *, what_if: Path | None = None) -> PreparedModel:
     structural validation — the single model-preparation path for `validate` and
     the exploration service."""
     spec, modules, load_errors = build_spec(path, extra=what_if)
-    structural: list[Finding] = []
+    prepared = PreparedModel(spec, modules, load_errors, [])
     if spec is not None:
-        structural.extend(_unloaded_file_warnings(path, modules))
-        structural.extend(_orphan_warnings(spec, modules))
-        structural.extend(validate_structural(spec))
-    return PreparedModel(
-        spec=spec, modules=modules, load_errors=load_errors, structural_findings=structural
-    )
+        prepared.structural_findings.extend(_unloaded_file_warnings(path, modules))
+        prepared.structural_findings.extend(_orphan_warnings(spec, modules))
+        with prepared.memo.activate():
+            prepared.structural_findings.extend(validate_structural(spec))
+    return prepared
 
 
 def validate(
@@ -250,7 +251,9 @@ def validate_spec(
     run each time; no Spec is reconstructed and no declarations are mutated.
     Supply ``lock_entry`` to use an adjacent lock and ``write_lock=True`` to persist routes.
     """
-    prepared = PreparedModel(spec, [], [], validate_structural(spec))
+    prepared = PreparedModel(spec, [], [], [])
+    with prepared.memo.activate():
+        prepared.structural_findings.extend(validate_structural(spec))
     return _validate_prepared(
         prepared,
         scenario_ids=scenario_ids,
@@ -340,6 +343,7 @@ def _validate_prepared(
         fast = fast or locked or has_lock
     portfolio = bool(fast and can_route and spec is not None)
     with (
+        prepared.memo.activate(),
         measure_work(explain_work, portfolio=portfolio) as work,
         use_store(None) if cache else nullcontext(),
     ):

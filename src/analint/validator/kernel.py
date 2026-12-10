@@ -58,6 +58,7 @@ from analint.models.scope import (
     present_snapshot,
 )
 from analint.reporter.base import Code, Finding, Severity
+from analint.validator.model_memo import memoized
 from analint.validator.rule_checker import (
     compile_ensure,
     compile_operand,
@@ -205,6 +206,7 @@ def _unchanged_lifecycle_reads(
     return tuple(reads)
 
 
+@memoized
 def build_plan(action: Action, lifecycles: list[Lifecycle]) -> _Plan:
     """Compile the current declaration for one synchronous exploration.
 

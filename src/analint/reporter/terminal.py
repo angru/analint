@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 from collections import Counter
-from itertools import pairwise
+from collections.abc import Iterable, Iterator
+from itertools import batched, chain, pairwise
 
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape
 
 from analint.reporter.base import (
@@ -69,8 +70,7 @@ def report_terminal(
         console.print("  [dim]no scenarios found[/dim]")
     else:
         console.print("[bold]SCENARIOS[/bold]")
-        for sr in result.scenario_results:
-            _print_scenario(sr)
+        _print_fixture_rows(chain.from_iterable(map(_scenario_lines, result.scenario_results)))
 
     if result.exploration_findings:
         console.print()
@@ -114,8 +114,7 @@ def report_terminal(
     if result.flow_results:
         console.print()
         console.print("[bold]FLOWS[/bold]")
-        for fr in result.flow_results:
-            _print_flow(fr)
+        _print_fixture_rows(chain.from_iterable(map(_flow_lines, result.flow_results)))
 
     if result.invariant_results:
         console.print()
@@ -287,17 +286,26 @@ def _print_recovery(model: dict) -> None:
         )
 
 
-def _print_flow(fr: FlowResult) -> None:
+def _print_fixture_rows(lines: Iterable[str]) -> None:
+    # Let Rich wrap and style each row independently while rendering and
+    # flushing bounded batches. Plain output can skip regex highlighting
+    # because Rich discards those styles unless color or recording is enabled.
+    highlight = False if console.color_system is None and not console.record else None
+    for batch in batched(lines, 128):
+        console.print(Group(*(console.render_str(line, highlight=highlight) for line in batch)))
+
+
+def _flow_lines(fr: FlowResult) -> Iterator[str]:
     status = "[green]PASS[/green]" if fr.passed else "[red]FAIL[/red]"
     meta = f"({fr.actions_run} actions run)"
     label = f"{fr.flow_id} — {fr.flow_name}" if fr.flow_name else fr.flow_id
-    console.print(f"  {status}  {escape(label):<40} {meta}")
+    yield f"  {status}  {escape(label):<40} {meta}"
     if fr.trace:
-        console.print(f"         [dim]↳ {escape(' → '.join(fr.trace))}[/dim]")
+        yield f"         [dim]↳ {escape(' → '.join(fr.trace))}[/dim]"
     for f in fr.findings:
         fcolor = "green" if f.expected else "red" if f.severity == Severity.ERROR else "yellow"
         message = f"Expected refusal — {f.message}" if f.expected else f.message
-        console.print(f"         [{fcolor}]↳[/{fcolor}] {escape(message)}")
+        yield f"         [{fcolor}]↳[/{fcolor}] {escape(message)}"
 
 
 def _print_invariant(ir: InvariantResult) -> None:
@@ -314,19 +322,17 @@ def _print_invariant(ir: InvariantResult) -> None:
         console.print(f"         [{fcolor}]↳[/{fcolor}] {escape(f.message)}")
 
 
-def _print_scenario(sr: ScenarioResult) -> None:
+def _scenario_lines(sr: ScenarioResult) -> Iterator[str]:
     status = "[green]PASS[/green]" if sr.passed else "[red]FAIL[/red]"
     meta = f"({sr.rules_count} rules)"
-    console.print(f"  {status}  {escape(sr.scenario_id):<40} {meta}")
+    yield f"  {status}  {escape(sr.scenario_id):<40} {meta}"
     for f in sr.findings:
         if f.severity == Severity.ERROR:
-            console.print(f"         [red]↳[/red] {escape(f'[{f.location}]')} {escape(f.message)}")
+            yield f"         [red]↳[/red] {escape(f'[{f.location}]')} {escape(f.message)}"
         elif f.severity == Severity.WARNING:
-            console.print(
-                f"         [yellow]↳[/yellow] {escape(f'[{f.location}]')} {escape(f.message)}"
-            )
+            yield f"         [yellow]↳[/yellow] {escape(f'[{f.location}]')} {escape(f.message)}"
         elif f.severity == Severity.INFO:
-            console.print(f"         [dim]↳[/dim] {escape(f'[{f.location}]')} {escape(f.message)}")
+            yield f"         [dim]↳[/dim] {escape(f'[{f.location}]')} {escape(f.message)}"
 
 
 def _time_note(elapsed_ms: float | None) -> str:

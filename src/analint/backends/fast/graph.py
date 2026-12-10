@@ -49,6 +49,7 @@ from .circuits import (
     Atom,
     Circuits,
     DomainTooWide,
+    TooManyPairs,
     Values,
     _pairs,
     abstract,
@@ -57,9 +58,18 @@ from .circuits import (
 )
 from .native import BDD, LimitReached, ReplayError, RouteDeadline, Unsupported
 
+INFERENCE_SECONDS = 1.5
+
 
 class DomainInferenceTimeout(Unsupported):
     """Finite-domain inference ran out of time."""
+
+
+def _domain_width(var: Var, count: int) -> DomainTooWide:
+    return DomainTooWide(
+        f"could not infer a small finite domain for {var[1]} on {_entity_cls(var[0]).__name__}: "
+        f"{count:,} atoms exceeds the {DOMAIN_LIMIT:,}-atom limit"
+    )
 
 
 @dataclass
@@ -360,6 +370,18 @@ def _update_domain(
     return candidates
 
 
+def _is_translation(update: Update, fixed: dict[Var, Atom]) -> bool:
+    expression = update.expression
+    if not isinstance(expression, (_AddExpr, _SubExpr)):
+        return False
+    left, right = expression.left, expression.right
+    if not is_field_ref(left) or field_var(left) != update.variable:
+        return False
+    if is_field_ref(right):
+        return fixed.get(field_var(right), (type(None), None))[0] is int
+    return type(right) is int
+
+
 def _domains(
     library: Any,
     variables: list[Var],
@@ -371,19 +393,25 @@ def _domains(
     *,
     check_deadline: float | None = None,
 ) -> dict[Var, set[Atom]]:
-    deadline = monotonic() + 1.5
+    deadline = monotonic() + INFERENCE_SECONDS
+    subject = "root domains"
 
     def check() -> None:
         now = monotonic()
         if check_deadline is not None and check_deadline < deadline and now >= check_deadline:
-            raise RouteDeadline("BDD check deadline reached during finite domain inference")
+            raise RouteDeadline(f"BDD check deadline reached during inference for {subject}")
         if now >= deadline:
-            raise DomainInferenceTimeout("finite domain inference timed out")
+            raise DomainInferenceTimeout(
+                f"finite domain inference timed out for {subject} ({INFERENCE_SECONDS:g} s limit)"
+            )
 
     fields: dict[Var, set[Atom]] = {}
     for var in variables:
+        subject = f"{_entity_cls(var[0]).__name__}.{var[1]}"
         check()
         fields[var] = {_root_atom(root, var) for root in roots}
+        if len(fields[var]) > DOMAIN_LIMIT:
+            raise _domain_width(var, len(fields[var]))
     writers = [rule for rule in rules if rule.updates]
     outputs = {update.variable for rule in writers for update in rule.updates}
     dependencies = outputs.union(*(rule.circuit_reads for rule in writers))
@@ -428,19 +456,23 @@ def _domains(
             return 1
         return None
 
+    subject = "exploration state limits"
     state_bounds = _local_limits(spec.explore_states, check)
     jobs = []
     related = set()
     for rule in writers:
+        subject = rule.action.id
         source_bounds = _local_limits(rule.action.explore_pre, check)
-        jobs.extend((rule, update, source_bounds) for update in rule.updates)
+        jobs.extend(
+            (rule, update, source_bounds, _is_translation(update, fixed)) for update in rule.updates
+        )
         related.update(
             update.variable
             for update in rule.updates
             if len(rule.updates) > 1 or update.reads - {update.variable}
         )
     watchers: dict[Var, list[int]] = defaultdict(list)
-    for i, (_, update, _) in enumerate(jobs):
+    for i, (_, update, _, _) in enumerate(jobs):
         check()
         if update.variable not in fields:
             raise Unsupported("an effect changes the state layout")
@@ -449,38 +481,49 @@ def _domains(
         # A guard can grow the allowed subset only when an operand grows.
 
     def propagate(seeds: dict[Var, set[Atom]]) -> tuple[Var, DomainTooWide] | None:
+        nonlocal subject
         pending = set(range(len(jobs)))
         queue = deque(range(len(jobs)))
         while queue:
             check()
             i = queue.popleft()
             pending.remove(i)
-            rule, update, source_bounds = jobs[i]
+            rule, update, source_bounds, translation = jobs[i]
             var = update.variable
             if var in seeds or update.expression is _MISSING:
                 continue
-            operands = _narrow(
-                {dep: fields[dep] for dep in update.reads if dep in fields}, rule.action.pre, check
-            )
-            for dep in source_bounds.keys() & operands.keys():
-                operands[dep] = _limit_values(dep, operands[dep], source_bounds, check)
             previous = fields[var]
+            subject = f"{_entity_cls(var[0]).__name__}.{var[1]} in action {rule.action.id}"
+            # A translation distributes over union. Close it over each frontier
+            # once, keeping the exact atoms of every lattice and any holes.
+            close = translation and all(kind is int for kind, _ in previous)
+            inputs = {dep: fields[dep] for dep in update.reads if dep in fields}
+            new = previous.copy()
             try:
-                candidates = _update_domain(
-                    update, operands, state_bounds, check, fixed, select_arm
-                )
+                while True:
+                    operands = _narrow(inputs.copy(), rule.action.pre, check)
+                    for dep in source_bounds.keys() & operands.keys():
+                        operands[dep] = _limit_values(dep, operands[dep], source_bounds, check)
+                    candidates = _update_domain(
+                        update, operands, state_bounds, check, fixed, select_arm
+                    )
+                    frontier = candidates - new
+                    new.update(frontier)
+                    if len(new) > DOMAIN_LIMIT:
+                        return var, _domain_width(var, len(new))
+                    if not close or not frontier or any(kind is not int for kind, _ in frontier):
+                        break
+                    inputs[var] = frontier
             except DomainTooWide as exc:
-                return var, exc
-            new = previous | candidates
+                return var, DomainTooWide(f"{subject}: {exc}")
+            except TooManyPairs as exc:
+                raise TooManyPairs(f"{subject}, {update.expression!r}: {exc}") from exc
             if new == previous:
                 continue
-            if len(new) > DOMAIN_LIMIT:
-                return var, DomainTooWide(
-                    f"could not infer a small finite domain for {var[1]} "
-                    f"({len(new)} values, limit {DOMAIN_LIMIT})"
-                )
             fields[var] = new
             for dependent in watchers[var]:
+                if dependent == i and close and not frontier:
+                    continue
                 if dependent not in pending:
                     pending.add(dependent)
                     queue.append(dependent)
@@ -495,6 +538,7 @@ def _domains(
             raise error
         if analysis is None:
             analysis = SliceAnalysis(spec)
+        subject = f"correlated search for {_entity_cls(var[0]).__name__}.{var[1]}"
         piece = analysis.domain_slice(var)
         if piece.vars is None:
             raise error

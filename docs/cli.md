@@ -86,7 +86,7 @@ edges. If the slice search cannot finish within its budget or the encoding
 overflows, the portfolio follows its usual fallback rules.
 
 Single-field `explore_states` bounds can keep an assignment's encoded domain
-within 512 values even when an `If` arm's result is wider. The transition
+within 1,024 values even when an `If` arm's result is wider. The transition
 circuit still uses the full result for business checks before applying the
 state filter. Inference also limits ordinary arithmetic pair enumeration to
 150,000 operand pairs. It can infer larger integer sums and differences with
@@ -375,6 +375,15 @@ BDD coverage can reuse forward saturation when the encoded roots and
 state-changing transitions match. Each slice still checks its own action
 firings and transition defects. State counts describe recorded states. A graph
 can be partial because the budget ran out or actions were excluded.
+
+BDD inference follows integer translations from the values already known for a
+field, preserving gaps between grid points. It encodes up to 1,024 distinct
+values per state field and limits inferred arithmetic intermediates to the
+same size. When a state limit can narrow the final result of an update,
+inference filters that result before applying the field cap. Inference has
+1.5 seconds per graph build. Tabular arithmetic can enumerate at most 150,000
+operand pairs. JSON engine attempts report domain or pair counts and time limits
+when these budgets are exceeded.
 
 ### Explain slice dependencies
 

@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format is based on
 - Reuse compiled expressions, field references and transition plans within a
   check, and batch scenario and flow output to reduce terminal rendering
   overhead. (#213)
+- Infer bounded integer grids for BDD in one pass over newly discovered values.
+  Encode up to 1,024 atoms per field and report the field or expression and
+  exceeded limit when inference declines. (#215)
 
 ### Fixed
 

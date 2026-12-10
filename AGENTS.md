@@ -410,6 +410,11 @@ When local post-state bounds constrain a target, allow wider assignment
 results through nested conditional arms. Cap the admitted encoding after
 applying the bounds. Keep full values in the transition circuits for business
 checks before the state limit.
+Follow the new-value frontier for additive self-updates with a fixed integer
+step. Keep exact atoms across roots and guard or state-limit gaps. The BDD
+inference cap is 1,024 atoms and the budget is 1.5 s per graph. Declines
+identify the field or expression and the exceeded budget. SMT preflight
+keeps its independent 512-value routing threshold.
 If independent value sets exceed the domain cap on related integer updates,
 try a bounded stock search of the field's dependency slice with all writers
 and terminal locks. Use only a complete search for the encoding and retain

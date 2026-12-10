@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.4] — 2026-12-10
+
 ### Changed
 
 - FAST action coverage reuses finite-domain inference and forward saturation

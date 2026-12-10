@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.5] — 2026-12-10
+
 ### Changed
 
 - Share BDD preparation and bounded stock exploration for compatible action

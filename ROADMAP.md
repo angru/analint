@@ -1,12 +1,12 @@
 # analint roadmap
 
-**0.7.3** was published on 2026-12-09. It adds `If`, `Refused`, payload checks in `Emitted` and
-`check --explain-work`, and speeds up FAST safety slices and witness replay.
-[PyPI](https://pypi.org/project/analint/0.7.3/) · [Changelog](CHANGELOG.md)
+**0.7.4** was published on 2026-12-10. FAST action coverage reuses domain inference and forward
+saturation across BDD slices (#210).
+[PyPI](https://pypi.org/project/analint/0.7.4/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
-`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.2
-its full `--locked` run passes in about 46 s (1533 scenarios, 28 queries,
+`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.4
+its full `--locked` run passes in about 33 s (1533 scenarios, 28 queries,
 20 invariants, 239 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 

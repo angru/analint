@@ -12,6 +12,7 @@ from typing import Any
 
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
+from analint.models.enabled import _Enabled
 from analint.models.expr import (
     _AddExpr,
     _BinaryExpr,
@@ -51,6 +52,7 @@ from analint.models.quantifier import (
     bind_predicate,
 )
 from analint.models.scope import InstanceRef, field_context_key, is_field_ref
+from analint.validator.enabled import lower_enabled
 from analint.validator.slicing import PRESENT, Var
 
 from .native import BDD, Unsupported
@@ -402,6 +404,8 @@ class Circuits:
     def predicate(self, node: Any) -> Test:
         bdd = self.bdd
         bdd.ensure()
+        if isinstance(node, _Enabled):
+            return self.predicate(lower_enabled(node))
         if type(node) in COMPARE:
             return self.compare(
                 self.operand(node.left), self.operand(node.right), COMPARE[type(node)]

@@ -237,6 +237,43 @@ order cannot express a sequence. Two writes to one field are invalid. A slot
 cannot be created/deleted and also written by another effect in the same action.
 Use multiple actions in a flow when intermediate states matter.
 
+### Sibling action enabledness
+
+`Enabled(action, **params)` is a state predicate. It holds when a registered
+action can take a business transition from the state being checked. It checks
+the preconditions and terminal locks, evaluates simultaneous effects, and uses
+the resulting state for field constraints, lifecycle edges, postconditions and
+event payloads. A false postcondition makes the predicate false and still
+produces a defect if verification executes that transition. Evaluation errors
+remain errors. The predicate leaves the state and accumulated events intact.
+
+For an action family, each omitted parameter ranges over its finite domain.
+At least one binding admitted by the family's `where` must accept. A supplied
+parameter can be a domain value or a DSL expression evaluated in the current
+state. Unknown parameter names and out-of-domain literals are validation
+errors. An expression with no matching admitted binding makes the predicate
+false. Pass `action.bind(...)` to check a single concrete instance.
+
+```python
+from analint import AlwaysHolds, Enabled, Implies
+
+same_withdrawal_hold = AlwaysHolds(
+    Implies(
+        Enabled(transfer_converted),
+        Enabled(transfer_plain, amount=Quote.debited_usd),
+    )
+)
+```
+
+This checks that the converted path is available only when the plain path
+accepts the same amount. Use `Enabled` in invariants, queries, scenario and flow
+assertions, or action predicates. In an `ensures` rule,
+`Old(Enabled(action))` checks the source state. The probe ignores
+`explore_pre`, `Spec.explore_states`, and the tested action's `ensures` rules.
+References must be acyclic. This version supports actions with singleton
+effect targets. Actions with scoped effect targets or custom event constructors
+produce validation errors.
+
 ### Change rules
 
 Use `ensures` to check a property of each accepted execution of an action.

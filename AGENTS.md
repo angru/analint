@@ -124,6 +124,14 @@ Two predicate arms make `If` usable as a predicate, including in `Action.pre`.
 This form lowers to a comparison of the existing lazy `If` with `BoolValue` arms,
 so only the selected predicate runs and its evaluation errors propagate.
 
+`Enabled(action, **params)` lowers admitted finite bindings to existing
+predicate nodes for stock, BDD, SMT-BMC and TLC. It checks business acceptance
+from the current snapshot, including simultaneous effects and the resulting
+postconditions. Exploration limits and the probed action's change rules are
+outside this check. Validate action membership by identity and reject cyclic
+references and scoped effect targets. Slicing and cache identity follow the
+lowered reads, including locks, effects and payloads.
+
 `Action.ensures` checks accepted edges, with ordinary reads in the final
 post-state and `Old(expr)` reads in the pre-state. `Old` is legal only there.
 Evaluate both snapshots lazily without implicit applicability checks. Guard

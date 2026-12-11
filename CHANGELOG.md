@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Add `Enabled(action, **params)` to relate sibling actions using business
+  acceptance and finite parameter bindings. (#227)
+
 ## [0.7.5] — 2026-12-10
 
 ### Changed

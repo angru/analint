@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 from analint.models.action import Action
 from analint.models.contract import Contract
+from analint.models.enabled import _Enabled
 from analint.models.entity import Entity, all_fields
 from analint.models.event import Event
 from analint.models.flow import Flow
@@ -100,18 +102,7 @@ class Spec(BaseModel):
         listed objects reference (research/35 R2). Additive: explicit lists
         keep their order, derived objects are appended. Behaviour is never
         derived."""
-        roots = [
-            self.initial,
-            self.explore_states,
-            self.scopes,
-            self.invariants,
-            self._declared_actions,
-            self.actions,
-            self.flows,
-            self.scenarios,
-            self.queries,
-        ]
-        entities, events, scopes = _referenced_model(roots)
+        entities, events, scopes = _referenced_model(self.reference_roots())
         self.entities = _deduplicate_by_identity([*self.entities, *entities])
         self.events = _deduplicate_by_identity([*self.events, *events])
         self.scopes = _deduplicate_by_identity([*self.scopes, *scopes])
@@ -127,6 +118,19 @@ class Spec(BaseModel):
             ]
         )
 
+    def reference_roots(self) -> list[Any]:
+        return [
+            self.initial,
+            self.explore_states,
+            self.scopes,
+            self.invariants,
+            self._declared_actions,
+            self.actions,
+            self.flows,
+            self.scenarios,
+            self.queries,
+        ]
+
 
 Spec.model_rebuild()
 
@@ -138,7 +142,6 @@ def _referenced_model(roots: list[Any]) -> tuple[list[type], list[type], list[Sc
     entities: list[type] = []
     events: list[type] = []
     scopes: list[Scope] = []
-    seen: set[int] = set()
 
     def add_type(cls: type) -> None:
         if issubclass(cls, Event):
@@ -146,32 +149,46 @@ def _referenced_model(roots: list[Any]) -> tuple[list[type], list[type], list[Sc
         elif issubclass(cls, Entity):
             entities.append(cls)
 
+    for obj in model_nodes(roots):
+        if isinstance(obj, type):
+            add_type(obj)
+        elif isinstance(obj, Scope):
+            scopes.append(obj)
+            entities.append(obj.entity_cls)
+        elif isinstance(obj, FieldDescriptor):
+            add_type(obj.entity_cls)
+        elif isinstance(obj, (Entity, Event)):
+            add_type(type(obj))
+    return (
+        _deduplicate_by_identity(entities),
+        _deduplicate_by_identity(events),
+        _deduplicate_by_identity(scopes),
+    )
+
+
+def model_nodes(roots: list[Any]) -> Iterator[Any]:
+    """Visit declared model contents once, following operands and references."""
+    from analint.models.entity import FieldDescriptor
+
+    seen: set[int] = set()
     stack = list(reversed(roots))
     while stack:
         obj = stack.pop()
         if obj is None or isinstance(obj, (str, int, float, bool)) or id(obj) in seen:
             continue
         seen.add(id(obj))
-        if isinstance(obj, type):
-            add_type(obj)
+        yield obj
+        if isinstance(obj, (type, Scope, FieldDescriptor)):
             continue
-        if isinstance(obj, Scope):
-            scopes.append(obj)
-            entities.append(obj.entity_cls)
-            continue
-        if isinstance(obj, FieldDescriptor):
-            add_type(obj.entity_cls)
-            continue
-        if isinstance(obj, Event):
-            add_type(type(obj))
-            stack.extend(reversed(list(obj.__dict__.values())))
-            continue
-        if isinstance(obj, Entity):
-            add_type(type(obj))
-            # a scoped snapshot carries its InstanceRef; field values are data
-            stack.append(obj.__dict__.get("_analint_instance_ref"))
-            continue
-        if isinstance(obj, dict):
+        if isinstance(obj, _Enabled):
+            # Action membership is explicit. Only the binding expressions are
+            # children here; the action is visited through its declaration.
+            children = list(obj.bindings.values())
+        elif isinstance(obj, Event):
+            children = list(obj.__dict__.values())
+        elif isinstance(obj, Entity):
+            children = [obj.__dict__.get("_analint_instance_ref")]
+        elif isinstance(obj, dict):
             children: list[Any] = [*obj.keys(), *obj.values()]
         elif isinstance(obj, (list, tuple, set, frozenset)):
             children = list(obj)
@@ -183,11 +200,6 @@ def _referenced_model(roots: list[Any]) -> tuple[list[type], list[type], list[Sc
         else:
             continue
         stack.extend(reversed(children))
-    return (
-        _deduplicate_by_identity(entities),
-        _deduplicate_by_identity(events),
-        _deduplicate_by_identity(scopes),
-    )
 
 
 def _deduplicate_by_identity(objects: list[Any]) -> list[Any]:

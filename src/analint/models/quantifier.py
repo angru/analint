@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
+from analint.models.enabled import _Enabled
 from analint.models.entity import all_fields
 from analint.models.expr import Expr, _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
@@ -235,6 +236,14 @@ def Max(variable: Bound, operand: Any) -> _Max:
 
 def bind_predicate(pred: Predicate, variable: Bound, instance: InstanceRef) -> Predicate:
     """Substitute one Bound variable with a concrete InstanceRef."""
+    if isinstance(pred, _Enabled):
+        return _Enabled(
+            pred.action,
+            {
+                name: bind_operand(value, variable, instance)
+                for name, value in pred.bindings.items()
+            },
+        )
     if isinstance(pred, (_And, _Or)):
         return type(pred)(exprs=[bind_predicate(expr, variable, instance) for expr in pred.exprs])
     if isinstance(pred, _Not):

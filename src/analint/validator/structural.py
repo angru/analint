@@ -13,6 +13,7 @@ from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
+from analint.models.enabled import _Enabled
 from analint.models.entity import Entity, FieldDescriptor, all_fields
 from analint.models.event import Event
 from analint.models.expr import _AddExpr, _BinaryExpr, _FloorDivExpr, _MulExpr, _SubExpr, expr_op
@@ -51,7 +52,7 @@ from analint.models.quantifier import (
     bind_operand,
     bind_predicate,
 )
-from analint.models.root import Spec
+from analint.models.root import Spec, model_nodes
 from analint.models.scenario import Expect, Scenario
 from analint.models.scope import (
     ContextKey,
@@ -65,6 +66,7 @@ from analint.models.scope import (
 )
 from analint.models.value import is_literal_operand
 from analint.reporter.base import Code, Finding, Severity
+from analint.validator.enabled import EnabledError, lower_enabled
 from analint.validator.model_memo import memoized
 from analint.validator.rule_checker import MissingInputError, compile_ensure, evaluate
 
@@ -107,8 +109,34 @@ def check_entity_hooks(spec: Spec) -> list[Finding]:
     return findings
 
 
+def check_enabled_references(spec: Spec, *extra: Predicate) -> list[Finding]:
+    registered = {id(action) for action in (*spec.actions, *spec._declared_actions)}
+    findings = []
+    for node in model_nodes([*spec.reference_roots(), *extra]):
+        if not isinstance(node, _Enabled):
+            continue
+        loc = f"action:{getattr(node.action, 'id', '') or '?'}"
+        if isinstance(node.action, Action) and id(node.action) not in registered:
+            findings.append(
+                Finding(
+                    Severity.ERROR,
+                    loc,
+                    f"{_describe(node)} refers to an unregistered action",
+                    Code.UNREGISTERED,
+                )
+            )
+            continue
+        try:
+            lower_enabled(node)
+        except EnabledError as exc:
+            findings.append(Finding(Severity.ERROR, loc, str(exc), Code.INVALID_ENTRY))
+    return findings
+
+
 def validate_structural(spec: Spec) -> list[Finding]:
     findings = check_entity_hooks(spec)
+    if enabled_findings := check_enabled_references(spec):
+        return [*findings, *enabled_findings]
 
     def err(code: Code, loc: str, msg: str) -> Finding:
         return Finding(Severity.ERROR, loc, msg, code)
@@ -1392,7 +1420,10 @@ def _check_pred_nodes(
                 Code.INVALID_ENTRY,
             )
         ]
-    if isinstance(pred, (_And, _Or)):
+    if isinstance(pred, _Enabled):
+        for value in pred.bindings.values():
+            findings.extend(_check_operand_nodes(value, bound, loc, allow_old=allow_old))
+    elif isinstance(pred, (_And, _Or)):
         for e in pred.exprs:
             findings.extend(_check_pred_nodes(e, loc, bound, allow_old=allow_old))
     elif isinstance(pred, _Not):
@@ -1659,7 +1690,10 @@ def _check_quantifier_scopes(
     loc: str,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    if isinstance(pred, (_And, _Or)):
+    if isinstance(pred, _Enabled):
+        for value in pred.bindings.values():
+            findings.extend(_check_operand_scopes(value, spec_scopes, loc))
+    elif isinstance(pred, (_And, _Or)):
         for expr in pred.exprs:
             findings.extend(_check_quantifier_scopes(expr, spec_scopes, loc))
     elif isinstance(pred, _Not):
@@ -1858,7 +1892,11 @@ def _walk_field_refs(
     pred: Predicate, context: dict | None = None
 ) -> list[FieldDescriptor | InstanceField]:
     refs: list[FieldDescriptor | InstanceField] = []
-    if isinstance(pred, (_And, _Or)):
+    if isinstance(pred, _Enabled):
+        # Candidate-local reads belong to evaluation, as with the arms of If.
+        if context is None:
+            refs.extend(_walk_field_refs(lower_enabled(pred)))
+    elif isinstance(pred, (_And, _Or)):
         for e in pred.exprs:
             refs.extend(_walk_field_refs(e, context))
     elif isinstance(pred, _Not):
@@ -2008,6 +2046,10 @@ def _describe_operand(op: Any) -> str:
 
 
 def _describe(pred: Predicate) -> str:
+    if isinstance(pred, _Enabled):
+        args = [getattr(pred.action, "id", None) or getattr(pred.action, "name", None) or "?"]
+        args.extend(f"{name}={_describe_operand(value)}" for name, value in pred.bindings.items())
+        return f"Enabled({', '.join(args)})"
     if isinstance(pred, _Eq):
         if pred.right is True:
             left = pred.left

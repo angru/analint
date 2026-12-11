@@ -33,7 +33,7 @@ witness edge (review 535ecb8).
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from copyreg import dispatch_table
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
@@ -43,10 +43,10 @@ from types import GetSetDescriptorType
 from typing import Any
 
 from analint.models.action import Action
-from analint.models.effect import Add, Create, Delete, Set, Subtract
+from analint.models.effect import Add, Create, Delete, Set, Subtract, effect_operand
 from analint.models.entity import Entity, EntityMeta, FieldDescriptor, FieldSpec, all_fields
-from analint.models.expr import _AddExpr, _SubExpr
 from analint.models.lifecycle import Lifecycle
+from analint.models.predicate import Predicate
 from analint.models.root import Spec
 from analint.models.scope import (
     Absent,
@@ -168,10 +168,7 @@ def _has_plain_copy(cls: type) -> bool:
 
 
 def _compile_effect_value(effect: Set | Add | Subtract) -> Any:
-    if isinstance(effect, Set):
-        return compile_operand(effect.value)
-    expr = _AddExpr if isinstance(effect, Add) else _SubExpr
-    return compile_operand(expr(effect.field, effect.amount))
+    return compile_operand(effect_operand(effect))
 
 
 def _unchanged_lifecycle_reads(
@@ -204,6 +201,20 @@ def _unchanged_lifecycle_reads(
             )
             reads.append((key, lc.field_name, reflexive))
     return tuple(reads)
+
+
+def pre_presence_requirements(
+    action: Action,
+) -> Iterator[tuple[Predicate, tuple[tuple[InstanceRef, bool], ...]]]:
+    """Presence checks performed immediately before each explicit guard."""
+    asserted = set().union(*(_asserted_present(pred) for pred in action.pre))
+    declared = asserted | _implied_effect_present(action)
+    for pred in action.pre:
+        needed = {ref.instance for ref in _unguarded_scoped_reads(pred)} & declared
+        yield (
+            pred,
+            tuple((slot, slot in asserted) for slot in sorted(needed, key=context_key_label)),
+        )
 
 
 @memoized
@@ -252,29 +263,18 @@ def build_plan(action: Action, lifecycles: list[Lifecycle]) -> _Plan:
     lifecycle_checks = tuple(
         lc for lc in lifecycles if lc._entity_cls is None or lc._entity_cls in touched_types
     )
-    asserted_pre = set().union(*(_asserted_present(pred) for pred in action.pre))
-    declared_present = asserted_pre | _implied_effect_present(action)
-    guards = []
-    for pred in action.pre:
-        needed = {
-            ref.instance
-            for ref in _unguarded_scoped_reads(pred)
-            if ref.instance in declared_present
-        }
-        prereqs = tuple(
-            (slot, slot in asserted_pre) for slot in sorted(needed, key=context_key_label)
+    guards = tuple(
+        (
+            pred,
+            frozenset(field_context_key(r) for r in _collect_field_refs(pred, {})),
+            prereqs,
+            compile_predicate(pred),
         )
-        guards.append(
-            (
-                pred,
-                frozenset(field_context_key(r) for r in _collect_field_refs(pred, {})),
-                prereqs,
-                compile_predicate(pred),
-            )
-        )
+        for pred, prereqs in pre_presence_requirements(action)
+    )
 
     return _Plan(
-        guards=tuple(guards),
+        guards=guards,
         touched=touched,
         creates=tuple(creates),
         deletes=tuple(deletes),

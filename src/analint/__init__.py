@@ -6,6 +6,7 @@ from analint.models.boolean import BoolValue
 from analint.models.conditional import If
 from analint.models.contract import Contract
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
+from analint.models.enabled import Enabled
 from analint.models.entity import Entity, Field
 from analint.models.event import Event
 from analint.models.flow import Assert, Emitted, Flow, Refused
@@ -57,6 +58,7 @@ __all__ = [
     "Event",
     # constraints
     "Predicate",
+    "Enabled",
     "Invariant",
     "Initial",
     "Bound",

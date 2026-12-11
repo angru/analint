@@ -4,6 +4,7 @@ from typing import Any
 
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
+from analint.models.enabled import _Enabled
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr, floor_divide
 from analint.models.key import Key
 from analint.models.lookup import _Lookup
@@ -45,6 +46,7 @@ from analint.models.scope import (
     present_instances,
 )
 from analint.models.value import is_literal_operand
+from analint.validator.enabled import lower_enabled
 from analint.validator.model_memo import memoized
 
 Context = dict[Any, Any]
@@ -180,6 +182,8 @@ def evaluate(
     bindings: dict[Bound, Any] | None = None,
 ) -> bool:
     bindings = bindings or {}
+    if isinstance(pred, _Enabled):
+        return evaluate(lower_enabled(pred), context, bindings)
     if isinstance(pred, _Eq):
         return resolve(pred.left, context, bindings) == resolve(pred.right, context, bindings)
     if isinstance(pred, _Ne):
@@ -265,6 +269,8 @@ def compile_operand(operand: Any) -> Any:
 
 @memoized
 def _compile_pred(pred: Any) -> Any:
+    if isinstance(pred, _Enabled):
+        return _compile_pred(lower_enabled(pred))
     if isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
         left, right = _compile_operand(pred.left), _compile_operand(pred.right)
         if isinstance(pred, _Eq):

@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from analint.models.expr import _AddExpr, _SubExpr
+
 if TYPE_CHECKING:
     from analint.models.scope import FieldRef, InstanceRef
 
@@ -39,6 +41,14 @@ class Add(Effect):
 
     field: FieldRef
     amount: Amount
+
+
+def effect_operand(effect: Set | Add | Subtract) -> Any:
+    """The pre-state operand for a field write."""
+    if isinstance(effect, Set):
+        return effect.value
+    op = _AddExpr if isinstance(effect, Add) else _SubExpr
+    return op(effect.field, effect.amount)
 
 
 class Create(Effect):

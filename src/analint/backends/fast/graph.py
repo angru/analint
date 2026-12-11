@@ -14,10 +14,9 @@ from weakref import ReferenceType, ref
 
 from analint.models.action import Action
 from analint.models.conditional import _If
-from analint.models.effect import Add, Create, Delete, Set, Subtract
+from analint.models.effect import Add, Create, Delete, Set, Subtract, effect_operand
 from analint.models.entity import _MISSING, FieldSpec, all_fields
 from analint.models.event import Event as ModelEvent
-from analint.models.expr import _AddExpr, _SubExpr
 from analint.models.invariant import Invariant
 from analint.models.predicate import Predicate, _And, _BinaryComparison, _Implies, _In
 from analint.models.root import Spec
@@ -180,12 +179,7 @@ def _updates(action: Action) -> list[Update]:
         if isinstance(effect, (Set, Add, Subtract)):
             var = field_var(effect.field)
             desc = all_fields(_entity_cls(var[0]))[var[1]]
-            if isinstance(effect, Set):
-                expression = effect.value
-            else:
-                op = _AddExpr if isinstance(effect, Add) else _SubExpr
-                expression = op(effect.field, effect.amount)
-            writes.append(Update(var, expression, desc.spec))
+            writes.append(Update(var, effect_operand(effect), desc.spec))
         elif not isinstance(effect, (Create, Delete)):
             raise Unsupported(f"unsupported effect {type(effect).__name__}")
     for effect in action.effect:

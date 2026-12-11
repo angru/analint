@@ -35,6 +35,7 @@ from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Create, Delete
+from analint.models.enabled import _Enabled
 from analint.models.entity import _MISSING, FieldDescriptor, FieldSpec, all_fields
 from analint.models.invariant import Invariant
 from analint.models.key import Key
@@ -46,6 +47,7 @@ from analint.models.root import Spec
 from analint.models.scope import InstanceField, InstanceRef, Scope, context_key_label
 from analint.reporter.base import Code, Finding, Severity
 from analint.validator import explorer
+from analint.validator.enabled import lower_enabled
 from analint.validator.exploration_work import current_work
 from analint.validator.explorer import Exploration
 
@@ -201,6 +203,8 @@ def _canon(obj: Any, classes: dict[str, type]) -> Any:
             ),
             [_value(t, classes) for t in obj.terminal],
         ]
+    if isinstance(obj, _Enabled):
+        return ["enabled", _canon(lower_enabled(obj), classes)]
     if type(obj) in _CANON_DATACLASSES:
         # predicate/expression/effect nodes, Invariant, FieldSpec
         return [

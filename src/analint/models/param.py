@@ -27,6 +27,7 @@ node, not a host-language loop (research/15 — the factory-function smell).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from itertools import product
 from typing import TYPE_CHECKING, Any
 from weakref import ref
@@ -34,6 +35,7 @@ from weakref import ref
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
+from analint.models.enabled import _Enabled
 from analint.models.entity import FieldDescriptor
 from analint.models.expr import Expr, _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.key import Key
@@ -295,6 +297,10 @@ def _resolve(operand: Any, binding: Binding) -> Any:
 
 
 def _subst_pred(pred: Predicate, binding: Binding) -> Predicate:
+    if isinstance(pred, _Enabled):
+        return _Enabled(
+            pred.action, {name: _resolve(v, binding) for name, v in pred.bindings.items()}
+        )
     if isinstance(pred, (_And, _Or)):
         return type(pred)(exprs=[_subst_pred(e, binding) for e in pred.exprs])
     if isinstance(pred, _Not):
@@ -377,7 +383,7 @@ def _where_holds(action: Action, binding: Binding) -> bool:
     predicates = [_subst_pred(where, binding) for where in action.where]
     if any(_contains_present(predicate) for predicate in predicates):
         raise TypeError(
-            f"action '{action.id or action.name}': Present(...) is state-dependent "
+            f"action '{action.id or action.name}': Present(...) is state-dependent, as is Enabled(...) "
             f"and cannot be used in where=; put it in pre="
         )
     for predicate in predicates:
@@ -393,7 +399,7 @@ def _where_holds(action: Action, binding: Binding) -> bool:
 
 
 def _contains_present(pred: Predicate) -> bool:
-    if isinstance(pred, _Present):
+    if isinstance(pred, (_Present, _Enabled)):
         return True
     if isinstance(pred, (_And, _Or)):
         return any(_contains_present(expr) for expr in pred.exprs)
@@ -435,8 +441,6 @@ def _operand_contains_present(operand: Any) -> bool:
 
 def bind_action(action: Action, binding: Binding) -> Action:
     """One concrete instance of a parameterized action for an explicit binding."""
-    from analint.models.action import Action
-
     declared = {p.name: p for p in action.params}
     if set(binding) != set(declared):
         raise TypeError(
@@ -460,20 +464,7 @@ def bind_action(action: Action, binding: Binding) -> Action:
     # editable. A fingerprint would need to track every such semantic input.
     # Build completely before refreshing an existing object, so errors cannot
     # leave a partially updated action in a scenario or a Spec.
-    concrete = Action(
-        id=f"{action.id}({_suffix(key)})" if action.id else "",
-        name=action.name,
-        description=action.description,
-        family=action.id,
-        pre=[_subst_pred(p, binding) for p in action.pre],
-        explore_pre=[_subst_pred(p, binding) for p in action.explore_pre],
-        post=[_subst_pred(p, binding) for p in action.post],
-        ensures=[_subst_pred(p, binding) for p in action.ensures],
-        effect=[_subst_effect(e, binding) for e in action.effect],
-        emits=[_subst_emit(e, binding) for e in action.emits],
-        tags=list(action.tags),
-    )
-    concrete._bindings = dict(binding)
+    concrete = instantiate_action(action, binding)
     memo = _bound_actions(action)
     cached = memo.get(key)
     if cached is not None:
@@ -498,6 +489,26 @@ def bind_action(action: Action, binding: Binding) -> Action:
     return concrete
 
 
+def instantiate_action(action: Action, binding: Binding) -> Action:
+    from analint.models.action import Action
+
+    concrete = Action(
+        id=f"{action.id}({_suffix(_binding_key(action, binding))})" if action.id else "",
+        name=action.name,
+        description=action.description,
+        family=action.id,
+        pre=[_subst_pred(p, binding) for p in action.pre],
+        explore_pre=[_subst_pred(p, binding) for p in action.explore_pre],
+        post=[_subst_pred(p, binding) for p in action.post],
+        ensures=[_subst_pred(p, binding) for p in action.ensures],
+        effect=[_subst_effect(e, binding) for e in action.effect],
+        emits=[_subst_emit(e, binding) for e in action.emits],
+        tags=list(action.tags),
+    )
+    concrete._bindings = dict(binding)
+    return concrete
+
+
 def _suffix(key: tuple) -> str:
     return ", ".join(f"{name}={_label(value)}" for name, value in key[1])
 
@@ -517,15 +528,16 @@ def refresh_bound_ids(action: Action) -> None:
         _refresh_bound_id(action, key, bound)
 
 
+def admitted_bindings(action: Action) -> Iterator[Binding]:
+    names = [p.name for p in action.params]
+    for combo in product(*(p.domain for p in action.params)):
+        binding = dict(zip(names, combo, strict=True))
+        if _where_holds(action, binding):
+            yield binding
+
+
 def expand_action(action: Action) -> list[Action]:
     """All concrete instances of a parameterized action (where-filtered)."""
     if not action.params:
         return [action]
-    names = [p.name for p in action.params]
-    out: list[Action] = []
-    for combo in product(*(p.domain for p in action.params)):
-        binding = dict(zip(names, combo, strict=True))
-        if not _where_holds(action, binding):
-            continue
-        out.append(bind_action(action, binding))
-    return out
+    return [bind_action(action, binding) for binding in admitted_bindings(action)]

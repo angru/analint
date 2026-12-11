@@ -39,7 +39,8 @@ from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
-from analint.models.entity import FieldDescriptor, all_fields
+from analint.models.enabled import _Enabled
+from analint.models.entity import EntityMeta, FieldDescriptor, all_fields
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
 from analint.models.invariant import Invariant
 from analint.models.key import Key
@@ -74,6 +75,7 @@ from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable,
 from analint.models.root import Query, Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label, is_present
 from analint.models.value import is_literal_operand
+from analint.validator.enabled import lower_enabled
 from analint.validator.kernel import Outcome, _has_plain_copy, step
 from analint.validator.rule_checker import evaluate
 
@@ -96,7 +98,9 @@ def _slots(variable: Bound) -> list[InstanceRef]:
 
 
 def _pred_vars(pred: Any, out: set[Var]) -> None:
-    if isinstance(pred, (_And, _Or)):
+    if isinstance(pred, _Enabled):
+        _pred_vars(lower_enabled(pred), out)
+    elif isinstance(pred, (_And, _Or)):
         for expr in pred.exprs:
             _pred_vars(expr, out)
     elif isinstance(pred, _Not):
@@ -121,7 +125,7 @@ def _pred_vars(pred: Any, out: set[Var]) -> None:
     elif isinstance(pred, _Present):
         target = pred.target
         refs = _slots(target) if isinstance(target, Bound) else [target]
-        if not all(isinstance(ref, InstanceRef) for ref in refs):
+        if not all(isinstance(ref, (InstanceRef, EntityMeta)) for ref in refs):
             raise _Unsliceable(pred)
         out.update((ref, PRESENT) for ref in refs)
     else:

@@ -34,6 +34,24 @@ when it exposes the documented defect.
 | [Kubernetes ReplicaSet](https://github.com/angru/analint/blob/main/examples/k8s_replicaset/README.md) | Bounded Pods, quota, presence, aggregates and ownership provenance | PASS |
 | [Broker](https://github.com/angru/analint/blob/main/examples/broker/README.md) | Verification, accounts and payments composed from contracts; property slicing | PASS |
 
+## Keep sibling transfer rules aligned
+
+Suppose a customer can make a plain transfer or a converted transfer using a
+quoted amount. This property detects a withdrawal hold added to the plain path
+while the converted path still allows the same transfer.
+
+```python
+from analint import AlwaysHolds, Enabled, Implies
+
+same_hold = AlwaysHolds(
+    Implies(Enabled(converted), Enabled(plain, amount=Quote.debited_usd))
+)
+```
+
+Register both actions and `same_hold` in the spec. A counterexample shows how
+to reach a state where the converted transfer accepts and the plain transfer
+with that amount refuses. See [sibling action enabledness](dsl.md#sibling-action-enabledness).
+
 ## Fulfillment requirement-change trial
 
 This trial uses the 0.1.0 check-selection API.

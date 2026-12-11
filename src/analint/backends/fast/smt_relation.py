@@ -14,6 +14,7 @@ import z3
 from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
+from analint.models.enabled import _Enabled
 from analint.models.entity import _MISSING, FieldSpec, all_fields
 from analint.models.event import Event
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
@@ -31,6 +32,7 @@ from analint.models.predicate import (
 )
 from analint.models.quantifier import Bound, BoundField, _Count, _Exists, _ForAll, _Present, _Sum
 from analint.models.scope import InstanceRef, field_context_key, is_field_ref, is_present
+from analint.validator.enabled import lower_enabled
 from analint.validator.explorer import _field_annotation, action_exclusion
 from analint.validator.kernel import _Plan, build_plan
 from analint.validator.slicing import PRESENT, Slice, SliceAnalysis, Var, _entity_cls
@@ -260,6 +262,8 @@ class Frame:
                 bool,
                 z3.And(left.defined, right.defined),
             )
+        if isinstance(node, _Enabled):
+            return term(lower_enabled(node))
         if isinstance(node, (_And, _Or)):
             return conjunction(list(map(term, node.exprs)), stop_on=isinstance(node, _Or))
         if isinstance(node, (_Not, _Implies)):

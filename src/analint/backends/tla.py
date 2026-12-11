@@ -36,6 +36,7 @@ from analint.models.action import Action
 from analint.models.boolean import BoolValue
 from analint.models.conditional import _If
 from analint.models.effect import Add, Create, Delete, Set, Subtract
+from analint.models.enabled import _Enabled
 from analint.models.entity import _MISSING, FieldDescriptor, all_fields
 from analint.models.event import Event
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
@@ -74,12 +75,14 @@ from analint.models.quantifier import (
 )
 from analint.models.root import Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label
+from analint.validator.enabled import lower_enabled
 from analint.validator.exploration_limits import check_roots
 from analint.validator.structural import (
     _asserted_present,
     _collect_field_refs,
     _implied_pre_present,
     _unguarded_scoped_reads,
+    check_enabled_references,
     check_entity_hooks,
 )
 
@@ -498,6 +501,8 @@ class _Renderer:
 
     def eval_pred(self, pred: Any) -> tuple[str, str]:
         """Return ``(safe_tla, truth_tla)`` tracking short-circuited slot safety."""
+        if isinstance(pred, _Enabled):
+            return self.eval_pred(lower_enabled(pred))
         if isinstance(pred, _And):
             items: list[tuple[str, str]] = []
             safe = set(self.safe)
@@ -544,6 +549,8 @@ class _Renderer:
                 val_terms.append(f"({self.present(ref)} /\\ {v})")
             return _tla_and(safe_terms), "(" + " \\/ ".join(val_terms or ["FALSE"]) + ")"
         if isinstance(pred, _Present):
+            if isinstance(pred.target, type):
+                return "TRUE", "TRUE" if pred.target in self.rec else "FALSE"
             if not isinstance(pred.target, InstanceRef):
                 raise ExportError(f"Present over {pred.target!r}")
             return "TRUE", self.present(pred.target)
@@ -568,14 +575,12 @@ class _Renderer:
             pairs = [self.eval_operand(v) for v in pred.values]
             values = ", ".join(v for _, v in pairs)
             return _tla_and([os, *(s for s, _ in pairs)]), f"({ov} \\in {{{values}}})"
-        if isinstance(pred, (_IsNull, _IsNotNull)) and _has_boolean_value(self.model, pred.operand):
-            raise ExportError("BoolValue null comparisons are not exported to TLC")
-        if isinstance(pred, _IsNull):
+        if isinstance(pred, (_IsNull, _IsNotNull)):
             os, ov = self.eval_operand(pred.operand)
-            return os, f"({ov} = {NULL})"
-        if isinstance(pred, _IsNotNull):
-            os, ov = self.eval_operand(pred.operand)
-            return os, f"({ov} # {NULL})"
+            op = "=" if isinstance(pred, _IsNull) else "#"
+            # TLC rejects equality across scalar types. ToString preserves
+            # the distinction from the reserved null sentinel.
+            return os, f"(ToString({ov}) {op} ToString({NULL}))"
         if isinstance(pred, bool):
             return "TRUE", "TRUE" if pred else "FALSE"
         raise ExportError(f"predicate node {type(pred).__name__} is not exported")
@@ -896,7 +901,7 @@ def export_tla(
     cannot be mirrored exactly. ``defect_actions`` restricts defect assertions,
     never Next; all actions retain the kernel's acceptance guard.
     None checks every action (the full-check default)."""
-    if findings := check_entity_hooks(spec):
+    if findings := check_entity_hooks(spec) + check_enabled_references(spec, target.predicate):
         raise ExportError(", ".join(finding.message for finding in findings))
     if not roots:
         raise ExportError("no initial state")

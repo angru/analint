@@ -10,7 +10,7 @@ TLC invariant form and stay as analint left them.
 
 from __future__ import annotations
 
-from analint.backends.tla import ExportError, Target, TlaExport, _outside_refs, export_tla
+from analint.backends.tla import ExportError, Target, TlaExport, export_tla
 from analint.backends.tlc import TlcResult, TlcUnavailable, find_tlc, run_tlc
 from analint.models.invariant import Invariant
 from analint.models.query import AlwaysHolds, Reachable, Unreachable
@@ -30,6 +30,7 @@ from analint.validator.explorer import initial_state_finding, state_key
 from analint.validator.kernel import Outcome, step
 from analint.validator.slicing import Slice, SliceAnalysis
 from analint.validator.state_checks import InvariantPlan
+from analint.validator.structural import _outside_refs
 
 
 def _available(spec: Spec, result: ValidationResult) -> bool:

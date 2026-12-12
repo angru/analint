@@ -456,9 +456,11 @@ class Circuits:
             return bdd.both(safe, member), bdd.both(safe, member ^ 1)
         raise Unsupported(f"unsupported symbolic predicate {type(node).__name__}")
 
-    def applicable(self, node: Any) -> int:
+    def applicable(self, node: Any, *, all_arms: bool = False) -> int:
         """Mirror the invariant walk, including presence-dependent quantified bodies."""
         bdd = self.bdd
+        if isinstance(node, _Enabled):
+            return self.applicable(lower_enabled(node), all_arms=True)
         if is_field_ref(node):
             return self.present(field_context_key(node))
         if isinstance(node, (_ForAll, _Exists, _Count, _Sum, _Min, _Max)):
@@ -466,7 +468,10 @@ class Circuits:
             body = node.operand if operand else node.predicate
             bind = bind_operand if operand else bind_predicate
             return bdd.all(
-                bdd.either(self.present(ref) ^ 1, self.applicable(bind(body, node.variable, ref)))
+                bdd.either(
+                    self.present(ref) ^ 1,
+                    self.applicable(bind(body, node.variable, ref), all_arms=all_arms),
+                )
                 for ref in node.variable.scope
             )
         if isinstance(node, (_And, _Or)):
@@ -482,9 +487,9 @@ class Circuits:
         elif isinstance(node, _Not):
             parts = (node.expr,)
         elif isinstance(node, _If):
-            parts = (node.condition,)
+            parts = (node.condition, *node.arms) if all_arms else (node.condition,)
         elif isinstance(node, BoolValue):
             parts = (node.predicate,)
         else:
             parts = ()
-        return bdd.all(self.applicable(part) for part in parts)
+        return bdd.all(self.applicable(part, all_arms=all_arms) for part in parts)

@@ -129,8 +129,11 @@ predicate nodes for stock, BDD, SMT-BMC and TLC. It checks business acceptance
 from the current snapshot, including simultaneous effects and the resulting
 postconditions. Exploration limits and the probed action's change rules are
 outside this check. Validate action membership by identity and reject cyclic
-references and scoped effect targets. Slicing and cache identity follow the
-lowered reads, including locks, effects and payloads.
+references and scoped effect targets. Invariant and query applicability,
+slicing, cache identity and lock routes follow the lowered field reads,
+including conditional arms, locks, effects and payloads. Fixture invariants
+skip when those inputs are missing. Business guard evaluation keeps its lazy
+semantics.
 
 `Action.ensures` checks accepted edges, with ordinary reads in the final
 post-state and `Old(expr)` reads in the pre-state. `Old` is legal only there.

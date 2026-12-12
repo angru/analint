@@ -114,7 +114,7 @@ def _clamp(value: Any, spec: FieldSpec | None) -> Any:
 
 def _accepts(action: Action, active: tuple[int, ...]) -> Predicate:
     from analint.validator.kernel import pre_presence_requirements
-    from analint.validator.structural import _collect_field_refs
+    from analint.validator.structural import _guard_field_refs
 
     targets = {}
     for effect in action.effect:
@@ -131,7 +131,7 @@ def _accepts(action: Action, active: tuple[int, ...]) -> Predicate:
         # guard, including reads an ordinary boolean short-circuit could skip.
         inputs = {
             ref.entity_cls: ref
-            for ref in _collect_field_refs(pred, {})
+            for ref in _guard_field_refs(pred)
             if isinstance(ref, FieldDescriptor)
         }
         guards.extend(Or(_Present(cls), _defined(ref)) for cls, ref in inputs.items())

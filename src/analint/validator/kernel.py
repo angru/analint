@@ -69,8 +69,8 @@ from analint.validator.rule_checker import (
 from analint.validator.structural import (
     _COPY_HOOKS,
     _asserted_present,
-    _collect_field_refs,
     _describe,
+    _guard_field_refs,
     _implied_effect_present,
     _unguarded_scoped_reads,
 )
@@ -266,7 +266,7 @@ def build_plan(action: Action, lifecycles: list[Lifecycle]) -> _Plan:
     guards = tuple(
         (
             pred,
-            frozenset(field_context_key(r) for r in _collect_field_refs(pred, {})),
+            frozenset(field_context_key(r) for r in _guard_field_refs(pred)),
             prereqs,
             compile_predicate(pred),
         )

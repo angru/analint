@@ -273,7 +273,7 @@ def _query_result(graph: Graph, query: Query, *, multi_root: bool) -> QueryResul
             scope_label = _describe(query.where)
             if any(
                 field_var(ref)[0] not in graph.present_keys
-                for ref in _collect_field_refs(query.where)
+                for ref in _collect_field_refs(query.where, {})
             ):
                 return fail(Code.QUERY_VACUOUS, f"'scope where {scope_label}' was never evaluable")
             where_yes, where_no = graph.circuits.predicate(query.where)

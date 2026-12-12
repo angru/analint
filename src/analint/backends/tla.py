@@ -81,6 +81,7 @@ from analint.validator.structural import (
     _asserted_present,
     _collect_field_refs,
     _implied_pre_present,
+    _outside_refs,
     _unguarded_scoped_reads,
     check_enabled_references,
     check_entity_hooks,
@@ -610,50 +611,6 @@ def _asserted(pred: Any, truth: bool = True) -> set:
     if (truth and isinstance(pred, _And)) or (not truth and isinstance(pred, _Or)):
         return set().union(*(_asserted(e, truth) for e in pred.exprs))
     return set()
-
-
-def _outside_refs(pred: Any) -> list[Any]:
-    """Field references outside quantifiers/aggregates — those an invariant
-    needs present to be applicable (``state_checks.invariant_is_applicable``)."""
-    out: list[Any] = []
-
-    def operand(op: Any) -> None:
-        if isinstance(op, BoolValue):
-            walk(op.predicate)
-        elif isinstance(op, _If):
-            if isinstance(op.condition, Predicate):
-                walk(op.condition)
-            else:
-                operand(op.condition)
-        elif isinstance(op, (FieldDescriptor, InstanceField)):
-            out.append(op)
-        elif isinstance(op, _Lookup):
-            operand(op.selector)
-        elif isinstance(op, (_AddExpr, _SubExpr, _MulExpr, _FloorDivExpr)):
-            operand(op.left)
-            operand(op.right)
-
-    def walk(p: Any) -> None:
-        if isinstance(p, (_And, _Or)):
-            for e in p.exprs:
-                walk(e)
-        elif isinstance(p, _Not):
-            walk(p.expr)
-        elif isinstance(p, _Implies):
-            walk(p.left)
-            walk(p.right)
-        elif isinstance(p, _BinaryComparison):
-            operand(p.left)
-            operand(p.right)
-        elif isinstance(p, _In):
-            operand(p.operand)
-            for v in p.values:
-                operand(v)
-        elif isinstance(p, (_IsNull, _IsNotNull)):
-            operand(p.operand)
-
-    walk(pred)
-    return out
 
 
 def _guarded(model: _Model, rec: dict[Any, str], pred: Any) -> str:

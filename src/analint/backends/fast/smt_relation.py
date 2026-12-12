@@ -300,7 +300,9 @@ class Frame:
         return literal(node)
 
     def applicable(self, predicate: Predicate) -> bool:
-        return all(field_context_key(ref) in self.keys for ref in _collect_field_refs(predicate))
+        return all(
+            field_context_key(ref) in self.keys for ref in _collect_field_refs(predicate, {})
+        )
 
 
 class Relation:

@@ -247,6 +247,12 @@ event payloads. A false postcondition makes the predicate false and still
 produces a defect if verification executes that transition. Evaluation errors
 remain errors. The predicate leaves the state and accumulated events intact.
 
+Applicability uses the probe's field reads, including those from candidate
+bindings, conditional effects, postconditions, lifecycle checks and event
+payloads. For example, a scenario that omits an entity read by the probe
+skips an invariant that uses it, just as it skips an invariant that reads the
+entity directly. A fixture with all required inputs still checks the invariant.
+
 For an action family, each omitted parameter ranges over its finite domain.
 At least one binding admitted by the family's `where` must accept. A supplied
 parameter can be a domain value or a DSL expression evaluated in the current

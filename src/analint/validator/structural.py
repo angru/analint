@@ -5,7 +5,7 @@ import builtins
 import sys
 import types
 import typing
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from enum import Enum
 from typing import Any
 
@@ -1814,115 +1814,129 @@ type FieldRefs = tuple[FieldDescriptor | InstanceField, ...]
 
 @memoized
 def _operand_refs(operand: Any) -> FieldRefs:
-    return tuple(_walk_operand_refs(operand))
+    return tuple(_FieldRefWalk().operand(operand))
 
 
 @memoized
 def _static_field_refs(pred: Predicate) -> FieldRefs:
-    return tuple(_walk_field_refs(pred))
+    return tuple(_FieldRefWalk().predicate(pred))
 
 
 @memoized
 def _all_present_field_refs(pred: Predicate) -> FieldRefs:
-    return tuple(_walk_field_refs(pred, {}))
+    return tuple(_FieldRefWalk({}).predicate(pred))
+
+
+@memoized
+def _guard_field_refs(pred: Predicate) -> FieldRefs:
+    """Inputs checked before a business guard evaluates its lazy expressions."""
+    return tuple(_FieldRefWalk({}, expand_enabled=False).predicate(pred))
 
 
 def _collect_field_refs(pred: Predicate, context: dict | None = None) -> FieldRefs:
     """Collect static references, or applicability references in a context.
 
-    Applicability excludes absent quantified members and leaves conditional arms
-    to the evaluator. Only context-independent walks are shared across states.
+    Applicability excludes absent quantified members and leaves ordinary
+    conditional arms to evaluation. An Enabled probe requires the inputs of
+    its lowered action, including conditional arms.
     """
     if context is None:
         return _static_field_refs(pred)
     if not context:
         return _all_present_field_refs(pred)
-    return tuple(_walk_field_refs(pred, context))
+    return tuple(_FieldRefWalk(context).predicate(pred))
 
 
-def _walk_operand_refs(
-    operand: Any, context: dict | None = None
-) -> list[FieldDescriptor | InstanceField]:
-    """Field references inside an operand: a descriptor or an expression tree."""
-    if isinstance(operand, _Old):
-        return _walk_operand_refs(operand.operand, context)
-    if isinstance(operand, BoolValue):
-        return _walk_field_refs(operand.predicate, context)
-    if isinstance(operand, _If):
-        walk = _walk_field_refs if isinstance(operand.condition, Predicate) else _walk_operand_refs
-        refs = walk(operand.condition, context)
-        if context is None:
-            for arm in operand.arms:
-                refs.extend(_walk_operand_refs(arm))
-        return refs
-    if is_field_ref(operand):
-        return [operand]
-    if isinstance(operand, _Count):
-        refs: list[FieldDescriptor | InstanceField] = []
-        for instance in operand.variable.scope:
-            if context is not None and _known_absent(context, instance):
-                continue
-            refs.extend(
-                _walk_field_refs(
-                    bind_predicate(operand.predicate, operand.variable, instance), context
+@memoized
+def _outside_refs(pred: Predicate) -> FieldRefs:
+    """Applicability references outside quantifiers and aggregates."""
+    return tuple(_FieldRefWalk({}, expand_quantifiers=False).predicate(pred))
+
+
+class _FieldRefWalk:
+    def __init__(
+        self,
+        context: dict | None = None,
+        *,
+        all_arms: bool = False,
+        expand_enabled: bool = True,
+        expand_quantifiers: bool = True,
+    ) -> None:
+        self.context = context
+        self.all_arms = all_arms or context is None
+        self.expand_enabled = expand_enabled
+        self.expand_quantifiers = expand_quantifiers
+
+    def _members(self, variable: Bound) -> Iterable[InstanceRef]:
+        if self.expand_quantifiers:
+            for instance in variable.scope:
+                if self.context is None or not _known_absent(self.context, instance):
+                    yield instance
+
+    def operand(self, operand: Any) -> list[FieldDescriptor | InstanceField]:
+        if isinstance(operand, _Old):
+            return self.operand(operand.operand)
+        if isinstance(operand, BoolValue):
+            return self.predicate(operand.predicate)
+        if isinstance(operand, _If):
+            walk = self.predicate if isinstance(operand.condition, Predicate) else self.operand
+            refs = walk(operand.condition)
+            if self.all_arms:
+                for arm in operand.arms:
+                    refs.extend(self.operand(arm))
+            return refs
+        if is_field_ref(operand):
+            return [operand]
+        if isinstance(operand, _Count):
+            return [
+                ref
+                for instance in self._members(operand.variable)
+                for ref in self.predicate(
+                    bind_predicate(operand.predicate, operand.variable, instance)
                 )
-            )
-        return refs
-    if isinstance(operand, (_Sum, _Min, _Max)):
-        refs = []
-        for instance in operand.variable.scope:
-            if context is not None and _known_absent(context, instance):
-                continue
-            refs.extend(
-                _walk_operand_refs(
-                    bind_operand(operand.operand, operand.variable, instance), context
-                )
-            )
-        return refs
-    if isinstance(operand, _Lookup):
-        return _walk_operand_refs(operand.selector, context)
-    if isinstance(operand, _BinaryExpr):
-        return _walk_operand_refs(operand.left, context) + _walk_operand_refs(
-            operand.right, context
-        )
-    return []
+            ]
+        if isinstance(operand, (_Sum, _Min, _Max)):
+            return [
+                ref
+                for instance in self._members(operand.variable)
+                for ref in self.operand(bind_operand(operand.operand, operand.variable, instance))
+            ]
+        if isinstance(operand, _Lookup):
+            return self.operand(operand.selector)
+        if isinstance(operand, _BinaryExpr):
+            return self.operand(operand.left) + self.operand(operand.right)
+        return []
 
-
-def _walk_field_refs(
-    pred: Predicate, context: dict | None = None
-) -> list[FieldDescriptor | InstanceField]:
-    refs: list[FieldDescriptor | InstanceField] = []
-    if isinstance(pred, _Enabled):
-        # Candidate-local reads belong to evaluation, as with the arms of If.
-        if context is None:
-            refs.extend(_walk_field_refs(lower_enabled(pred)))
-    elif isinstance(pred, (_And, _Or)):
-        for e in pred.exprs:
-            refs.extend(_walk_field_refs(e, context))
-    elif isinstance(pred, _Not):
-        refs.extend(_walk_field_refs(pred.expr, context))
-    elif isinstance(pred, _Implies):
-        refs.extend(_walk_field_refs(pred.left, context))
-        refs.extend(_walk_field_refs(pred.right, context))
-    elif isinstance(pred, (_ForAll, _Exists)):
-        for instance in pred.variable.scope:
-            if context is not None and _known_absent(context, instance):
-                continue
-            refs.extend(
-                _walk_field_refs(bind_predicate(pred.predicate, pred.variable, instance), context)
-            )
-    elif isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
-        refs.extend(_walk_operand_refs(pred.left, context))
-        refs.extend(_walk_operand_refs(pred.right, context))
-    elif isinstance(pred, _In):
-        refs.extend(_walk_operand_refs(pred.operand, context))
-        for value in pred.values:
-            refs.extend(_walk_operand_refs(value, context))
-    elif isinstance(pred, (_IsNull, _IsNotNull)):
-        refs.extend(_walk_operand_refs(pred.operand, context))
-    elif isinstance(pred, _Present):
-        pass
-    return refs
+    def predicate(self, pred: Predicate) -> list[FieldDescriptor | InstanceField]:
+        if isinstance(pred, _Enabled):
+            if not self.expand_enabled:
+                return []
+            if self.all_arms:
+                return self.predicate(lower_enabled(pred))
+            return _FieldRefWalk(
+                self.context, all_arms=True, expand_quantifiers=self.expand_quantifiers
+            ).predicate(lower_enabled(pred))
+        if isinstance(pred, (_And, _Or)):
+            return [ref for expr in pred.exprs for ref in self.predicate(expr)]
+        if isinstance(pred, _Not):
+            return self.predicate(pred.expr)
+        if isinstance(pred, _Implies):
+            return self.predicate(pred.left) + self.predicate(pred.right)
+        if isinstance(pred, (_ForAll, _Exists)):
+            return [
+                ref
+                for instance in self._members(pred.variable)
+                for ref in self.predicate(bind_predicate(pred.predicate, pred.variable, instance))
+            ]
+        if isinstance(pred, (_Eq, _Ne, _Gt, _Gte, _Lt, _Lte)):
+            return self.operand(pred.left) + self.operand(pred.right)
+        if isinstance(pred, _In):
+            return self.operand(pred.operand) + [
+                ref for value in pred.values for ref in self.operand(value)
+            ]
+        if isinstance(pred, (_IsNull, _IsNotNull)):
+            return self.operand(pred.operand)
+        return []
 
 
 def _asserted_present(pred: Any) -> set[InstanceRef]:

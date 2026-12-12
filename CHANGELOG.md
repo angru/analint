@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format is based on
 - Add `Enabled(action, **params)` to relate sibling actions using business
   acceptance and finite parameter bindings. (#227)
 
+### Fixed
+
+- Include the field reads of probed actions in `Enabled` applicability.
+  Invariants skip partial fixtures that omit those inputs. (#229)
+
 ## [0.7.5] — 2026-12-10
 
 ### Changed

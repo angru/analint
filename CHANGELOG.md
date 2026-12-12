@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.7.6] — 2026-12-12
+
 ### Added
 
 - Add `Enabled(action, **params)` to relate sibling actions using business

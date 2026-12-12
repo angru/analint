@@ -1,9 +1,8 @@
 # analint roadmap
 
-**0.7.5** was published on 2026-12-10. Wider BDD finite domains (1,024 atoms, conditional and
-multi-input self-updates), shared change-rule work, and lower Python overhead (#213, #214, #215,
-#218, #222).
-[PyPI](https://pypi.org/project/analint/0.7.5/) · [Changelog](CHANGELOG.md)
+**0.7.6** was published on 2026-12-12. `Enabled(action, **params)` relates sibling actions by
+enabledness in queries, invariants and change rules (#227, #229).
+[PyPI](https://pypi.org/project/analint/0.7.6/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.5

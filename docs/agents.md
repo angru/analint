@@ -14,7 +14,7 @@ MCP argument set.
 The repository ships a portable [Agent Skill](https://agentskills.io/) at
 [`skills/analint/`](https://github.com/angru/analint/tree/main/skills/analint).
 A skill is a plain `SKILL.md` that teaches an agent **when and how** to use
-analint: the `show → affects → what-if → apply → check` loop, fail-closed verdict
+analint: the `show → refs → what-if → apply → check` loop, fail-closed verdict
 interpretation, and the DSL's semantic rules (effects are simultaneous facts,
 where to put `Field`/`Invariant`/`Lifecycle`, `Scope`/`Param`/presence, the loader
 contract). It carries no scripts — the CLI already owns execution.
@@ -45,8 +45,8 @@ editing"* — and the skill supplies the workflow.
 ## MCP server (optional)
 
 For clients that prefer typed tool discovery over a shell, the same core is
-exposed as an MCP server with five tools — `check`, `show`, `affects`, `explore`,
-`trace`:
+exposed as an MCP server with six tools — `check`, `show`, `refs`, `impact`,
+`explore` and `trace`.
 
 ```bash
 pip install "analint[mcp]"   # then configure `analint-mcp` in the client
@@ -63,20 +63,21 @@ when the client's working directory is uncertain.
 
 ### Tool reference
 
-**0.1.0:** every MCP tool request loads the current model sources in a
+Each model inspection or verification request loads the current sources in a
 fresh worker, so edits to entry points and imported modules are visible without
-restarting the server. Python class identities are shared within the request.
+restarting the server. The source-only `impact` tool reads files directly. Python class identities are shared within the request.
 The in-process loader still caches imports; use a fresh process for library
 calls that must observe edited source files.
 
-All five tools return structured dictionaries. Optional arguments and defaults
+All six tools return structured dictionaries. Optional arguments and defaults
 below match the server's tool definitions.
 
 | Tool | Required arguments | Optional arguments |
 | --- | --- | --- |
 | `check` | None | `path="."`, `what_if=null`, `max_states=null`, `slice=true`, `tlc=false`, `cache=false`, `compact=false`, `checks=null`, `scenario_ids=null`, `tags=null`, `tlc_timeout=null`, `explain_slice=false`, `explain_work=false` |
 | `show` | None | `path="."`, `kind=null`, `name=null` |
-| `affects` | `target` | `path="."` |
+| `refs` | `target` | `path="."` |
+| `impact` | `base` | `path="."` |
 | `explore` | None | `path="."`, `query=null`, `what_if=null`, `include_graph=false`, `max_graph_states=null`, `observed_values=false`, `max_states=null` |
 | `trace` | A property id in `query` for a useful request | `path="."`, `query=""`, `what_if=null`, `slice=true`, `max_states=null`, `cache=false`, `tlc=false`, `tlc_timeout=null` |
 
@@ -84,7 +85,7 @@ below match the server's tool definitions.
 exploration budget and must be positive; `slice=false` corresponds to CLI
 `--no-slice`. `tlc=true` tries the supported TLC fallback for INCONCLUSIVE
 properties. MCP exposes no `strict` parameter; use the CLI when that policy is
-needed. 0.1.0: `checks` selects flow/query/invariant ids without removing
+needed. `checks` selects scenario/flow/query/invariant ids without removing
 system actions. `scenario_ids` selects scenarios only, or adds them to explicit
 `checks`. `tags` filters the scenarios in either mode, and `tlc_timeout`
 bounds each TLC run. An empty `checks` list or unknown/ambiguous ids return
@@ -112,14 +113,17 @@ rejection marker. Use `compact=false` to retrieve every finding. See the
 
 `show` returns an overview without a kind, an id list with just a kind, and
 details with a kind/name pair. Detailed kinds are entity, event, invariant,
-query, action, lifecycle, flow, scenario and contract. `affects` accepts a field,
-entity/event name or action id.
+query, action, lifecycle, flow, scenario and contract. `refs` accepts a field,
+entity/event name, action id or family id. Field reports distinguish examples
+that reference a value in assertions (`scenario_assertions`, `flow_assertions`)
+from examples that use a related action (`related_scenarios`, `related_flows`).
+Use `impact` to compare source references with a Git base.
 
-Impact reports include Create initialization, RHS/payload expressions and
+Reference reports include Create initialization, RHS/payload expressions and
 implicit presence/terminal guards. Inspect action `presence_reads` and
 `presence_writes` or entity `presence_read_by`/`presence_written_by` for
 membership changes; ordinary field reports describe field values. See the
-[impact contract](cli.md#affects) for default initialization and static-read semantics.
+[reference contract](cli.md#refs) for default initialization and static-read semantics.
 
 Since 0.0.6, `show(kind="query", name=ID)` returns the query type,
 predicate/goal, declared budget and declarative roots without enumerating states.
@@ -174,7 +178,7 @@ Then inspect the witness by passing this to `trace`:
 ### Workflow and verdicts
 
 1. `show` the inventory, then inspect the relevant action or contract.
-2. Use `affects` before changing a field or transition.
+2. Use `refs` before changing a field or transition.
 3. Test a proposed property through `check(what_if=...)` using the same packaged
    entity imports as the model.
 4. Apply the accepted change and list its behaviour on Spec or Contract.
@@ -199,7 +203,8 @@ warning to overall FAIL/exit 1 while retaining per-property INCONCLUSIVE status.
 | Validation report with grouped findings | `analint.check.compact/v1` |
 | Model inventory | `analint.overview/v1` |
 | Detailed object or id list | `analint.show/v1` |
-| Impact analysis | `analint.affects/v1` |
+| Static references | `analint.refs/v1` |
+| Source changes | `analint.impact/v1` |
 | Exploration artifact | `analint.exploration/v1` |
 | Witness/counterexample | `analint.trace/v1` |
 | Operation error, where supported | `analint.error/v1` |

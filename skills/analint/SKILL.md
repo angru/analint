@@ -41,12 +41,17 @@ concrete expanded action ids from the overview instead.
 For every behavior change:
 
 1. Inspect the relevant object with `show`.
-2. Assess the blast radius before editing:
+2. Inspect static references before editing.
 
 ```bash
-analint affects Entity.field -p PATH
-analint affects ACTION_ID -p PATH
+analint refs Entity.field -p PATH
+analint refs ACTION_ID -p PATH
+analint refs FAMILY_ID -p PATH
 ```
+
+For fields, separate `related_scenarios` and `related_flows` (action use) from
+`scenario_assertions`, `flow_assertions` and `queries` (predicate or payload
+references). Neither establishes that the checks detect a particular change.
 
 3. For an additive hypothesis, create a standalone Python file and validate it
    without changing the specification:
@@ -77,9 +82,14 @@ by the entry. Reuse those loaded objects rather than recreating their classes.
    but unlisted object is not part of the model: `check` reports it as a
    `defined in the spec modules but is not part of the model` warning, and it
    silently changes nothing.
-5. Validate the actual specification:
+5. Review source changes against a local Git revision when available.
+   Inspect lost references alongside unchanged consumers. Independent copies
+   may have no shared reference. Keep boundary examples independent of the
+   formula being tested. Run focused checks, then verify the full model.
 
 ```bash
+analint impact --base main -p PATH
+analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
 analint check PATH --format json
 ```
 
@@ -186,7 +196,7 @@ reachable state. It does not prove eventual completion or liveness.
 Summarize:
 
 - what model behavior changed;
-- which `show`/`affects` evidence guided the edit;
+- which `show`/`refs` evidence guided the edit;
 - the final `check` verdict;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.

@@ -52,30 +52,34 @@ def select_checks(
     # Empty legacy lists have always meant no scenario filter.
     scenario_ids = _ids(scenario_ids, "scenario_ids") if scenario_ids else None
     tags = _ids(tags, "tags") if tags else None
-    scenario_only = checks is None and scenario_ids is not None
     groups = {"flow": spec.flows, "query": spec.queries, "invariant": spec.invariants}
+    all_groups = {"scenario": spec.scenarios, **groups}
     chosen: set[int] = set()
     if checks is not None:
         for selector in checks:
-            matches = exact_checks(groups, selector)
+            matches = exact_checks(all_groups, selector)
             if not matches:
                 raise SelectionError(
-                    f"unknown check '{selector}'; use a flow, query or invariant id"
+                    f"unknown check '{selector}'; use a scenario, flow, query or invariant id"
                 )
             if len(matches) != 1:
                 raise SelectionError(
-                    f"ambiguous check '{selector}'; qualify it as flow:ID, query:ID or invariant:ID"
+                    f"ambiguous check '{selector}'; qualify it as "
+                    "scenario:ID, flow:ID, query:ID or invariant:ID"
                 )
             chosen.add(id(matches[0]))
-    elif not scenario_only:
+    elif scenario_ids is None:
         chosen = {id(obj) for group in groups.values() for obj in group}
 
-    scenarios = spec.scenarios if checks is None or scenario_ids or tags else []
-    if scenario_ids:
-        missing = set(scenario_ids) - {scenario.id for scenario in spec.scenarios}
-        if missing:
-            raise SelectionError(f"unknown scenario ids: {', '.join(sorted(missing))}")
-        scenarios = [sc for sc in scenarios if sc.id in scenario_ids]
+    selected_ids = set(scenario_ids or ())
+    missing = selected_ids - {scenario.id for scenario in spec.scenarios}
+    if missing:
+        raise SelectionError(f"unknown scenario ids: {', '.join(sorted(missing))}")
+    selected_ids.update(sc.id for sc in spec.scenarios if id(sc) in chosen)
+    if selected_ids:
+        scenarios = [sc for sc in spec.scenarios if sc.id in selected_ids]
+    else:
+        scenarios = spec.scenarios if checks is None or tags else []
     if tags:
         missing = set(tags) - {tag for scenario in spec.scenarios for tag in scenario.tags}
         if missing:
@@ -87,6 +91,7 @@ def select_checks(
     flows = [flow for flow in spec.flows if id(flow) in chosen]
     queries = [query for query in spec.queries if id(query) in chosen]
     invariants = [inv for inv in spec.invariants if id(inv) in chosen]
+    scenario_only = bool(selected_ids) and not (flows or queries or invariants)
     scope = None
     if checks is not None or scenario_ids or tags:
         requested = [f"scenario:{sc.id}" for sc in scenarios] + [
@@ -101,7 +106,7 @@ def select_checks(
             "requested": requested,
             "not_selected": [
                 f"{kind}:{obj.id}"
-                for kind, group in {"scenario": spec.scenarios, **groups}.items()
+                for kind, group in all_groups.items()
                 for obj in group
                 if f"{kind}:{obj.id}" not in assessed
             ],

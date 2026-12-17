@@ -78,7 +78,7 @@ quint verify examples/broker/broker.qnt --main=broker --backend=tlc \
 uv run analint check examples/broker            # all PASS
 uv run analint check examples/broker --no-slice  # same verdicts, whole model per check
 uv run analint show -p examples/broker
-uv run analint affects Client.tier -p examples/broker
+uv run analint refs Client.tier -p examples/broker
 ```
 
 ## M4 risk extension (2026-10-10)

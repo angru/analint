@@ -7,6 +7,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-17
+
+### Added
+
+- Select scenarios, flows, queries and invariants together with repeatable
+  `analint check --only [KIND:]ID`. The existing `--check` and `--scenario`
+  options remain available. MCP and Python `checks` also accept scenarios.
+- Compare Python declarations against a local Git revision with
+  `analint impact --base REV -p PATH` or MCP `impact`. Review lost references
+  and unchanged consumers without executing either revision.
+
+### Changed
+
+- Replace `affects` with `refs` in the CLI and MCP. Update callers to read
+  `analint.refs/v1`. Field reports distinguish examples that use related
+  actions from explicit assertions. Unknown fields now produce an error.
+
 ## [0.7.6] — 2026-12-12
 
 ### Added

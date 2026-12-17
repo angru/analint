@@ -24,8 +24,9 @@ The central idea: constraints are predicate expressions over entity fields (`Wal
 ```
 src/analint/
   __init__.py               ← public API — all user-facing symbols exported here
-  cli.py                    ← typer CLI: check / show / affects (bare PATH → check)
-  query.py                  ← read-only model queries (overview, describe, affects)
+  cli.py                    ← typer CLI: check / show / refs / impact / explore / trace (bare PATH → check)
+  query.py                  ← read-only model queries (overview, describe, refs)
+  impact.py                 ← static comparison of Git and working tree Python sources
   mcp_server.py             ← MCP stdio server (optional `mcp` extra)
 
   models/
@@ -198,10 +199,10 @@ supplied fields on one instance of the exact event class. Flow checkpoints searc
 emissions from prior steps. Class-only checks also accept bare event class emissions.
 Exploration roots use entity snapshots.
 
-`check --scenario ID` validates the whole model structure and runs only the
+`check --only scenario:ID` (also `--scenario ID`) validates the whole model structure and runs only the
 selected scenarios, including each step's applicable invariants and change
 rules. It skips canonical root expansion, lifecycle fixture warnings and backend
-routing. Add `--check` to select flows or properties as well. A tag-only filter
+routing. Repeat `--only` to select flows or properties as well. A tag-only filter
 keeps the full check and filters its scenarios.
 
 Full verification checks lifecycle fixtures against the union of declared
@@ -601,7 +602,7 @@ uv run analint examples/trollbridge/  # deliberately broken: queries find softlo
 uv run analint examples/fulfillment/  # order saga: 16 actions, compensations, NoDeadEnd green
 uv run analint check . -f json         # machine-readable validation
 uv run analint show action create_card -p examples/taskboard/
-uv run analint affects Board.card_count -p examples/taskboard/
+uv run analint refs Board.card_count -p examples/taskboard/
 uv run analint check . --what-if /tmp/hypothesis.py   # hypothesis without editing files
 uv run python scripts/bench.py         # indicative timing + state counts per example (not a gate)
 ```
@@ -623,9 +624,9 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
 
 1. **Orient** — `analint show -p <spec>` for the model overview; `show action <id>`
    for details. This replaces grepping the spec files.
-2. **Assess impact** — before changing a field or action:
-   `analint affects Card.status -p <spec>` (who reads/writes it, which invariants
-   and lifecycles constrain it, which scenarios cover it).
+2. **Inspect references** — run `analint refs Card.status -p <spec>` to find
+   readers, writers, constraints and assertions. Distinguish scenarios and
+   flows using related actions from those asserting the value.
 3. **Test the hypothesis** — write the new invariant/scenario into a standalone
    file and run `analint check <spec> --what-if <file>`; iterate until the
    outcome matches the intent.
@@ -633,7 +634,7 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    fix findings, commit.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
-exposes the same three operations as tools: `check`, `show`, `affects`.
+exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.
 Query logic lives in `src/analint/query.py` — plain dict-returning functions
 shared by the CLI and MCP.
 

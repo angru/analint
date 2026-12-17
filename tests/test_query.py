@@ -58,25 +58,23 @@ def test_describe_not_found_lists_known():
     assert "create_card" in payload["known"]
 
 
-# ── affects ───────────────────────────────────────────────────────────────────
+# ── refs ───────────────────────────────────────────────────────────────────
 
 
-def test_affects_field():
-    payload = q.affects(_spec(TASKBOARD), "Board.card_count")
+def test_refs_field():
+    payload = q.refs(_spec(TASKBOARD), "Board.card_count")
     writers = {w["action"] for w in payload["written_by"]}
     assert writers == {"create_card", "archive_card"}
     board = q.describe(_spec(TASKBOARD), "entity", "Board")
     card_count = next(field for field in board["fields"] if field["name"] == "card_count")
     assert card_count["constraints"] == {"ge": "0"}
-    assert "create-card/happy" in payload["scenarios"]
+    assert "create-card/happy" in payload["related_scenarios"]
 
 
-def test_affects_unknown_target():
-    payload = q.affects(_spec(TASKBOARD), "Nope.field")
-    # unknown entity in Entity.field form → empty cross-reference, not an error
-    assert payload["written_by"] == []
-    payload = q.affects(_spec(TASKBOARD), "nonsense")
-    assert "error" in payload
+def test_refs_unknown_target():
+    spec = _spec(TASKBOARD)
+    for target in ("Nope.field", "Board.card_cout", "nonsense"):
+        assert "error" in q.refs(spec, target)
 
 
 # ── agent contract: schema versions, show alignment, format validation ─────────
@@ -87,7 +85,7 @@ def test_machine_facing_json_carries_a_schema():
     assert q.spec_overview(spec)["schema"] == "analint.overview/v1"
     assert q.show(spec, "action")["schema"] == "analint.show/v1"
     assert q.describe(spec, "action", "create_card")["schema"] == "analint.show/v1"
-    assert q.affects(spec, "Board.card_count")["schema"] == "analint.affects/v1"
+    assert q.refs(spec, "Board.card_count")["schema"] == "analint.refs/v1"
 
 
 def test_check_json_carries_a_schema():

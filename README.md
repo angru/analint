@@ -53,8 +53,8 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.7.6**. See the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-070)
-for changes to engine routing, lockfiles, and JSON reports.
+The checkout targets **0.8.0**. See the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-080)
+for changes to the CLI, MCP tools and JSON reports.
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -657,6 +657,7 @@ A `.py` file in the directory that is not reachable from the entry point produce
 ```
 analint check [PATH]              # validate: structural checks + scenario runs
   -f, --format terminal|json
+  --only [KIND:]ID                # select scenarios, flows, queries or invariants (repeatable)
   -s, --scenario ID   -t, --tag TAG
   --strict                        # warnings become errors
   --what-if FILE.py               # add the file's objects to the model for this
@@ -676,9 +677,11 @@ analint show [KIND] [NAME] -p PATH   # inspect the model (JSON output)
   analint show action checkout -p .  # pre/effect/post/emits/scenarios of one action
   analint show lifecycle Order.status -p .      # transitions, terminal, unreachable states
 
-analint affects TARGET -p PATH    # impact analysis before changing something (JSON)
-  analint affects Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
-  analint affects checkout -p .         # what the action touches + event-linked actions
+analint refs TARGET -p PATH       # list static model references (JSON)
+  analint refs Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
+  analint refs checkout -p .         # reads, writes, emissions, scenarios and flows
+
+analint impact --base main -p PATH # compare source and review lost shared references (JSON)
 
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes
   -f, --format terminal|json
@@ -720,10 +723,12 @@ layout, including single-file specs.)
 
 ```bash
 pip install analint[mcp]
-analint-mcp        # stdio MCP server: check, show, affects, explore, trace
+analint-mcp        # stdio MCP server: check, show, refs, impact, explore, trace
 ```
 
-The same five operations as the CLI, callable as agent tools — an agent can inspect the model, run impact analysis before a change, test a hypothesis with `what_if`, explore reachable states, inspect traces, and validate after editing.
+The six tools share their core with the CLI. Use [`refs`](docs/cli.md#refs) to
+find readers, writers and assertions in the current model. Use `impact` to
+compare source references with a Git base. Run `check` to verify the model.
 
 `trace` accepts query and invariant ids. Its `analint.trace/v1` result identifies
 the target with `query` or `invariant`, then reports the root, action steps with
@@ -734,7 +739,7 @@ steps. Query and invariant ids must be distinct for tracing.
 ### Agent Skill
 
 The portable [`analint` Agent Skill](https://github.com/angru/analint/tree/main/skills/analint)
-teaches coding agents the `show → affects → what-if → apply → check` workflow
+teaches coding agents the `show → refs → what-if → apply → check` workflow
 without requiring MCP. Install that directory with your agent client's normal
 skill installer; the CLI remains the execution layer.
 
@@ -803,7 +808,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.7.6**. The engine and CLI have regression and backend
+This checkout targets **0.8.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

@@ -1,7 +1,7 @@
 """Read-only queries over a built Spec — the agent-facing introspection surface.
 
 Every function returns plain JSON-able dicts. Used by `analint show`,
-`analint affects`, and the MCP server.
+`analint refs`, and the MCP server.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
 from analint.models.entity import _MISSING, all_fields
 from analint.models.event import Event
-from analint.models.flow import Assert, Emitted, Flow, Refused, step_action
+from analint.models.flow import Assert, Emitted, Refused, step_action
 from analint.models.initial import Initial
 from analint.models.query import (
     AlwaysHolds,
@@ -31,6 +31,7 @@ from analint.models.scope import (
     instance_context_key,
     is_field_ref,
 )
+from analint.validator.enabled import EnabledError
 from analint.validator.slicing import (
     PRESENT,
     SliceAnalysis,
@@ -119,31 +120,35 @@ def _predicate_reads(predicate: Any) -> set[Var]:
     return reads
 
 
-def _action_reads(spec: Spec, action: Action) -> set[Var]:
+def _action_read_groups(spec: Spec, action: Action) -> dict[str, set[Var]]:
     """Static reads, including payloads and the kernel's implicit guards.
 
     Reuse the slice walkers for expression/quantifier membership dependencies;
     do not use its whole-slot writes, which conservatively include deleted fields.
     """
-    reads: set[Var] = set()
+    groups: dict[str, set[Var]] = {}
+    for role in ("pre", "explore_pre", "post", "ensures"):
+        groups[role] = set()
+        for pred in getattr(action, role):
+            _pred_vars(pred, groups[role])
+    reads = groups["effect"] = set()
+    guards = groups["implicit_guard"] = set()
     frozen: set[Any] = set()
-    for pred in [*action.pre, *action.explore_pre, *action.post, *action.ensures]:
-        _pred_vars(pred, reads)
     for effect in action.effect:
         if isinstance(effect, (Set, Add, Subtract)) and is_field_ref(effect.field):
             target = field_context_key(effect.field)
             frozen.add(target)
             if isinstance(target, InstanceRef):
-                reads.add((target, PRESENT))
+                guards.add((target, PRESENT))
             if effect.field.lifecycle is not None:
-                _operand_vars(effect.field, reads)  # old state selects the allowed lifecycle edge
+                _operand_vars(effect.field, guards)  # old state selects the allowed lifecycle edge
             if isinstance(effect, Set):
                 _operand_vars(effect.value, reads)
             else:
                 _operand_vars(effect.field, reads)  # old target value
                 _operand_vars(effect.amount, reads)
         elif isinstance(effect, (Create, Delete)):
-            reads.add((effect.target, PRESENT))
+            guards.add((effect.target, PRESENT))
             if isinstance(effect, Create):
                 for value in effect.fields.values():
                     _operand_vars(value, reads)
@@ -155,12 +160,17 @@ def _action_reads(spec: Spec, action: Action) -> set[Var]:
         if lifecycle.terminal:
             for target in frozen:
                 if _entity_cls(target) is lifecycle.entity_cls:
-                    reads.add((target, lifecycle.field_name))
+                    guards.add((target, lifecycle.field_name))
+    groups["emits"] = set()
     for emitted in action.emits:
         if not isinstance(emitted, type):
             for value in emitted.__dict__.values():
-                _operand_vars(value, reads)
-    return reads
+                _operand_vars(value, groups["emits"])
+    return groups
+
+
+def _action_reads(spec: Spec, action: Action) -> set[Var]:
+    return set().union(*_action_read_groups(spec, action).values())
 
 
 def _entity_cls(key: Any) -> type:
@@ -187,8 +197,16 @@ def _action_writes(action: Action) -> list[tuple[FieldRef, Effect]]:
     return writes
 
 
-def _scenarios_of(spec: Spec, action_id: str) -> list[str]:
-    return [sc.id for sc in spec.scenarios if sc.action.id == action_id]
+def _scenarios_for(spec: Spec, ids: set[str]) -> list[str]:
+    return [sc.id for sc in spec.scenarios if sc.action.id in ids]
+
+
+def _flows_for(spec: Spec, ids: set[str]) -> list[str]:
+    return [
+        f.id
+        for f in spec.flows
+        if any((a := step_action(step)) is not None and a.id in ids for step in f.steps)
+    ]
 
 
 # ── Overview ───────────────────────────────────────────────────────────────────
@@ -196,7 +214,7 @@ def _scenarios_of(spec: Spec, action_id: str) -> list[str]:
 
 OVERVIEW_SCHEMA = "analint.overview/v1"
 SHOW_SCHEMA = "analint.show/v1"
-AFFECTS_SCHEMA = "analint.affects/v1"
+REFS_SCHEMA = "analint.refs/v1"
 
 
 def spec_overview(spec: Spec) -> dict:
@@ -348,7 +366,9 @@ def _describe_entity(spec: Spec, name: str) -> dict:
         "presence_read_by": sorted(
             a.id
             for a in spec.actions
-            if any(key.entity_cls is cls for key, name in _action_reads(spec, a) if name == PRESENT)
+            if any(
+                _entity_cls(key) is cls for key, name in _action_reads(spec, a) if name == PRESENT
+            )
         ),
         "presence_written_by": sorted(
             a.id
@@ -411,8 +431,8 @@ def _describe_action(spec: Spec, name: str) -> dict:
     return {
         "kind": "action",
         **_action_contract(action),
-        "flows": [f.id for f in spec.flows if _flow_uses(f, action.id)],
-        "scenarios": _scenarios_of(spec, action.id),
+        "flows": _flows_for(spec, {action.id}),
+        "scenarios": _scenarios_for(spec, {action.id}),
     }
 
 
@@ -450,12 +470,8 @@ def _describe_action_family(spec: Spec, declaration: Action) -> dict:
         "where": [_describe(p) for p in declaration.where],
         "variant_count": len(variants),
         "variants": variants,
-        "flows": [
-            f.id
-            for f in spec.flows
-            if any((a := step_action(step)) is not None and a.id in variant_ids for step in f.steps)
-        ],
-        "scenarios": [sc.id for sc in spec.scenarios if sc.action.id in variant_ids],
+        "flows": _flows_for(spec, variant_ids),
+        "scenarios": _scenarios_for(spec, variant_ids),
     }
 
 
@@ -572,13 +588,6 @@ def _describe_flow(spec: Spec, name: str) -> dict:
     }
 
 
-def _flow_uses(flow: Flow, action_id: str) -> bool:
-    return any(
-        (action := step_action(entry)) is not None and action.id == action_id
-        for entry in flow.steps
-    )
-
-
 def _flow_step_str(step: Any) -> str:
     if isinstance(step, Action):
         return step.id
@@ -609,19 +618,18 @@ def _describe_scenario(spec: Spec, name: str) -> dict:
     }
 
 
-# ── affects <target> ───────────────────────────────────────────────────────────
+# ── refs <target> ───────────────────────────────────────────────────────────
 
 
-def affects(spec: Spec, target: str) -> dict:
-    """Impact analysis: what touches this field / entity / action.
-
-    Target forms: 'Entity.field', 'Entity' (or event name), or an action id.
-    """
+def refs(spec: Spec, target: str) -> dict:
+    """Static references to a field, entity, event, action or action family."""
     try:
-        payload = _affects(spec, target)
+        payload = _refs(spec, target)
     except _Unsliceable as exc:
         payload = _unsupported_dependency(exc)
-    return {"schema": AFFECTS_SCHEMA, **payload}
+    except EnabledError as exc:
+        payload = {"error": f"Cannot analyze model dependencies: {exc}"}
+    return {"schema": REFS_SCHEMA, **payload}
 
 
 def _unsupported_dependency(exc: _Unsliceable) -> dict:
@@ -631,94 +639,152 @@ def _unsupported_dependency(exc: _Unsliceable) -> dict:
     }
 
 
-def _affects(spec: Spec, target: str) -> dict:
-    if "." in target:
-        entity_name, field_name = target.split(".", 1)
-        return _affects_field(spec, entity_name, field_name)
-    if any(e.__name__ == target for e in list(spec.entities) + list(spec.events)):
-        return _affects_entity(spec, target)
-    if any(a.id == target for a in spec.actions):
-        return _affects_action(spec, target)
-    return {
-        "error": f"'{target}' is not a known Entity.field, entity, event, or action id",
-        "entities": [e.__name__ for e in spec.entities],
-        "actions": [a.id for a in spec.actions],
-    }
+def _refs(spec: Spec, target: str) -> dict:
+    # Dots also occur in exact action ids, e.g. enum-valued bindings.
+    owner, _, field = target.partition(".")
+    fields = [
+        cls
+        for cls in [*spec.entities, *spec.events]
+        if cls.__name__ == owner and field in all_fields(cls)
+    ]
+    entities = [e for e in spec.entities if e.__name__ == target]
+    events = [e for e in spec.events if e.__name__ == target]
+    actions = [a for a in spec.actions if a.id == target]
+    families = [a for a in spec._declared_actions if a.id == target and a.params]
+    if sum(map(len, (fields, entities, events, actions, families))) > 1:
+        return {"error": f"Ambiguous target '{target}' matches multiple model elements"}
+    if fields:
+        return _refs_field(spec, fields[0], field)
+    if entities:
+        return {"target": target, **_describe_entity(spec, target)}
+    if events:
+        return {"target": target, **_describe_event(spec, target)}
+    if actions:
+        return _refs_actions(spec, target, actions)
+    if families:
+        variants = [a for a in spec.actions if a.family == target]
+        return _refs_actions(spec, target, variants, family=True)
+    for cls in [*spec.entities, *spec.events]:
+        if cls.__name__ == owner:
+            return _not_found("field", target, [f"{owner}.{key}" for key in all_fields(cls)])
+    return {"error": f"Unknown field, entity, event, action or family '{target}'"}
 
 
-def _affects_field(spec: Spec, entity_name: str, field_name: str) -> dict:
-    def _matches(ref: Any) -> bool:
-        return ref.entity_cls.__name__ == entity_name and ref.field_name == field_name
+def _refs_field(spec: Spec, cls: type, field_name: str) -> dict:
+    def matches(ref: FieldRef) -> bool:
+        return ref.entity_cls is cls and ref.field_name == field_name
+
+    def reads_field(variables: set[Var]) -> bool:
+        return any(name == field_name and _entity_cls(key) is cls for key, name in variables)
+
+    def asserts_field(check: Any) -> bool:
+        if isinstance(check, Emitted):
+            return check.event_cls is cls and field_name in check.payload
+        if isinstance(check, Assert):
+            check = check.predicate
+        return reads_field(_predicate_reads(check))
 
     written_by = []
+    read_roles = {}
+    event_bindings = []
     for a in spec.actions:
         for field, effect in _action_writes(a):
-            if _matches(field):
+            if matches(field):
                 entry = {"action": a.id, "effect": _effect_str(effect)}
                 if isinstance(effect, Create):
                     entry["initialization"] = (
                         "explicit" if field_name in effect.fields else "default"
                     )
                 written_by.append(entry)
-
-    read_by = sorted(
-        a.id for a in spec.actions if any(_matches(r) for r in _field_refs(_action_reads(spec, a)))
-    )
-    invariants = [
-        i.id
-        for i in spec.invariants
-        if any(_matches(r) for r in _field_refs(_predicate_reads(i.expression)))
-    ]
-    lifecycles = [lc.id for lc in spec.lifecycles if _matches(lc.field)]
-
-    event_bindings = []
-    for a in spec.actions:
+        roles = [role for role, reads in _action_read_groups(spec, a).items() if reads_field(reads)]
+        if roles:
+            read_roles[a.id] = roles
+        if "emits" not in roles:
+            continue
         for emitted in a.emits:
             if isinstance(emitted, type):
                 continue
             for f, v in emitted.__dict__.items():
                 reads: set[Var] = set()
                 _operand_vars(v, reads)
-                if any(_matches(r) for r in _field_refs(reads)):
+                if reads_field(reads):
                     event_bindings.append(
                         {"action": a.id, "event": type(emitted).__name__, "payload_field": f}
                     )
 
-    impacted_actions = sorted({w["action"] for w in written_by} | set(read_by))
+    queries = []
+    for query in spec.queries:
+        if isinstance(query, DeadActions):
+            continue
+        if isinstance(query, NoDeadEnd):
+            predicates = {"goal": query.goal, "where": query.where}
+        else:
+            predicates = {"predicate": query.predicate}
+        roles = [
+            role
+            for role, pred in predicates.items()
+            if pred is not None and reads_field(_predicate_reads(pred))
+        ]
+        if roles:
+            queries.append({"id": query.id, "roles": roles})
+
+    related = {w["action"] for w in written_by} | set(read_roles)
+    emitted_by = []
+    if issubclass(cls, Event):
+        emitted_by = _describe_event(spec, cls.__name__)["emitted_by"]
+        related.update(e["action"] for e in emitted_by)
     return {
         "kind": "field",
-        "target": f"{entity_name}.{field_name}",
+        "target": f"{cls.__name__}.{field_name}",
+        "field": next(f for f in _fields_of(cls) if f["name"] == field_name),
         "written_by": written_by,
-        "read_by": read_by,
-        "invariants": invariants,
-        "lifecycles": lifecycles,
+        "read_by": sorted(read_roles),
+        "read_roles": read_roles,
+        "invariants": [
+            i.id for i in spec.invariants if reads_field(_predicate_reads(i.expression))
+        ],
+        "lifecycles": [lc.id for lc in spec.lifecycles if matches(lc.field)],
         "event_bindings": event_bindings,
-        "scenarios": sorted({sc.id for sc in spec.scenarios if sc.action.id in impacted_actions}),
+        "emitted_by": emitted_by,
+        "queries": queries,
+        "related_scenarios": sorted(_scenarios_for(spec, related)),
+        "related_flows": sorted(_flows_for(spec, related)),
+        "scenario_assertions": [
+            s.id for s in spec.scenarios if any(asserts_field(check) for check in s.then)
+        ],
+        "flow_assertions": [
+            f.id
+            for f in spec.flows
+            if any(asserts_field(s) for s in f.steps if isinstance(s, (Assert, Emitted)))
+        ],
     }
 
 
-def _affects_entity(spec: Spec, name: str) -> dict:
-    cls = next((e for e in list(spec.entities) + list(spec.events) if e.__name__ == name), None)
-    described = (_describe_entity if cls in spec.entities else _describe_event)(spec, name)
-    described["kind"] = "affects"
-    return described
-
-
-def _affects_action(spec: Spec, action_id: str) -> dict:
-    action = next(a for a in spec.actions if a.id == action_id)
-    reads = _action_reads(spec, action)
-    return {
-        "kind": "action-impact",
-        "target": action_id,
+def _refs_actions(spec: Spec, target: str, actions: list[Action], *, family: bool = False) -> dict:
+    ids = {action.id for action in actions}
+    reads: set[Var] = set()
+    for action in actions:
+        reads.update(_action_reads(spec, action))
+    effects = [e for a in actions for e in a.effect]
+    result = {
+        "kind": "action_family" if family else "action",
+        "target": target,
         "reads": sorted({_describe_operand(r) for r in _field_refs(reads)}),
-        "writes": [_effect_str(e) for e in action.effect],
-        "presence_reads": sorted(repr(key) for key, name in reads if name == PRESENT),
+        "writes": [_effect_str(e) for e in effects],
+        "presence_reads": sorted(
+            repr(key) if isinstance(key, InstanceRef) else key.__name__
+            for key, name in reads
+            if name == PRESENT
+        ),
         "presence_writes": [
             {"instance": repr(e.target), "present": isinstance(e, Create)}
-            for e in action.effect
+            for e in effects
             if isinstance(e, (Create, Delete))
         ],
-        "emits": [_emit_str(e) for e in action.emits],
-        "flows": [f.id for f in spec.flows if _flow_uses(f, action_id)],
-        "scenarios": _scenarios_of(spec, action_id),
+        "emits": [_emit_str(e) for a in actions for e in a.emits],
+        "flows": _flows_for(spec, ids),
+        "scenarios": _scenarios_for(spec, ids),
     }
+    if family:
+        result.update(variant_count=len(actions), variants=[a.id for a in actions])
+    return result

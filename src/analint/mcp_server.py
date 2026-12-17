@@ -1,11 +1,12 @@
 """MCP server exposing the analint spec to AI agents.
 
-Five tools over the same core as the CLI:
+Six tools over the same core as the CLI:
+  - impact(base, path)       — compare source declarations against a local Git revision
   - check(path, what_if?)    — validate the spec, optionally with a hypothesis patch
   - explore(path, query?, …) — bounded reachability exploration artifact
   - trace(path, query)       — a query or invariant's witness/counterexample as state changes
   - show(path, kind?, name?) — overview, a kind's ids, or details of one object
-  - affects(target, path)    — impact analysis for a field / entity / action
+  - refs(target, path)       — static references to a field / entity / event / action / family
 
 Run: `analint-mcp` (stdio transport). Requires the optional dependency:
 `pip install analint[mcp]`.
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from analint import query as q
+from analint.impact import impact as source_impact
 from analint.mcp_worker import isolated_request
 from analint.reporter.json_reporter import result_to_dict
 from analint.validator.engine import build_spec, validate
@@ -143,11 +145,11 @@ def show_spec(path: str = ".", kind: str | None = None, name: str | None = None)
 
 
 @isolated_request
-def affects_target(target: str, path: str = ".") -> dict:
+def refs_target(target: str, path: str = ".") -> dict:
     spec, _, load_errors = build_spec(Path(path))
     if spec is None:
         return _no_spec(load_errors)
-    return q.affects(spec, target)
+    return q.refs(spec, target)
 
 
 def _no_spec(load_errors: list) -> dict:
@@ -181,7 +183,7 @@ def build_server() -> Any:
     ) -> dict:
         """Validate the analint spec at `path` (structural checks + scenario runs).
 
-        `checks` selects flow/query/invariant ids (KIND:ID disambiguates), retaining
+        `checks` selects scenario/flow/query/invariant ids (KIND:ID disambiguates), retaining
         every system action. A selected PASS covers only the reported scope.
         `scenario_ids` runs only matching scenarios unless `checks` adds other checks.
         `tags` can narrow those scenarios or filter scenarios in a full check.
@@ -272,6 +274,15 @@ def build_server() -> Any:
         return trace_spec(path, query, what_if, slice, max_states, cache, tlc, tlc_timeout)
 
     @mcp.tool()
+    def impact(base: str, path: str = ".") -> dict:
+        """Compare spec source against a local Git revision without executing either version.
+
+        Reports changed declarations, lost references and unchanged consumers for
+        review. Run check separately to verify behaviour.
+        """
+        return source_impact(base, Path(path))
+
+    @mcp.tool()
     def show(path: str = ".", kind: str | None = None, name: str | None = None) -> dict:
         """Inspect the spec model at `path`.
 
@@ -286,14 +297,14 @@ def build_server() -> Any:
         return show_spec(path, kind, name)
 
     @mcp.tool()
-    def affects(target: str, path: str = ".") -> dict:
-        """Impact analysis before changing something.
+    def refs(target: str, path: str = ".") -> dict:
+        """List static references to a model element.
 
-        `target` is 'Entity.field' (who reads/writes it, which invariants and
-        lifecycles constrain it), an entity/event name, or an action id (what
-        it touches and what it emits).
+        Accepts Entity.field, Event.field, entity/event names and exact action
+        or family ids. Field reports distinguish related scenarios and flows
+        from assertions that reference the field. Use check for verification.
         """
-        return affects_target(target, path)
+        return refs_target(target, path)
 
     return mcp
 

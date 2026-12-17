@@ -1,11 +1,11 @@
 # analint roadmap
 
-**0.7.6** was published on 2026-12-12. `Enabled(action, **params)` relates sibling actions by
-enabledness in queries, invariants and change rules (#227, #229).
-[PyPI](https://pypi.org/project/analint/0.7.6/) · [Changelog](CHANGELOG.md)
+**0.8.0** introduces `refs` for model references, `impact` for comparing source
+changes and `check --only` for selecting checks across all four kinds.
+[PyPI](https://pypi.org/project/analint/0.8.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
-`exness-spec` requires `analint>=0.7.0` and commits its `analint.lock`. On 0.7.5
+`exness-spec` commits its `analint.lock`. On 0.7.5
 its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
 20 invariants, 240 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)

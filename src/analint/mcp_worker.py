@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Protocol
 
-_OPERATIONS = {"check_spec", "explore_spec", "trace_spec", "show_spec", "affects_target"}
+_OPERATIONS = {"check_spec", "explore_spec", "trace_spec", "show_spec", "refs_target"}
 
 
 class _Operation[**P](Protocol):

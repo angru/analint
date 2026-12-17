@@ -23,8 +23,8 @@ and verification. Each invocation sees the current spec declarations.
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--compact` | Group and sample findings in JSON output (requires `--format json`) |
-| `--check ID` | 0.1.0: select a flow, query or invariant; repeat or use `KIND:ID` |
-| `-s, --scenario ID` | Run only the named scenarios plus any explicit `--check` selections. Repeat for multiple ids. |
+| `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
+| `-s, --scenario ID` | Run only the named scenarios plus any explicit `--only` selections. Repeat for multiple ids. |
 | `-t, --tag TAG` | Filter scenarios by tag; repeat for multiple tags |
 | `--strict` | Warnings fail the run |
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
@@ -38,7 +38,7 @@ and verification. Each invocation sees the current spec declarations.
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
 | `--explain-work` | Report graph reuse, engine stage timings and change-rule fallbacks |
 
-`--scenario` without `--check` runs the selected scenarios after structural
+A scenario-only selection runs the selected scenarios after structural
 validation and skips canonical root expansion, lifecycle fixture warnings,
 and separate flow, invariant and query checks. A tag-only filter keeps the
 full check and filters scenario execution.
@@ -146,7 +146,7 @@ Engine selectors accept bare and qualified query and invariant IDs, plus
 `contract:ID`, `invariant:*`, and query-type groups such as `query:Reachable`.
 Within each source, an exact ID takes precedence over a group. Command-line
 rules take precedence over profile rules. Resolve selectors against the composed
-model before applying `--check`. Conflicts at equal specificity and selectors
+model before applying `--only`. Conflicts at equal specificity and selectors
 that match no eligible check are usage errors (exit 2).
 
 `auto` tries BDD, SMT-BMC and stock for `Reachable` and the live portion of
@@ -214,36 +214,34 @@ with explicit `--fast` and `--locked`. Use `analint trace` for standard checker 
 
 ### Selecting checks over one model
 
-Available in 0.1.0.
-
-`--check` changes the checks to run, not the system being checked. It retains
-all declared actions, constraints and roots. For example, from a source checkout:
+Use `--only` for any kind of check. Each selection retains all declared
+actions, constraints and roots. Try these from a source checkout.
 
 ```bash
-analint check benchmarks/shared_checks.py --check checkout
-analint check benchmarks/shared_checks.py --check release_reservation
-analint check benchmarks/shared_checks.py --check query:shipment_keeps_reservation
-analint check benchmarks/shared_checks.py --check checkout --check can_ship --max-states 100
+analint check benchmarks/shared_checks.py --only reserve_example
+analint check benchmarks/shared_checks.py --only scenario:reserve_example --only flow:checkout
+analint check benchmarks/shared_checks.py --only query:shipment_keeps_reservation
+analint check benchmarks/shared_checks.py --only checkout --only can_ship --max-states 100
 ```
 
-Use `--scenario ID` to validate the whole model's structure and execute only
-the named scenarios. Each scenario still checks applicable invariants and
-the action's change rules on its concrete step. Scenario-only runs skip
-flows, global invariant and query checks, and exploration of canonical roots.
-They do not read or update engine routes in `analint.lock`.
-Use `--check` alongside `--scenario` to add named flows or properties.
-`--tag` can narrow the scenario selection. With neither `--check` nor
-`--scenario`, the full check runs and `--tag` filters its scenarios.
-Scenario ids and tags intersect as before. Unknown ids/tags, ambiguous check ids,
-and filters matching no scenarios fail as usage errors (exit 2). Bare check ids
-must be unique across flows, queries and invariants; `flow:ID`, `query:ID` and
-`invariant:ID` disambiguate. Repeated selectors are deduplicated.
+Bare IDs must be unique across all four kinds. Use `scenario:ID`, `flow:ID`,
+`query:ID` or `invariant:ID` to disambiguate. Repeats are deduplicated.
+`--check` is an alias for `--only`. The existing `--scenario ID` option adds
+a scenario to the same selection.
+
+With only scenarios selected, each step still checks applicable invariants
+and change rules. The run skips flows, global invariant and query checks,
+canonical exploration and engine routes in `analint.lock`.
+`--tag` narrows the selected scenarios. If no scenario IDs were supplied,
+it selects all scenarios with matching tags. A tag alone keeps the full
+check and filters its scenarios. Unknown IDs or tags, ambiguous IDs and
+empty intersections fail as usage errors (exit 2).
 
 Structural validation always covers the whole model, including unselected
 behavior. Flows keep their own `given`; queries keep their declared roots or the
 canonical initial relation. No selection changes roots or mutates budgets.
 
-An explicit `--check` run decides the requested checks and assesses the actions
+An explicit `--only` run decides the requested checks and assesses the actions
 in their slices. Query-owned roots also receive diagnostic invariant checks,
 which can explore additional slices. Their incidental findings go under
 `model_findings`. Invariants keep the same transition graph for every check.
@@ -252,7 +250,7 @@ which can explore additional slices. Their incidental findings go under
 The verdict and exit code aggregate only the requested checks and transition
 defects within their covered action slices. **0.3.0:** sliced selections explore the
 selected slices and action-slice defect coverage. For example,
-`analint check benchmarks/independent_checks.py --check safe_a` passes and
+`analint check benchmarks/independent_checks.py --only safe_a` passes and
 identifies `bump_b` as unassessed, while the unfiltered check fails on B's
 invariant. Flow-only requests check applicable invariants at each step and skip
 global exploration.
@@ -359,7 +357,7 @@ the decision:
 
 Run `analint check PATH --explain-work` with stock, `--fast`, or `--locked`.
 The flag preserves engine selection, including routes learned in an existing
-lock. Add `--check ID` to focus on specific properties. Full and compact JSON
+lock. Add `--only ID` to focus on specific properties. Full and compact JSON
 include an `exploration_work` object.
 
 | Field | Meaning |
@@ -396,7 +394,7 @@ when these budgets are exceeded.
 
 ### Explain slice dependencies
 
-Run `analint check PATH --check QUERY_OR_INVARIANT --explain-slice` to see why a
+Run `analint check PATH --only QUERY_OR_INVARIANT --explain-slice` to see why a
 field or action entered that property's ordinary native slice.
 For example, an order query reads the order count. An action that increments it
 joins as a writer. If that action requires a positive payment count, the payment
@@ -413,7 +411,7 @@ decisions. A capped run can still explain its dependencies because closure
 construction does not require a completed search.
 
 **0.4.0 (#68, recovery diagnostics).** Use
-`analint check PATH --check QUERY --explain-recovery` for a terminal explanation
+`analint check PATH --only QUERY --explain-recovery` for a terminal explanation
 of a sliced `NoDeadEnd` check. JSON includes these details in `queries[].model`.
 The final entry of `attempts` identifies the native deciding graph. Earlier
 entries give the reason a projection or refinement could not decide the query.
@@ -610,39 +608,61 @@ an empty family remains inspectable with zero variants. This does not expand
 or execute the family again. A concrete action id keeps `kind: "action"` and
 its existing detail format, taking precedence over a family name if both match.
 
-## affects
+## refs
 
 ```bash
-analint affects Queue.open_tickets -p .
-analint affects Ticket -p .
-analint affects resolve -p .
+analint refs Queue.open_tickets -p .
+analint refs Ticket -p .
+analint refs resolve -p .
 ```
 
-`affects TARGET --path PATH` returns `analint.affects/v1`. Targets are fields
-(`Entity.field`), entity/event names or action ids. Inspect readers, writers,
-constraints and scenario coverage before changing the model.
+`refs TARGET --path PATH` returns `analint.refs/v1` for a field
+(`Entity.field` or `Event.field`), entity/event name, action id or parameterized
+action family id. Copy exact variant ids from `show action FAMILY_ID` and quote
+them in the shell. Dots in ids are supported. Unknown and ambiguous targets
+return an error (CLI exit 1), including misspelled field names.
 
-Since 0.0.5, field writers include `Create` initialization, including omitted
+Field reports separate several kinds of evidence.
+
+- `field` gives the declaration and bounds. `invariants` and `lifecycles` list
+  constraints involving this field.
+- `written_by` shows assignments. `read_by` lists actions and `read_roles`
+  explains each read (`pre`, `explore_pre`, `effect`, `post`, `ensures`, `emits`,
+  `implicit_guard`). `event_bindings` identifies the payloads using this value.
+  For an event field, `emitted_by` lists producers.
+- `related_scenarios` and `related_flows` use one of those actions, including
+  refused steps. They may never check the value.
+- `scenario_assertions` and `flow_assertions` reference the field in `then`,
+  `Assert` or `Emitted`, even when the action itself never touches the field.
+  `queries` gives each query id and matching roles (`predicate`, `goal`, `where`).
+
+These are static dependencies of the loaded model. Predicate analysis expands
+`Enabled`. The report excludes initial roots, `given` snapshots and Python
+constant names. A reference does not establish that a check would catch a
+change. Run `check` to verify the specification.
+
+Field writers include `Create` initialization, including omitted
 fields taking their defaults. Such entries carry `initialization: "explicit"` or `"default"`
 and render the `Create(...)` operation. `Delete` changes presence rather than
 assigning field values. Entity `written_by` includes both creation and deletion.
 
 Reads cover pre/post predicates, effect right-hand sides, old Add/Subtract
 targets, emitted payload expressions, lifecycle transition source states and
-terminal locks. These are static dependencies across possible worlds, not a
-claim that every expression executes in every state. Payload/post references
+terminal locks. Payload/post references
 describe next-state dependencies; they need not read the old value of a field
 the same action assigns. World invariants are listed separately from action reads.
 
-Action reports add `presence_reads` (instance labels) and `presence_writes`
-(`{"instance": "Item['a']", "present": true|false}`). These cover explicit
+Family reports list `variants` and aggregate reads, writes, emissions, flows and
+scenarios across the expanded actions. Look up a single variant for its exact
+effects. Action reports add `presence_reads` (instance labels) and `presence_writes`
+(`{"instance": "Item['a']", "present": true|false}`). Singleton presence
+checks from `Enabled` use the class name. These cover explicit
 Present predicates, scoped field reads, finite quantifier/aggregate membership
 and the implicit guards for modifying/creating/deleting a slot. Entity reports
 add `presence_read_by` and `presence_written_by`; their ordinary reader/writer
 lists also include presence dependencies. Field reports remain about field
 values. `Key(ref)` alone reads neither fields nor presence; quantification over
-keys still reads domain membership. Expression-based event bindings and their
-scenarios are included. These are additive fields in the existing v1 schemas.
+keys still reads domain membership.
 
 **0.1.0:** if a `--what-if` file cannot be loaded, both `explore` and
 `trace` return a load error (exit 3), just as `check` rejects that preparation.
@@ -668,8 +688,8 @@ and budget decisions; use `--no-slice` for the whole model. 0.1.0: pass the
 same budget/cache/TLC options used for the selected check. A trace call selects
 that one property and applies the supplied options for this invocation. `query:ID` and `invariant:ID` disambiguate.
 `trace` accepts only queries and invariants: a `flow:ID` selector copied from
-`--check` is not a valid trace target and returns an unknown-property error.
-Run that flow with `check --check flow:ID` instead.
+`--only` is not a valid trace target and returns an unknown-property error.
+Run that flow with `check --only flow:ID` instead.
 
 0.1.0 trace metadata includes `selection`, `verification_verdict` and
 exploration `findings`. Unrelated findings and their bounded coverage appear in
@@ -739,7 +759,7 @@ use qualified imports, as shown in the [tutorial](getting-started.md#test-a-prop
 
 ```bash
 analint show -p path/to/spec
-analint affects Entity.field -p path/to/spec
+analint refs Entity.field -p path/to/spec
 analint check path/to/spec --what-if hypothesis.py --format json
 # Apply the accepted change to the spec, then check again.
 analint check path/to/spec --strict
@@ -761,7 +781,7 @@ The following table applies to **check**:
 | `3` | Spec failed to load or no root spec was found |
 | `4` | INCONCLUSIVE, including an unchecked invariant or action change rule |
 
-For show, affects, trace and explore, a successful response means the inspection
+For show, refs, impact, trace and explore, a successful response means the inspection
 operation ran; inspect the returned data to interpret verification results.
 Machine-readable operation errors use `analint.error/v1` where supported.
 
@@ -787,3 +807,36 @@ uv run --frozen --group docs mkdocs build --strict
 
 The docs workflow performs these checks for pull requests and main-branch
 pushes before its main-branch-only deployment.
+
+## impact
+
+```bash
+analint impact --base main -p .
+```
+
+Compare a local Git revision with files currently on disk, including staged and
+unstaged edits. Both versions must have an entry at the same path. The command
+reads Git objects and Python source without checking out files or importing
+either version. MCP exposes the same report via `impact(base, path=".")`.
+
+The `analint.impact/v1` JSON report identifies the resolved commit in `base`.
+Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
+
+| Field | What to inspect |
+| --- | --- |
+| `added`, `removed`, `changed` | Declarations entering or leaving the import graph, or changing their syntax tree or resolved references. Formatting and comments are ignored. |
+| `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
+| `review` | An unchanged peer still uses that target and no newly used declaration leads back to it. For example, one action replaced a shared predicate with a literal while another kept the predicate. |
+| `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
+
+The comparison covers simple top-level assignments, classes and functions in the
+entry and its explicit package-relative imports below the entry directory.
+It follows aliases and can include newly imported untracked modules. Absolute
+imports, re-exports, dynamic bindings and runtime model membership are outside
+its scope. Two independently written copies of a rule may share no named
+reference and produce no review candidate.
+
+Exit code `0` means the comparison ran, even if it found candidates. Run
+`analint check` to verify behaviour. An invalid revision, missing entry or
+relative module, unsupported relative wildcard import, repeated declaration
+or syntax error returns JSON with `error` and exit code `1`.

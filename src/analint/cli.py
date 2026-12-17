@@ -10,6 +10,7 @@ import typer
 from typer.core import TyperGroup
 
 from analint import query as q
+from analint.impact import impact as source_impact
 from analint.models.root import Spec
 from analint.reporter.json_reporter import report_json
 from analint.reporter.terminal import report_terminal
@@ -87,11 +88,12 @@ def check(
     ),
     checks: list[str] | None = typer.Option(
         None,
+        "--only",
         "--check",
-        help="Select a flow, query or invariant id (repeatable; KIND:ID disambiguates)",
+        help="Select a scenario, flow, query or invariant by ID or KIND:ID. Repeat to combine.",
     ),
     scenario: list[str] | None = typer.Option(
-        None, "--scenario", "-s", help="Run selected scenarios only, plus any explicit --check ids"
+        None, "--scenario", "-s", help="Select scenarios by ID. Can be combined with --only."
     ),
     tag: list[str] | None = typer.Option(
         None, "--tag", "-t", help="Filter scenarios by tag (repeatable)"
@@ -378,6 +380,20 @@ def trace(
 
 
 @app.command()
+def impact(
+    base: str = typer.Option(..., "--base", help="Local Git revision to compare against"),
+    path: Path = typer.Option(
+        Path("."), "--path", "-p", help="Directory with spec.py, or a spec file"
+    ),
+) -> None:
+    """Compare Python declarations and flag lost shared references for review (JSON)."""
+    payload = source_impact(base, path)
+    if "error" in payload:
+        _emit_error(payload)
+    _emit(payload)
+
+
+@app.command()
 def show(
     kind: str | None = typer.Argument(
         None,
@@ -397,15 +413,17 @@ def show(
 
 
 @app.command()
-def affects(
-    target: str = typer.Argument(..., help="Entity.field, entity/event name, or action id"),
+def refs(
+    target: str = typer.Argument(
+        ..., help="Entity.field, Event.field, entity/event name, action or family id"
+    ),
     path: Path = typer.Option(
         Path("."), "--path", "-p", help="Directory with spec.py, or a spec file"
     ),
 ) -> None:
-    """Impact analysis: what reads, writes, or depends on the target. Output is JSON."""
+    """List static references to the target, including readers and writers. Output is JSON."""
     spec = _load_spec_or_exit(path)
-    payload = q.affects(spec, target)
+    payload = q.refs(spec, target)
     if "error" in payload:
         _emit_error(payload)
     _emit(payload)

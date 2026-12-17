@@ -75,12 +75,12 @@ def check_cli(tutorial: Path, identity: Path, hypothesis: Path) -> None:
         semantic(cli("check", str(tutorial), "--strict", "-f", "json")) == semantic(fresh),
         "what-if changed the root",
     )
-    impact = cli("affects", "Item.owner", "-p", str(identity))
-    require({w["action"] for w in impact["written_by"]} == {"create"}, "Create writer missing")
-    require("created" in impact["scenarios"], "Create scenario missing")
+    refs = cli("refs", "Item.owner", "-p", str(identity))
+    require({w["action"] for w in refs["written_by"]} == {"create"}, "Create writer missing")
+    require("created" in refs["related_scenarios"], "Create scenario missing")
     trace = cli("trace", "query", "-p", str(identity), "-f", "json")
     require([s["action"] for s in trace["steps"]] == ["create"], "wrong scoped trace")
-    print("CLI PASS/FAIL/INCONCLUSIVE, what-if, cache and Create impact: PASS", flush=True)
+    print("CLI PASS/FAIL/INCONCLUSIVE, what-if, cache and Create refs: PASS", flush=True)
 
 
 async def check_mcp(tutorial: Path, identity: Path, hypothesis: Path) -> None:
@@ -96,7 +96,8 @@ async def check_mcp(tutorial: Path, identity: Path, hypothesis: Path) -> None:
         await session.initialize()
         tools = await session.list_tools()
         require(
-            {t.name for t in tools.tools} == {"check", "show", "affects", "explore", "trace"},
+            {t.name for t in tools.tools}
+            == {"check", "show", "refs", "impact", "explore", "trace"},
             "wrong MCP tool set",
         )
 
@@ -113,17 +114,15 @@ async def check_mcp(tutorial: Path, identity: Path, hypothesis: Path) -> None:
             verdict(await call("check", {"path": str(tutorial), **extra}), expected)
         overview = await call("show", {"path": str(identity)})
         require(overview == cli("show", "-p", str(identity)), "MCP/CLI overview differs")
-        impact = await call("affects", {"path": str(identity), "target": "Item.owner"})
-        require(
-            impact == cli("affects", "Item.owner", "-p", str(identity)), "MCP/CLI impact differs"
-        )
+        refs = await call("refs", {"path": str(identity), "target": "Item.owner"})
+        require(refs == cli("refs", "Item.owner", "-p", str(identity)), "MCP/CLI references differ")
         graph = await call("explore", {"path": str(identity)})
         require(
             graph["summary"]["states"] == 2 and graph["graph"] is None, "wrong compact exploration"
         )
         trace = await call("trace", {"path": str(identity), "query": "query"})
         require([s["action"] for s in trace["steps"]] == ["create"], "wrong MCP trace")
-    print("MCP stdio initialization, five tools and verdicts: PASS", flush=True)
+    print("MCP stdio initialization, six tools and verdicts: PASS", flush=True)
 
 
 def main() -> None:

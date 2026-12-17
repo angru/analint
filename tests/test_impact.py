@@ -1,4 +1,4 @@
-"""Impact reports must include initialization, expressions and implicit guards."""
+"""Reference reports must include initialization, expressions and implicit guards."""
 
 import json
 from enum import Enum
@@ -10,22 +10,30 @@ from typer.testing import CliRunner
 from analint import (
     Action,
     Add,
+    Assert,
     Bound,
     Count,
     Create,
+    DeadActions,
     Delete,
+    Emitted,
+    Enabled,
     Entity,
     Event,
     Field,
+    Flow,
     ForAll,
     Invariant,
     Key,
     Lifecycle,
     Max,
     Min,
+    NoDeadEnd,
     Not,
     Param,
     Present,
+    Reachable,
+    Scenario,
     Scope,
     Set,
     Spec,
@@ -34,7 +42,7 @@ from analint import (
 )
 from analint import query as q
 from analint.cli import app
-from analint.mcp_server import affects_target, show_spec
+from analint.mcp_server import refs_target, show_spec
 from analint.validator.engine import build_spec, validate
 
 
@@ -60,7 +68,7 @@ def issue4(tmp_path):
             action=set_flag, given=[record(flag=False)], then=[record.flag == True],
         )
         probe = Spec(
-            id="affects_create_probe", name="Create field initialization impact probe",
+            id="refs_create_probe", name="Create field initialization probe",
             actions=[create_record, set_flag],
             scenarios=[create_initializes_flag, set_updates_flag],
         )
@@ -73,15 +81,16 @@ def test_issue4_reports_both_writers_and_their_scenarios(issue4):
     result = validate(issue4)
     assert result.effective_verdict() == "PASS"
     assert len(result.scenario_results) == 2
-    payload = affects_target("Record.flag", str(issue4))
+    payload = refs_target("Record.flag", str(issue4))
     assert {w["action"] for w in payload["written_by"]} == {"create_record", "set_flag"}
     assert payload["written_by"][0] == {
         "action": "create_record",
         "effect": "Create(Record['record'], flag=True)",
         "initialization": "explicit",
     }
-    assert payload["scenarios"] == ["create_initializes_flag", "set_updates_flag"]
-    assert affects_target("create_record", str(issue4))["writes"] == [
+    assert payload["related_scenarios"] == ["create_initializes_flag", "set_updates_flag"]
+    assert payload["scenario_assertions"] == payload["related_scenarios"]
+    assert refs_target("create_record", str(issue4))["writes"] == [
         "Create(Record['record'], flag=True)"
     ]
     entity = show_spec(str(issue4), "entity", "Record")
@@ -92,11 +101,11 @@ def test_issue4_reports_both_writers_and_their_scenarios(issue4):
 def test_issue4_query_cli_and_mcp_agree(issue4, target):
     spec, _, errors = build_spec(issue4)
     assert spec is not None, errors
-    expected = q.affects(spec, target)
-    cli = CliRunner().invoke(app, ["affects", target, "-p", str(issue4)])
+    expected = q.refs(spec, target)
+    cli = CliRunner().invoke(app, ["refs", target, "-p", str(issue4)])
     assert cli.exit_code == 0, cli.output
-    assert json.loads(cli.output) == expected == affects_target(target, str(issue4))
-    assert expected["schema"] == "analint.affects/v1"
+    assert json.loads(cli.output) == expected == refs_target(target, str(issue4))
+    assert expected["schema"] == "analint.refs/v1"
 
 
 @pytest.fixture
@@ -168,7 +177,7 @@ def impact():
 
 
 def test_create_initializes_defaults_and_expanded_targets(impact):
-    payload = q.affects(impact, "Item.value")
+    payload = q.refs(impact, "Item.value")
     creates = [w for w in payload["written_by"] if w["effect"].startswith("Create(")]
     assert len(creates) == 3
     assert {w["initialization"] for w in creates} == {"default", "explicit"}
@@ -177,14 +186,14 @@ def test_create_initializes_defaults_and_expanded_targets(impact):
         "Create(Item['b'], value=(Source.value + 1))",
         "Create(Item['a'])",
     }
-    owner = q.affects(impact, "Item.owner")
+    owner = q.refs(impact, "Item.owner")
     assert len(owner["written_by"]) == 3
     assert all(w["initialization"] == "default" for w in owner["written_by"])
     assert "delete" not in {w["action"] for w in payload["written_by"]}
 
 
 def test_rhs_and_event_expression_readers_are_included(impact):
-    payload = q.affects(impact, "Source.value")
+    payload = q.refs(impact, "Source.value")
     create_ids = {a.id for a in impact.actions if a.id.startswith("create(")}
     assert len(create_ids) == 2
     assert set(payload["read_by"]) == create_ids | {"copy", "add", "subtract", "emit", "aggregate"}
@@ -192,14 +201,14 @@ def test_rhs_and_event_expression_readers_are_included(impact):
         {"action": "emit", "event": "Notice", "payload_field": "value"},
         {"action": "aggregate", "event": "Notice", "payload_field": "value"},
     ]
-    assert q.affects(impact, "copy")["reads"] == ["Item['a'].status", "Source.value"]
-    assert q.affects(impact, "emit")["emits"] == ["Notice(value=(Source.value + 1))"]
+    assert q.refs(impact, "copy")["reads"] == ["Item['a'].status", "Source.value"]
+    assert q.refs(impact, "emit")["emits"] == ["Notice(value=(Source.value + 1))"]
     assert q.describe(impact, "entity", "Source")["read_by"] == payload["read_by"]
 
 
 @pytest.mark.parametrize("action,slot", [("add", "a"), ("subtract", "b")])
 def test_numeric_updates_read_the_old_target(impact, action, slot):
-    payload = q.affects(impact, action)
+    payload = q.refs(impact, action)
     assert payload["reads"] == [f"Item['{slot}'].status", f"Item['{slot}'].value", "Source.value"]
     assert payload["presence_reads"] == [f"Item['{slot}']"]
     assert payload["presence_writes"] == []
@@ -207,27 +216,27 @@ def test_numeric_updates_read_the_old_target(impact, action, slot):
 
 @pytest.mark.parametrize("action", ["aggregate", "extrema"])
 def test_aggregate_payloads_read_fields_and_domain_presence(impact, action):
-    payload = q.affects(impact, action)
+    payload = q.refs(impact, action)
     assert {"Item['a'].value", "Item['b'].value"} <= set(payload["reads"])
     assert payload["presence_reads"] == ["Item['a']", "Item['b']"]
-    bindings = q.affects(impact, "Item.value")["event_bindings"]
+    bindings = q.refs(impact, "Item.value")["event_bindings"]
     assert {b["action"] for b in bindings} == {"aggregate", "extrema"}
 
 
 def test_presence_and_terminal_guards_are_separate_from_field_writes(impact):
-    delete = q.affects(impact, "delete")
+    delete = q.refs(impact, "delete")
     assert delete["reads"] == ["Item['a'].status"]
     assert delete["writes"] == ["Delete(Item['a'])"]
     assert delete["presence_reads"] == ["Item['a']"]
     assert delete["presence_writes"] == [{"instance": "Item['a']", "present": False}]
-    defaults = q.affects(impact, "defaults")
+    defaults = q.refs(impact, "defaults")
     assert defaults["reads"] == []  # Create has no terminal-state lock.
     assert defaults["presence_reads"] == ["Item['a']"]
     assert defaults["presence_writes"] == [{"instance": "Item['a']", "present": True}]
-    assert q.affects(impact, "absent")["reads"] == []
-    assert q.affects(impact, "absent")["presence_reads"] == ["Item['a']"]
-    assert "delete" in q.affects(impact, "Item.status")["read_by"]
-    entity = q.affects(impact, "Item")
+    assert q.refs(impact, "absent")["reads"] == []
+    assert q.refs(impact, "absent")["presence_reads"] == ["Item['a']"]
+    assert q.refs(impact, "Item.status")["read_roles"]["delete"] == ["implicit_guard"]
+    entity = q.refs(impact, "Item")
     assert "delete" in entity["written_by"]
     assert "absent" in entity["read_by"]
     assert "absent" in entity["presence_read_by"]
@@ -237,17 +246,15 @@ def test_presence_and_terminal_guards_are_separate_from_field_writes(impact):
 
 
 def test_key_values_have_no_reads_but_quantifiers_read_membership(impact):
-    keys = q.affects(impact, "keys")
+    keys = q.refs(impact, "keys")
     assert keys["reads"] == keys["presence_reads"] == []
-    quantified = q.affects(impact, "quantified")
+    quantified = q.refs(impact, "quantified")
     assert quantified["reads"] == []
     assert quantified["presence_reads"] == ["Item['a']", "Item['b']"]
-    assert "keys" not in q.affects(impact, "Item")["read_by"]
+    assert "keys" not in q.refs(impact, "Item")["read_by"]
 
 
 def test_payload_only_reader_includes_its_scenario():
-    from analint import Scenario
-
     class Source(Entity):
         value: int = 1
 
@@ -257,9 +264,11 @@ def test_payload_only_reader_includes_its_scenario():
     emit = Action(id="emit", emits=[Notice(value=Source.value + Source.value)])
     scenario = Scenario(id="payload", action=emit, given=[Source()])
     spec = Spec(id="s", name="S", actions=[emit], scenarios=[scenario])
-    payload = q.affects(spec, "Source.value")
+    payload = q.refs(spec, "Source.value")
     assert payload["read_by"] == ["emit"]
-    assert payload["scenarios"] == ["payload"]
+    assert payload["related_scenarios"] == ["payload"]
+    assert payload["scenario_assertions"] == []
+    assert payload["read_roles"] == {"emit": ["emits"]}
     assert payload["event_bindings"] == [
         {"action": "emit", "event": "Notice", "payload_field": "value"}
     ]
@@ -275,8 +284,8 @@ def test_nonterminal_lifecycle_assignment_reads_the_old_state():
 
     finish = Action(id="finish", effect=[Set(Job.status, Status.END)])
     spec = Spec(id="s", name="S", actions=[finish])
-    assert q.affects(spec, "finish")["reads"] == ["Job.status"]
-    assert q.affects(spec, "Job.status")["read_by"] == ["finish"]
+    assert q.refs(spec, "finish")["reads"] == ["Job.status"]
+    assert q.refs(spec, "Job.status")["read_by"] == ["finish"]
 
 
 @pytest.fixture(params=["effect", "operand", "predicate"])
@@ -312,20 +321,20 @@ def unsupported_dependency(tmp_path, request):
     return entry, request.param
 
 
-def test_unsupported_affects_is_a_shared_error_without_traceback(unsupported_dependency):
+def test_unsupported_refs_is_a_shared_error_without_traceback(unsupported_dependency):
     entry, kind = unsupported_dependency
     spec, _, errors = build_spec(entry)
     assert spec is not None, errors
     targets = ["Counter.n", "Counter"] + ([] if kind == "predicate" else ["weird"])
     for target in targets:
-        expected = q.affects(spec, target)
-        assert expected["schema"] == "analint.affects/v1"
+        expected = q.refs(spec, target)
+        assert expected["schema"] == "analint.refs/v1"
         assert "unsupported" in expected["error"]
         assert "analint check" in expected["error"]
-        result = CliRunner().invoke(app, ["affects", target, "-p", str(entry)])
+        result = CliRunner().invoke(app, ["refs", target, "-p", str(entry)])
         assert result.exit_code == 1, result.output
         assert "Traceback" not in result.output and "_Unsliceable" not in result.output
-        assert json.loads(result.output) == affects_target(target, str(entry)) == expected
+        assert json.loads(result.output) == refs_target(target, str(entry)) == expected
 
 
 def test_show_entity_reports_unsupported_dependencies(unsupported_dependency):
@@ -366,3 +375,131 @@ def test_plain_dataclass_invariant_fails_check_cli_and_mcp(tmp_path, monkeypatch
     assert payload["verdict"] == "FAIL"
     assert "unsupported operand node: Plain" in result.output
     assert check_spec(str(entry), cache=cache)["verdict"] == "FAIL"
+
+
+def test_unknown_field_fails_in_cli_and_mcp(issue4):
+    result = CliRunner().invoke(app, ["refs", "Record.falg", "-p", str(issue4)])
+    assert result.exit_code == 1
+    payload = json.loads(result.output)
+    assert payload == refs_target("Record.falg", str(issue4))
+    assert "error" in payload and payload["known"] == ["Record.flag"]
+
+
+def test_ambiguous_names_fail_closed():
+    class Task(Entity):
+        done: bool = False
+
+    spec = Spec(
+        id="tasks",
+        name="Tasks",
+        entities=[Task],
+        actions=[Action(id="Task"), Action(id="Task.done")],
+    )
+    for target in ("Task", "Task.done"):
+        assert "Ambiguous" in q.refs(spec, target)["error"]
+
+
+def test_family_and_exact_dotted_variant_across_surfaces(tmp_path):
+    entry = tmp_path / "spec.py"
+    entry.write_text(
+        dedent("""\
+        from enum import Enum
+        from analint import Action, Entity, Flow, Param, Refused, Scenario, Set, Spec
+
+        class Method(Enum):
+            CARD = "card"
+            CASH = "cash"
+
+        class Account(Entity):
+            method: Method = Method.CASH
+
+        method = Param("method", Method)
+        choose = Action(params=[method], pre=[Account.method != method],
+                        effect=[Set(Account.method, method)])
+        card = Scenario(action=choose.bind(method=Method.CARD), given=[Account()])
+        cash = Flow(given=[Account()], steps=[Refused(choose.bind(method=Method.CASH))])
+        spec = Spec(id="s", name="S", actions=[choose], scenarios=[card], flows=[cash])
+        """)
+    )
+    spec, _, errors = build_spec(entry)
+    assert spec is not None, errors
+    card, cash = [a.id for a in spec.actions]
+    assert "." in card
+    for target in ("choose", card, cash):
+        cli = CliRunner().invoke(app, ["refs", target, "-p", str(entry)])
+        assert cli.exit_code == 0, cli.output
+        assert json.loads(cli.output) == q.refs(spec, target) == refs_target(target, str(entry))
+    family = q.refs(spec, "choose")
+    assert family["kind"] == "action_family"
+    assert family["variants"] == [card, cash]
+    assert family["reads"] == ["Account.method"]
+    assert family["flows"] == ["cash"]
+    assert family["scenarios"] == ["card"]
+    assert q.refs(spec, card)["flows"] == []
+    assert q.refs(spec, cash)["scenarios"] == []
+
+
+def test_field_assertions_are_independent_of_actions_and_query_roles():
+    class Account(Entity):
+        balance: int = 0
+
+    class Receipt(Event):
+        amount: int
+
+    deposit = Action(id="deposit", pre=[Account.balance >= 0], effect=[Add(Account.balance, 1)])
+    report = Action(id="report", emits=[Receipt(amount=0)])
+    spec = Spec(
+        id="s",
+        name="S",
+        actions=[deposit, report],
+        scenarios=[
+            Scenario(id="related", given=[Account()], action=deposit),
+            Scenario(
+                id="direct",
+                given=[Account()],
+                action=report,
+                then=[Account.balance == 0, Emitted(Receipt, amount=0)],
+            ),
+        ],
+        flows=[
+            Flow(id="path", given=[Account()], steps=[deposit]),
+            Flow(
+                id="check",
+                given=[Account()],
+                steps=[report, Assert(Account.balance == 0), Emitted(Receipt, amount=0)],
+            ),
+        ],
+        queries=[
+            Reachable(Account.balance > 0, id="positive"),
+            NoDeadEnd(Account.balance > 1, where=Account.balance == 0, id="more"),
+            DeadActions(id="dead"),
+        ],
+    )
+    field = q.refs(spec, "Account.balance")
+    assert field["read_roles"] == {"deposit": ["pre", "effect"]}
+    assert field["related_scenarios"] == ["related"]
+    assert field["scenario_assertions"] == ["direct"]
+    assert field["related_flows"] == ["path"]
+    assert field["flow_assertions"] == ["check"]
+    assert field["queries"] == [
+        {"id": "positive", "roles": ["predicate"]},
+        {"id": "more", "roles": ["goal", "where"]},
+    ]
+    event = q.refs(spec, "Receipt.amount")
+    assert event["emitted_by"] == q.refs(spec, "Receipt")["emitted_by"]
+    assert event["scenario_assertions"] == ["direct"]
+    assert event["flow_assertions"] == ["check"]
+
+
+def test_refs_expand_enabled_and_report_invalid_bindings():
+    class Account(Entity):
+        balance: int = 0
+
+    deposit = Action(id="deposit", pre=[Account.balance >= 0])
+    probe = Action(id="probe", pre=[Enabled(deposit)])
+    spec = Spec(id="s", name="S", actions=[deposit, probe])
+    assert q.refs(spec, "Account")["presence_read_by"] == ["probe"]
+    assert q.refs(spec, "probe")["presence_reads"] == ["Account"]
+    assert q.refs(spec, "Account.balance")["read_roles"]["probe"] == ["pre"]
+    spec.queries.append(Reachable(Enabled(deposit, typo=1), id="invalid"))
+    assert "unknown parameter" in q.refs(spec, "Account.balance")["error"]

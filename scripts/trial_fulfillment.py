@@ -75,9 +75,9 @@ def cli(*args: str) -> tuple[int, dict]:
 def run_trial(output: Path) -> dict:
     output.mkdir(parents=True, exist_ok=True)
     _, overview = cli("show", "-p", str(MODEL))
-    _, impact = cli("affects", "Order.status", "-p", str(MODEL))
+    _, refs = cli("refs", "Order.status", "-p", str(MODEL))
     save(output / "overview.json", overview)
-    save(output / "impact.json", impact)
+    save(output / "refs.json", refs)
     _, query_details = cli("show", "query", "no_money_for_nothing", "-p", str(MODEL))
     save(output / "safety-query.json", query_details)
     base_actions = overview["actions"]

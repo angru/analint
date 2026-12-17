@@ -177,7 +177,7 @@ def validate(
     write_lock: bool = False,
     explain_recovery: bool = False,
 ) -> ValidationResult:
-    """``checks`` selects flow/query/invariant ids (or KIND:ID).
+    """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
     ``scenario_ids`` alone runs selected scenarios after structural validation.
     With ``checks``, it adds those scenarios to the explicit selection.

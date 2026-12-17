@@ -222,7 +222,7 @@ def test_effect_across_walkers(effect, writes, reads):
     assert variables == writes | reads
     assert not locks
     assert query._action_reads(spec, action) == reads
-    # Delete changes presence, not a value assignment in the impact report.
+    # Delete changes presence, not a value assignment in the refs report.
     field_writes = set() if isinstance(effect, Delete) else writes - {(a, PRESENT)}
     assert _refs([ref for ref, _ in query._action_writes(action)]) == field_writes
     assert json.dumps(_canon(effect, {}))

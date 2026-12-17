@@ -131,11 +131,11 @@ enabled action order within that model.
 ```bash
 analint show -p .
 analint show action resolve -p .
-analint affects Queue.open_tickets -p .
+analint refs Queue.open_tickets -p .
 analint trace can_archive -p .
 ```
 
-`show` and `affects` return JSON. The trace reaches the archived state through
+`show` and `refs` return JSON. The trace reaches the archived state through
 `resolve → archive`, showing the counter and status changes. `NoDeadEnd` says
 archiving remains possible from every reachable state; it makes no scheduling
 promise that a user will actually perform those actions.

@@ -394,3 +394,51 @@ def test_incomplete_transition_relation_does_not_prove_unseen_behavior(
         assert any(
             f.code.value == "check.excluded_actions" for f in selected.query_results[0].findings
         )
+
+
+def test_only_selects_one_scenario_without_exploration(entry):
+    cli = CliRunner().invoke(
+        app, ["check", str(entry), "--only", "reserve_example", "--fast", "-f", "json"]
+    )
+    assert cli.exit_code == 0, cli.output
+    expected = result_to_dict(validate(entry, scenario_ids=["reserve_example"], fast=True))
+    assert json.loads(cli.stdout) == expected
+    assert expected["selection"]["requested"] == ["scenario:reserve_example"]
+    assert not (entry.parent / "analint.lock").exists()
+
+
+def test_only_combines_all_kinds_and_deduplicates(entry):
+    checks = [
+        "scenario:reserve_example",
+        "flow:checkout",
+        "query:can_ship",
+        "invariant:reservation_owns_stock",
+        "reserve_example",
+    ]
+    args = [arg for selector in checks for arg in ("--only", selector)]
+    cli = CliRunner().invoke(app, ["check", str(entry), *args, "-f", "json"])
+    assert cli.exit_code == 0, cli.output
+    report = json.loads(cli.stdout)
+    assert report["selection"]["requested"] == checks[:-1]
+    assert _stable(report) == _stable(check_spec(str(entry), checks=checks))
+
+
+def test_scenario_selectors_combine_before_tag_filtering(entry):
+    selected = validate(
+        entry,
+        checks=["ship_example", "release_example"],
+        scenario_ids=["reserve_example"],
+        tags=["checkout"],
+    )
+    assert selected.selection["requested"] == ["scenario:reserve_example", "scenario:ship_example"]
+    with pytest.raises(SelectionError, match="no scenarios"):
+        validate(entry, checks=["reserve_example"], tags=["release"])
+
+
+def test_scenario_can_disambiguate_from_flow(entry):
+    spec = prepare_model(entry).spec
+    spec.scenarios[0].id = "checkout"
+    with pytest.raises(SelectionError, match="ambiguous"):
+        validate_spec(spec, checks=["checkout"])
+    result = validate_spec(spec, checks=["scenario:checkout"])
+    assert result.selection["requested"] == ["scenario:checkout"]

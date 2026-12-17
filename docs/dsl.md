@@ -5,6 +5,19 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.8.0
+
+- Replace `analint affects TARGET` with [`analint refs TARGET`](cli.md#refs)
+  and rename the MCP tool call to `refs`. The old name has been removed.
+- Read `analint.refs/v1` reports. For fields, use `related_scenarios` in
+  place of `scenarios`. Use `scenario_assertions` and `flow_assertions` to
+  find checks that reference the field in an assertion. Unknown fields and
+  ambiguous targets now return an error.
+- Check IDs must be unique across scenarios, flows, queries and invariants
+  when used without a prefix. If a scenario shares an ID with a flow, use
+  `--only flow:ID` or `--only scenario:ID`. Existing `--check` and
+  `--scenario` options remain available.
+
 ## Migrating to 0.7.0
 
 - Update JSON consumers to expect `backend: "bdd"` for BDD results. The
@@ -697,7 +710,7 @@ same rule; emitted payload templates still read the post-state. Scope Params, qu
 positive `Present(slot)` conjuncts and `Set`/`Add`/`Subtract`/`Delete` targets
 guard reads of those slots regardless of condition order; reading any other
 absent instance without a guard warns statically and remains an evaluation
-defect. References inside the predicate participate in model closure, impact
+defect. References inside the predicate participate in model closure, `refs`
 reports, slicing and cache identity.
 
 Use `True`/`False` directly for constants. `BoolValue` does not accept Python

@@ -106,7 +106,7 @@ def test_long_lived_stdio_session_observes_edits(tmp_path, packaged):
             write_same_stat(source, SOURCE.replace("LIMIT", "1"))
             assert (await call("check"))["verdict"] == "FAIL"
             assert await call("show", kind="action", name="action") != before
-            assert (await call("affects", target="Item.value"))["schema"] == "analint.affects/v1"
+            assert (await call("refs", target="Item.value"))["schema"] == "analint.refs/v1"
             assert (await call("explore"))["schema"] == "analint.exploration/v1"
             assert (await call("trace", query="query"))["status"] == "FAIL"
             failed = await call("check", what_if=str(patch))

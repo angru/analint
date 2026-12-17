@@ -1,6 +1,6 @@
 # Contributing to analint
 
-Thanks for your interest in analint. This checkout targets `0.7.6`:
+Thanks for your interest in analint. This checkout targets `0.8.0`:
 issues, reproductions, and example specs are especially welcome.
 
 All new repository content — code, comments, docs, commit messages — is written in
@@ -74,7 +74,7 @@ for each (excluding the explicit abstract bases). Bound variables, scopes,
 instance identities and parameter substitution have authoring-leaf probes.
 Adding a node requires a decision in every applicable column:
 
-| Node family | Structural references | Slicing / impact | Interpreter / compiler | Cache | TLA export |
+| Node family | Structural references | Slicing / refs | Interpreter / compiler | Cache | TLA export |
 | --- | --- | --- | --- | --- | --- |
 | Comparisons, boolean/null/membership predicates | All operand fields | All operand reads | Evaluate both paths | Explicit schema | Render |
 | ForAll / Exists / Present | Bound fields; presence has no field reference | Include slot presence | Present members only | Explicit schema | Render with presence guards |
@@ -85,7 +85,7 @@ Adding a node requires a decision in every applicable column:
 
 Reference collectors are helpers for structurally validated trees, not validators.
 Unknown predicates/operands must be rejected at structural validation and runtime;
-slicing must fall back to the whole model. Impact analysis refuses unknown reads
+slicing must fall back to the whole model. `refs` refuses unknown reads
 or effects, returning the same structured error to Python, CLI and MCP callers
 (CLI exit 1), with guidance to run `analint check`. Dependency-bearing `show`
 requests use the same error boundary; the overview remains inspectable.
@@ -120,7 +120,7 @@ justifies coupling them.
 ```bash
 uv run analint check .                      # validate the spec in the cwd
 uv run analint show action <id> -p <spec>   # inspect one action
-uv run analint affects <Entity.field> -p <spec>   # blast radius of a field
+uv run analint refs <Entity.field> -p <spec>   # readers, writers and assertions
 uv run analint explore <spec>               # bounded reachability exploration
 uv run analint check . --what-if file.py    # test a hypothesis without editing files
 ```
@@ -166,10 +166,10 @@ that disagrees with distribution metadata fail before installation.
 
 The gate installs the wheel without dev dependencies and checks CLI version,
 PASS/FAIL/INCONCLUSIVE exit codes and JSON, what-if isolation, cold/warm cache
-parity, traces and Create impact. It then installs the MCP extra and starts
-`analint-mcp` over stdio, initializes a client and calls all five tools. Only
+parity, traces and Create references. It then installs the MCP extra and starts
+`analint-mcp` over stdio, initializes a client and checks the tool list. Only
 after those checks does it add test tools, run strict Twine validation, collect
-the extracted archive's tests and execute the focused documentation, impact,
+the extracted archive's tests and execute the focused documentation, reference,
 diagnostic code, inspection, initial-state/key and release-acceptance cases
 against the installed wheel.
 The fulfillment trial also compares semantic results with its committed JSON

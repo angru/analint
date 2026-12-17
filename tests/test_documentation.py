@@ -50,7 +50,7 @@ def test_tutorial_checks_and_inspection_commands(tmp_path):
         (["show", "-p", str(tmp_path)], "analint.overview/v1"),
         (["show", "action", "resolve", "-p", str(tmp_path)], "analint.show/v1"),
         (["show", "query", "can_archive", "-p", str(tmp_path)], "analint.show/v1"),
-        (["affects", "Queue.open_tickets", "-p", str(tmp_path)], "analint.affects/v1"),
+        (["refs", "Queue.open_tickets", "-p", str(tmp_path)], "analint.refs/v1"),
     ]:
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output

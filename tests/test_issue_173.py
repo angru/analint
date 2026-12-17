@@ -64,7 +64,7 @@ spec = Spec(id="sample", name="Expected flow refusal", actions=[close, trade, re
     shown = runner.invoke(app, ["show", "action", "trade", "-p", str(entry)])
     assert shown.exit_code == 0, shown.output
     assert "journey" in shown.output
-    affected = runner.invoke(app, ["affects", "trade", "-p", str(entry)])
+    affected = runner.invoke(app, ["refs", "trade", "-p", str(entry)])
     assert affected.exit_code == 0, affected.output
     assert "journey" in affected.output
 

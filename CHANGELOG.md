@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A standalone `--what-if` file now runs scenarios, flows, invariants and
+  queries grouped in lists or tuples. A group could previously disappear
+  from a passing report. Normal specification membership remains explicit.
+- `impact` keeps lost direct references visible while reducing review noise
+  when a new declaration carries a check through existing shared helpers.
+
 ## [0.11.0] — 2026-12-18
 
 ### Added

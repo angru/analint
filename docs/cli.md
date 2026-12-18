@@ -883,7 +883,12 @@ analint check path/to/spec --strict
 ```
 
 `--what-if` merges objects without editing the entry point or permanently
-changing its cached root. After applying a hypothesis, list new behaviour on
+changing its cached root. Standalone hypotheses can group scenarios, flows,
+invariants and queries in module-level lists or tuples, including nested groups.
+Give each check an explicit `id=` unless it also has a module-level name.
+Repeating an object executes it once. Actions still need direct bindings
+because lists can also represent flow steps. Use `--only` to confirm each ID.
+After applying a hypothesis, list new behaviour on
 Spec or an imported Contract; normal module imports do not register it.
 
 ## Exit codes
@@ -943,9 +948,16 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | --- | --- |
 | `added`, `removed`, `changed` | Declarations entering or leaving the import graph, or changing their syntax tree or resolved references. Formatting and comments are ignored. |
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
-| `review` | An unchanged peer still uses that target. The report omits candidates when a new dependency leads back to the target or an existing dependency gains a direct reference to it. For example, one action replaced a shared predicate with a literal while another kept the predicate. |
+| `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
+
+A refactor can move a reference into a new helper or an existing chain of
+helpers. When new references account for the original reads, the edge stays in
+`lost_references` and drops out of `review`. For attribute reads the replacement
+paths must cover all previously read fields. A pre-existing indirect reference
+alone leaves the hint visible. This checks source references. It cannot prove
+that a moved rule still enforces the same condition.
 
 For example, changing `cash >= requested` to `cash == requested` preserves
 both references. If another action still checks `cash >= amount` and the

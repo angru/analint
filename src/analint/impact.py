@@ -50,6 +50,7 @@ class _Definition:
     comparisons: dict[str, _Comparison] = field(compare=False)
     line: int = field(compare=False)
     uses: dict[str, set[int]] = field(compare=False)
+    attributes: dict[str, set[str]] = field(compare=False)
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -130,16 +131,23 @@ def _declared_names(node: ast.stmt) -> list[str]:
     return []
 
 
-def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> dict[str, set[int]]:
+def _reads(
+    node: ast.stmt, module: Path, imports: dict[str, str]
+) -> tuple[dict[str, set[int]], dict[str, set[str]]]:
     # Avoid attributing a parameter or comprehension binding to a module constant.
     local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)}
     local.update(
         n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     )
     refs: dict[str, set[int]] = defaultdict(set)
+    attributes: dict[str, set[str]] = defaultdict(set)
+    member = {n.value: n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
-            refs[imports.get(n.id, f"{module}:{n.id}")].add(n.lineno)
+            target = imports.get(n.id, f"{module}:{n.id}")
+            refs[target].add(n.lineno)
+            if n in member:
+                attributes[target].add(member[n])
         if isinstance(n, ast.Attribute):
             # An unaliased import can be used as package.module.declaration.
             parts = []
@@ -150,8 +158,11 @@ def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> dict[str, s
             if isinstance(base, ast.Name) and base.id not in local:
                 alias = ".".join([base.id, *reversed(parts)])
                 if alias in imports:
-                    refs[f"{imports[alias]}:{n.attr}"].add(n.end_lineno or n.lineno)
-    return refs
+                    target = f"{imports[alias]}:{n.attr}"
+                    refs[target].add(n.end_lineno or n.lineno)
+                    if n in member:
+                        attributes[target].add(member[n])
+    return refs, attributes
 
 
 def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definition]:
@@ -268,9 +279,9 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
                 key = f"{module}:{name}"
                 if key in definitions:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
-                uses = _reads(node, module, imports)
+                uses, attributes = _reads(node, module, imports)
                 definitions[key] = _Definition(
-                    ast.dump(node), set(uses), _comparisons(node), node.lineno, uses
+                    ast.dump(node), set(uses), _comparisons(node), node.lineno, uses, attributes
                 )
 
     for declaration in definitions.values():
@@ -320,6 +331,42 @@ def _comparison_review(
     return review
 
 
+def _retained_reads(
+    name: str, before: dict[str, _Definition], after: dict[str, _Definition]
+) -> set[str]:
+    """Track extractions without accepting an unchanged indirect read as evidence."""
+    moved: dict[str, set[str]] = defaultdict(set)
+    seen = {name}
+    shared = after[name].reads & before[name].reads
+    # A new direct dependency can carry the original reads through its closure.
+    # For an existing chain of helpers only count newly attached references.
+    # Visit new paths first if a helper is reachable both ways.
+    pending = [(ref, False) for ref in shared]
+    pending.extend((ref, True) for ref in after[name].reads - shared)
+    while pending:
+        helper, new_path = pending.pop()
+        if helper in seen:
+            continue
+        seen.add(helper)
+        reads = after[helper].reads
+        if new_path:
+            evidence = reads
+            pending.extend((ref, True) for ref in reads)
+        else:
+            previous = before[helper].reads if helper in before else set()
+            evidence = reads - previous
+            pending.extend((ref, False) for ref in reads if ref in previous or ref not in before)
+        for target in evidence:
+            moved[target].update(after[helper].attributes.get(target, ()))
+    # A check may split across helpers. Preserve the hint if any previously
+    # read attribute of the entity is missing from those new references.
+    return {
+        target
+        for target, fields in moved.items()
+        if before[name].attributes.get(target, set()) <= fields
+    }
+
+
 def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> dict:
     changed = {key for key in before.keys() & after.keys() if before[key] != after[key]}
     added = after.keys() - before.keys()
@@ -335,19 +382,7 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
         dropped = before[name].reads - after[name].reads
         if not dropped:
             continue
-        # Extracting a shared expression can replace direct reads with one
-        # new dependency that still carries the original references.
-        retained = set()
-        stack = list(after[name].reads - before[name].reads)
-        while stack:
-            current = stack.pop()
-            if current != name and current not in retained:
-                retained.add(current)
-                stack.extend(after[current].reads)
-        # A guard can also move into a helper the action already called.
-        # An existing indirect reference alone cannot explain a dropped check.
-        for shared in after[name].reads & before[name].reads:
-            retained.update(after[shared].reads - before[shared].reads)
+        retained = _retained_reads(name, before, after)
         for dependency in sorted(dropped):
             edge = {"consumer": name, "target": dependency}
             lost.append(edge)

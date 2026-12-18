@@ -1160,15 +1160,34 @@ def _check_change_rules(
     # before any large stock fallback can occupy the checker.
     symbolic = {}
     if fast_run is not None:
-        for key, jobs in symbolic_jobs.items():
-            for entries, initials, source in jobs:
+        # A change rule holds on a union of roots if it holds on each
+        # component: every reachable edge starts on a path from one root.
+        # Only transfer complete proofs. Recheck all failures in their own
+        # root order to preserve witnesses and independent rule findings.
+        proved_roots: dict[EnsurePlan, set[bytes]] = {}
+        for key in sorted(symbolic_jobs, key=len):
+            roots = frozenset(key)
+            for entries, initials, source in symbolic_jobs[key]:
                 report_phase(source)
                 action = entries[0][0].action
                 if timer is not None:
                     timer.focus(f"action:{action.id} ({source})")
-                symbolic[id(action), key] = fast_run.ensure_rules(
-                    entries, analysis, initials, source
-                )
+                pending = []
+                decisions: dict[int, tuple[list[Finding], bool]] = {}
+                for plan, piece in entries:
+                    known = proved_roots.get(plan)
+                    if roots and known is not None and roots <= known:
+                        with measure_stage("change_rule_cache_hit", "bdd", f"action:{action.id}"):
+                            decisions[plan.index] = ([], True)
+                    else:
+                        pending.append((plan, piece))
+                if pending:
+                    decisions.update(fast_run.ensure_rules(pending, analysis, initials, source))
+                    for plan, _ in pending:
+                        errors, complete = decisions.get(plan.index, ([], False))
+                        if complete and not errors:
+                            proved_roots.setdefault(plan, set()).update(roots)
+                symbolic[id(action), key] = decisions
                 if timer is not None:
                     for index, (errors, complete) in symbolic[id(action), key].items():
                         timer.partial_findings.extend(errors)

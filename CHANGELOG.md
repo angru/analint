@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- Reuse complete `ensures` proofs when a later check combines previously
+  verified initial states. Keep large conditional calculations symbolic
+  when their operand guards rule out enough pairs to fit the existing limit.
 - Reuse complete symbolic and exact stock action diagnostics across matching projections
   during fallback. Retain firing, defect and change-rule checks (#217).
 

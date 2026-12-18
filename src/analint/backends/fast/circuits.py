@@ -6,7 +6,7 @@ import operator
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from enum import Enum, Flag
-from itertools import product
+from itertools import chain, product
 from math import gcd
 from typing import Any
 
@@ -271,11 +271,35 @@ class Circuits:
             self.put(result, atom(output), guard)
         return result
 
+    def _binary_pairs(
+        self, left: Values, right: Values
+    ) -> Iterable[tuple[tuple[Atom, int], tuple[Atom, int]]]:
+        pairs = len(left) * len(right)
+        if pairs <= PAIR_LIMIT:
+            return product(left.items(), right.items())
+
+        # Each operand has at most one value in a state. If seeing a value
+        # on one side implies the same value on the other, only its diagonal
+        # pair is possible. This is common for a conditional that returns an
+        # input unchanged on one branch. Keep all other pairs, including
+        # undefined arithmetic, on the ordinary evaluation path.
+        for rows, columns in ((right, left), (left, right)):
+            forced = {
+                value
+                for value, guard in self.bdd.checked(rows.items())
+                if value in columns and not self.bdd.intersects(guard, columns[value] ^ 1)
+            }
+            if len(forced) + (len(rows) - len(forced)) * len(columns) <= PAIR_LIMIT:
+                diagonal = (((v, left[v]), (v, right[v])) for v in forced)
+                rest = (item for item in rows.items() if item[0] not in forced)
+                other = (
+                    product(left.items(), rest) if rows is right else product(rest, right.items())
+                )
+                return chain(diagonal, other)
+        raise TooManyPairs(f"tabular circuit needs {pairs:,} operand pairs (limit {PAIR_LIMIT:,})")
+
     def binary(self, left: Values, right: Values, fn: Callable[[Any, Any], Any]) -> Values:
-        if (pairs := len(left) * len(right)) > PAIR_LIMIT:
-            raise TooManyPairs(
-                f"tabular circuit needs {pairs:,} operand pairs (limit {PAIR_LIMIT:,})"
-            )
+        pairs = len(left) * len(right)
         key = None
         if fn in ARITHMETIC.values() and pairs >= 64:
             key = fn, tuple(left.items()), tuple(right.items())
@@ -283,7 +307,7 @@ class Circuits:
                 self.arithmetic_cache.move_to_end(key)
                 return self.arithmetic_cache[key]
         result: Values = {}
-        for ((_, a), x), ((_, b), y) in self.bdd.checked(product(left.items(), right.items())):
+        for ((_, a), x), ((_, b), y) in self.bdd.checked(self._binary_pairs(left, right)):
             guard = self.bdd.both(x, y)
             if guard:
                 try:

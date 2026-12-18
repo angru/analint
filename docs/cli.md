@@ -401,6 +401,9 @@ includes its domain inference and forward saturation, and witness extraction
 includes kernel replay. Each stage also reports `coverage_self_ms`, the time
 spent directly in that stage during action coverage, excluding its nested
 stages. Sum this column within a phase to account for its coverage time.
+For change rules, each `change_rule_cache_hit` counts one `ensures` clause
+already proved for every initial state in the current group. A new initial
+state, a failed rule or an incomplete proof still requires verification.
 BDD coverage can reuse forward saturation when the encoded roots and
 state-changing transitions match. Each slice still checks its own action
 firings and transition defects. State counts describe recorded states. A graph

@@ -994,6 +994,21 @@ The loader names empty ids from variable names, warns about unlisted behaviour
 and unreachable files, and rejects multiple Spec roots in one import graph.
 An empty behaviour model is an error.
 
+For example, keep `book/__init__.py` empty and define an `orders` contract
+in `book/orders.py` with its actions and scenarios. Import the contract
+object in `book/spec.py`.
+
+```python
+from analint import Spec
+from .orders import orders
+
+spec = Spec(id="shop", name="Shop", imports=[orders])
+```
+
+Use `analint show -p book` to inspect membership and `analint check book --strict`
+to catch omitted files or checks. File lists and dynamic imports can hide
+changes from `impact`.
+
 The [taskboard](examples.md) and broker examples show composition. Use
 `analint show contract ID -p PATH` to inspect a contract's public surface.
 

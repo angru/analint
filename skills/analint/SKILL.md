@@ -185,9 +185,17 @@ reachable state. It does not prove eventual completion or liveness.
 
 ## Respect loader rules
 
-- Load a specification through one entry point.
-- In packaged multi-file specifications, use relative imports.
-- Ensure every model file is reachable from the entry point.
+- Use one entry point for all commands. In a multi-file package, add
+  `__init__.py` and use ordinary relative imports in `spec.py`. For example,
+  `from .orders import orders` supplies the contract object for
+  `Spec(id="shop", name="Shop", imports=[orders])`.
+- Keep each process's checks with its contract. Avoid file manifests,
+  directory scans and dynamic imports. They can hide dependencies from
+  `impact`. Version 0.10.0 only follows relative imports in that report.
+- Run `analint show -p PATH` to confirm the expected checks are present.
+  Run `analint check PATH --strict` on the package directory to catch
+  forgotten files and unregistered behaviour. For a subset use `--only`
+  on the same entry point.
 - Use one root `Spec`; compose reusable public fragments with `Contract`.
 - The model is exactly what the `Spec` and its imported `Contract`s list
   (actions, invariants, scenarios, flows, queries). Entities, events, scopes

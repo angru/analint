@@ -930,11 +930,18 @@ the right operand alone qualifies. These hints can miss related conditions
 and can also flag deliberate differences. They never affect a check verdict.
 
 The comparison covers simple top-level assignments, classes and functions in the
-entry and its explicit package-relative imports below the entry directory.
-Each name unpacked from a tuple or list tracks the entire right-hand side.
-It follows aliases and can include newly imported untracked modules. Absolute
-imports, re-exports, dynamic bindings and runtime model membership are outside
-its scope. Two independently written copies of a rule may share no named
+entry and its explicit local imports below the entry directory. Each name
+unpacked from a tuple or list tracks the entire right-hand side. It follows
+aliases and can include newly imported untracked modules.
+
+For a package with `book/__init__.py` and `book/spec.py`, use
+`from .orders import orders`. The current development version also follows
+`from book.orders import orders`, `import book.orders` and
+`import book.orders as orders`. A standalone entry can import sibling
+modules directly. Version 0.10.0 only follows relative imports.
+The comparison reads source without searching the Python environment.
+External modules, re-exports, dynamic imports and runtime model membership
+are outside its scope. Two independently written copies of a rule may share no named
 reference and produce no review candidate.
 
 Exit code `0` means the comparison ran, even if it found candidates. Run

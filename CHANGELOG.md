@@ -9,6 +9,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- `impact` now follows explicit package-qualified imports inside the spec
+  directory and direct sibling imports from standalone entries. These edits
+  could previously be missing from the change report.
 - A flow can check calculations on its initial snapshot with only `Assert`
   steps. Only flows with no steps trigger `structural.empty_flow`.
 

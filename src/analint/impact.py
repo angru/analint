@@ -134,19 +134,28 @@ def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> set[str]:
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
             refs.add(imports.get(n.id, f"{module}:{n.id}"))
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
-            alias = n.value.id
-            if alias in imports and alias not in local:
-                refs.add(f"{imports[alias]}:{n.attr}")
+        if isinstance(n, ast.Attribute):
+            # An unaliased import can be used as package.module.declaration.
+            parts = []
+            base = n.value
+            while isinstance(base, ast.Attribute):
+                parts.append(base.attr)
+                base = base.value
+            if isinstance(base, ast.Name) and base.id not in local:
+                alias = ".".join([base.id, *reversed(parts)])
+                if alias in imports:
+                    refs.add(f"{imports[alias]}:{n.attr}")
     return refs
 
 
 def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definition]:
-    """Follow explicit package-relative source imports below the spec entry."""
+    """Follow explicit local source imports below the spec entry."""
     directory = entry.parent
     blobs = {}
     if commit:
-        listing = _git(root, "ls-tree", "-rz", commit, "--", str(directory))
+        # Ancestor markers determine the package name in this revision.
+        markers = [str(parent / "__init__.py") for parent in directory.parents]
+        listing = _git(root, "ls-tree", "-rz", commit, "--", str(directory), *markers)
         for record in listing.split(b"\0"):
             if record.endswith(b".py"):
                 info, name = record.split(b"\t", 1)
@@ -170,6 +179,25 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
 
     if not exists(entry):
         raise ValueError(f"Missing entry {entry} in {commit or 'working tree'}")
+    package = []
+    for parent in (directory, *directory.parents):
+        if not exists(parent / "__init__.py"):
+            break
+        package.insert(0, (root / parent).name)
+
+    def local_module(name: str, location: str) -> Path | None:
+        # Never search sys.path or execute an initializer. Standalone entries
+        # put their own directory on the import path.
+        parts = name.split(".")
+        if parts[: len(package)] != package:
+            return None
+        if parts == package:
+            return directory / "__init__.py"
+        target = find_module(directory.joinpath(*parts[len(package) :]))
+        if package and target is None:
+            raise ValueError(f"Missing local import {name} in {location}")
+        return target
+
     pending = [entry]
     seen = set()
     definitions = {}
@@ -189,14 +217,30 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
         compile(tree, filename, "exec", dont_inherit=True)
         imports = {}
         for node in tree.body:
-            if not isinstance(node, ast.ImportFrom) or not node.level:
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    target = local_module(item.name, f"{module}:{node.lineno}")
+                    if target:
+                        pending.append(target)
+                        imports[item.asname or item.name] = str(target)
                 continue
-            if node.level > len(module.relative_to(directory).parts):
-                raise ValueError(f"Import outside the spec directory in {module}:{node.lineno}")
-            parent = module.parents[node.level - 1]
-            target = find_module(parent.joinpath(*node.module.split("."))) if node.module else None
-            if node.module and not target:
-                raise ValueError(f"Missing relative import in {module}:{node.lineno}")
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.level:
+                if node.level > len(module.relative_to(directory).parts):
+                    raise ValueError(f"Import outside the spec directory in {module}:{node.lineno}")
+                parent = module.parents[node.level - 1]
+                target = (
+                    find_module(parent.joinpath(*node.module.split("."))) if node.module else None
+                )
+                if node.module and not target:
+                    raise ValueError(f"Missing relative import in {module}:{node.lineno}")
+            else:
+                assert node.module is not None
+                target = local_module(node.module, f"{module}:{node.lineno}")
+                if not target:
+                    continue
+                parent = target.parent
             if target:
                 pending.append(target)
             for item in node.names:
@@ -346,7 +390,7 @@ def impact(base: str, path: Path) -> dict:
         "base": commit,
         "entry": str(relative),
         "limitations": [
-            "Top-level declarations and explicit relative imports only.",
+            "Top-level declarations and explicit local imports below the entry directory only.",
             "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",

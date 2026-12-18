@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.11.1**. See how `refs` locates
+The checkout targets **0.12.0**. See how `refs` locates
 [shared rules in Python source](https://angru.github.io/analint/cli/#find-a-shared-rule-in-python-source)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0111).
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0120).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -693,8 +693,6 @@ analint impact --base main -p PATH # compare source and review lost shared refer
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes
   -f, --format terminal|json
   --what-if FILE.py               # trace a property added by a hypothesis
-  --deadline SECONDS              # wall time for the whole check (POSIX)
-  --coverage-seconds SECONDS      # shared wall time for sliced action coverage (POSIX)
   --no-slice                      # whole model instead of check's slice
                                   # the property is decided as check decides it
 
@@ -828,7 +826,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.11.1**. The engine and CLI have regression and backend
+This checkout targets **0.12.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

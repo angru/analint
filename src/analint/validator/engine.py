@@ -36,6 +36,7 @@ from analint.reporter.base import (
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_stage, measure_work
 from analint.validator.model_memo import ModelMemo
+from analint.validator.run_budget import current_budget
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import Selection, SelectionError, select_checks
 from analint.validator.state_checks import InvariantCoverage
@@ -355,6 +356,8 @@ def _validate_prepared(
         measure_work(explain_work, portfolio=portfolio) as work,
         use_store(None) if cache else nullcontext(),
     ):
+        if (timer := current_budget.get()) is not None and work is not None:
+            timer.progress = lambda: work.report(timer.result, spec, max_states, tlc)
         if fast and can_route and spec is not None:
             from analint.backends.fast.check import FastRun
             from analint.validator.engine_routes import resolve_routes
@@ -389,6 +392,8 @@ def _validate_prepared(
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
         if route_lock is not None:
+            if timer is not None:
+                timer.poll()
             route_lock.save()
         return result
 
@@ -428,6 +433,10 @@ def _run_checks(
     if selection is None:
         return result
 
+    timer = current_budget.get()
+    if timer is not None:
+        timer.result, timer.selection = result, selection
+        timer.stage = "examples"
     result.selection = selection.scope
     if result.selection is not None:
         result.selection["options"] = {
@@ -447,12 +456,16 @@ def _run_checks(
         }
     coverage = InvariantCoverage(spec) if explain_invariants else None
     for scenario in selection.scenarios:
+        if timer is not None:
+            timer.focus(f"scenario:{scenario.id}")
         result.scenario_results.append(run_scenario(scenario, spec, coverage=coverage))
 
     if selection.flows:
         from analint.validator.flow_runner import run_flow
 
         for flow in selection.flows:
+            if timer is not None:
+                timer.focus(f"flow:{flow.id}")
             result.flow_results.append(run_flow(flow, spec, coverage=coverage))
 
     if coverage is not None:
@@ -462,6 +475,10 @@ def _run_checks(
 
     work = current_work.get()
     rule_actions = tuple(action for action in spec.actions if action.ensures)
+    if timer is not None:
+        timer.stage = "planning"
+        timer.focus("canonical roots")
+        timer.pending_rules = [f"action:{action.id}" for action in rule_actions]
 
     # Findings from different explorations of the same state space overlap, so
     # deduplicate across them — but by their full identity, not message alone:
@@ -590,6 +607,8 @@ def _run_checks(
         *,
         canonical: bool = False,
     ) -> list[InvariantResult]:
+        if timer is not None:
+            timer.stage = "canonical_invariants" if canonical else "supplementary_invariants"
         checked, _ = verify_invariants(
             spec,
             initials,
@@ -694,6 +713,8 @@ def _run_checks(
             work.query_phase(query)
         if verification_scope is not None and invariant_locations:
             verification_scope.register(initials, sorted(invariant_locations))
+        if timer is not None:
+            timer.root_source = f"query:{query.id}"
         checked = check_invariant_roots(initials, budget, targets, graphs)
         by_id = {item.invariant_id: item for item in checked}
         source = f"query:{query.id} ({root_source(query)})"
@@ -719,8 +740,13 @@ def _run_checks(
 
     explorations.finish(canonical_group, decided)
 
+    if timer is not None:
+        timer.invariants_pending = bool(pending_roots)
     if query_runs:
         for i, (query, initial_state, group, setup_ms) in enumerate(query_runs):
+            if timer is not None:
+                timer.stage = "query"
+                timer.focus(f"query:{query.id}")
             if verification_scope is not None:
                 initials, _ = initial_state
                 verification_scope.register(
@@ -748,6 +774,8 @@ def _run_checks(
                 started = perf_counter()
                 piece = analysis.query_slice(query, initials, reasons=analysis.explain(query))
                 route = fast_run.obligation(query, analysis, piece, initials, budget)
+                if timer is not None:
+                    timer.focus(f"query:{query.id}", route)
                 eligible = isinstance(query, (Reachable, DeadActions))
                 try_smt = partial(
                     smt_bmc.attempt,
@@ -835,6 +863,8 @@ def _run_checks(
                     query_result.exploration_limited = query_has_limits(query, spec, analysis)
                 setup_ms += (perf_counter() - started) * 1000
             if query_result is None:
+                if route is not None and fast_run is not None:
+                    fast_run.notice_stock(route, f"query:{query.id}")
                 stock_started = perf_counter()
                 try:
                     with (
@@ -872,6 +902,7 @@ def _run_checks(
                                 explorations=native_graphs,
                                 initial_state=initial_state,
                                 coverage_actions=actions,
+                                fallback=fast_run if route is not None and route.bdd_ran else None,
                             )
                 except StockTimeout:
                     assert route is not None and analysis is not None and initials is not None
@@ -913,6 +944,8 @@ def _run_checks(
             result.query_results.append(query_result)
             if group in pending_roots and last_query[group] == i:
                 check_own_roots(*pending_roots.pop(group))
+                if timer is not None:
+                    timer.invariants_pending = bool(pending_roots)
                 explorations.finish(group, decided)
             explorations.finish(group, decided)
             explorations.finish(supplementary_groups.get(id(query)), decided)
@@ -920,6 +953,11 @@ def _run_checks(
     for group, plan in pending_roots.items():
         check_own_roots(*plan)
         explorations.finish(group, decided)
+
+    if timer is not None:
+        timer.invariants_pending = False
+        timer.stage = "finalize"
+        timer.focus("model coverage")
 
     if explain_slice:
         for prop, checked in [
@@ -1016,12 +1054,18 @@ def _run_checks(
         for query, initials, budget in own_roots.values():
             root_runs.append((f"query:{query.id}", initials, budget, invariant_actions))
 
+        if timer is not None:
+            timer.stage = "change_rules"
         result.exploration_findings.extend(
             _check_change_rules(
                 rule_actions, rule_analysis, root_runs, sliced=sliced, fast_run=fast_run
             )
         )
 
+        if timer is not None:
+            timer.partial_findings.clear()
+            timer.focus("model coverage")
+            timer.stage = "finalize"
     if fast_run is not None:
         result.exploration_findings.extend(fast_run.warnings)
 
@@ -1074,6 +1118,7 @@ def _check_change_rules(
     from analint.validator.kernel import EnsurePlan
 
     work = current_work.get()
+    timer = current_budget.get()
     runs_by_action = []
     symbolic_jobs: dict[tuple, list[tuple[list[tuple[EnsurePlan, Slice]], list[dict], str]]] = {}
     for action in actions:
@@ -1104,6 +1149,13 @@ def _check_change_rules(
                 "canonical" if work.portfolio and source == "canonical roots" else source
             )
 
+    if timer is not None:
+        timer.pending_rules = [
+            f"action:{action.id} ({source}, ensures #{plan.index + 1})"
+            for action, entries, runs in runs_by_action
+            for source, _, _ in runs.values()
+            for plan, _ in entries
+        ]
     # Keep graphs for a root set warm across actions. Finish symbolic work
     # before any large stock fallback can occupy the checker.
     symbolic = {}
@@ -1112,9 +1164,18 @@ def _check_change_rules(
             for entries, initials, source in jobs:
                 report_phase(source)
                 action = entries[0][0].action
+                if timer is not None:
+                    timer.focus(f"action:{action.id} ({source})")
                 symbolic[id(action), key] = fast_run.ensure_rules(
                     entries, analysis, initials, source
                 )
+                if timer is not None:
+                    for index, (errors, complete) in symbolic[id(action), key].items():
+                        timer.partial_findings.extend(errors)
+                        if complete:
+                            timer.pending_rules.remove(
+                                f"action:{action.id} ({source}, ensures #{index + 1})"
+                            )
 
     findings = []
     for action, entries, runs in runs_by_action:
@@ -1122,6 +1183,8 @@ def _check_change_rules(
         reported_by_rule: list[dict[Code, Finding]] = [{} for _ in entries]
         for key, (source, initials, budget) in runs.items():
             report_phase(source)
+            if timer is not None:
+                timer.focus(f"{location} ({source})")
             checked_by_rule = symbolic.pop((id(action), key), {})
             stock_by_rule: dict[int, tuple[dict[Code, Finding], bool]] = {}
             if initials is not None:
@@ -1146,6 +1209,12 @@ def _check_change_rules(
                 if index in stock_by_rule:
                     stock_findings, complete = stock_by_rule[index]
                     checked = [*stock_findings.values(), *checked]
+                    if timer is not None:
+                        timer.partial_findings.extend(stock_findings.values())
+                        if complete:
+                            timer.pending_rules.remove(
+                                f"{location} ({source}, ensures #{index + 1})"
+                            )
                 for finding in checked:
                     if finding.code not in reported:
                         reported[finding.code] = replace(

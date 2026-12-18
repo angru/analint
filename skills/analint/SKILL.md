@@ -156,6 +156,12 @@ For `check`:
 - Exit `3`: specification load failure.
 - Exit `4`: `INCONCLUSIVE`; the exploration budget proved nothing.
 
+On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
+Use `--coverage-seconds N` to cap time shared by sliced action checks. If
+`interruption` is present, inspect its location, attempts and pending work.
+A root decision alone cannot establish a global invariant. Keep the last
+complete lock and rerun after diagnosing the slow stage.
+
 With `--strict`, budget warnings produce overall `FAIL`/exit `1`; the individual
 property statuses still explain that the result is INCONCLUSIVE. Other commands
 use exits for operation success: `trace` can exit `0` with status `FAIL` or

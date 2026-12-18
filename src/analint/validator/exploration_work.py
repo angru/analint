@@ -11,6 +11,7 @@ from weakref import WeakKeyDictionary
 
 from analint.models.query import query_budget
 from analint.reporter.base import QueryResult
+from analint.validator.run_budget import current_budget
 
 if TYPE_CHECKING:
     from analint.models.root import Query, Spec
@@ -27,6 +28,7 @@ class Stage(TypedDict):
     calls: int
     elapsed_ms: float
     coverage_self_ms: float
+    nested_coverage_ms: float
 
 
 class ExplorationWork:
@@ -37,6 +39,7 @@ class ExplorationWork:
         self.location: str | None = None
         self.coverage_depth = 0
         self.child_ms = 0.0
+        self.coverage_ms = 0.0
         self.stages: dict[tuple[str, str, str, str, str], Stage] = {}
         self.change_rule_fallbacks: list[dict] = []
         self.change_rule_groups: list[dict] = []
@@ -84,7 +87,14 @@ class ExplorationWork:
     def link(self, prop: str, graph: Exploration | None) -> None:
         self.native_results[prop] = self.ids.get(graph) if graph is not None else None
 
-    def stage(self, stage: str, backend: str, elapsed_ms: float, coverage_self_ms: float) -> None:
+    def stage(
+        self,
+        stage: str,
+        backend: str,
+        elapsed_ms: float,
+        coverage_self_ms: float,
+        nested_coverage_ms: float,
+    ) -> None:
         location = self.location or self.phase
         key = stage, backend, self.phase, self.root_source, location
         row = self.stages.get(key)
@@ -98,11 +108,13 @@ class ExplorationWork:
                 calls=0,
                 elapsed_ms=0.0,
                 coverage_self_ms=0.0,
+                nested_coverage_ms=0.0,
             )
             self.stages[key] = row
         row["calls"] += 1
         row["elapsed_ms"] += elapsed_ms
         row["coverage_self_ms"] += coverage_self_ms
+        row["nested_coverage_ms"] += nested_coverage_ms
 
     def report(
         self, result: ValidationResult, spec: Spec | None, budget: int | None, tlc: bool
@@ -172,6 +184,16 @@ def measure_work(enabled: bool, *, portfolio: bool) -> Iterator[ExplorationWork 
 
 @contextmanager
 def measure_stage(stage: str, backend: str, location: str | None = None) -> Iterator[None]:
+    if (budget := current_budget.get()) is not None:
+        with budget.measure(stage, backend, location), _record_stage(stage, backend, location):
+            yield
+        return
+    with _record_stage(stage, backend, location):
+        yield
+
+
+@contextmanager
+def _record_stage(stage: str, backend: str, location: str | None) -> Iterator[None]:
     work = current_work.get()
     if work is None or not work.portfolio:
         yield
@@ -179,6 +201,7 @@ def measure_stage(stage: str, backend: str, location: str | None = None) -> Iter
     previous = work.location
     if location is not None:
         work.location = location
+    previous_coverage = work.coverage_ms
     parent_child_ms = work.child_ms
     work.child_ms = 0.0
     is_coverage = stage == "action_coverage"
@@ -189,7 +212,11 @@ def measure_stage(stage: str, backend: str, location: str | None = None) -> Iter
     finally:
         elapsed_ms = (perf_counter() - started) * 1000
         coverage_self_ms = elapsed_ms - work.child_ms if work.coverage_depth else 0.0
-        work.stage(stage, backend, elapsed_ms, coverage_self_ms)
+        work.stage(
+            stage, backend, elapsed_ms, coverage_self_ms, work.coverage_ms - previous_coverage
+        )
+        if is_coverage and work.coverage_depth == 1:
+            work.coverage_ms += elapsed_ms
         work.child_ms = parent_child_ms + elapsed_ms
         work.coverage_depth -= is_coverage
         work.location = previous

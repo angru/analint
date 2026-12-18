@@ -104,6 +104,7 @@ class VerificationScope:
             for (roots, budget), entries in (
                 *analysis.explored.items(),
                 *analysis.symbolic.items(),
+                *analysis.reused_diagnostics.items(),
             ):
                 for piece, exp in entries:
                     runs.append(((tuple(dict.fromkeys(roots)), budget), exp))

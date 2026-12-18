@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `check --deadline` and `--coverage-seconds` return partial reports on POSIX.
+  The first fallback to stock reports its location and reason on stderr (#216).
+
+### Changed
+
+- Reuse complete symbolic and exact stock action diagnostics across matching projections
+  during fallback. Retain firing, defect and change-rule checks (#217).
+
 ## [0.11.1] — 2026-12-18
 
 ### Fixed

@@ -667,6 +667,8 @@ analint check [PATH]              # validate: structural checks + scenario runs
                                   # run only — test a hypothesis without editing the spec
   --max-states N                  # override every exploration budget for this run
                                   # (canonical invariant check and each query)
+  --deadline SECONDS              # wall time for the whole check (POSIX)
+  --coverage-seconds SECONDS      # shared wall time for sliced action coverage (POSIX)
   --no-slice                      # explore the whole model for every check
                                   # instead of each check's slice
   --tlc                           # decide what stayed INCONCLUSIVE with TLC
@@ -691,13 +693,26 @@ analint impact --base main -p PATH # compare source and review lost shared refer
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes
   -f, --format terminal|json
   --what-if FILE.py               # trace a property added by a hypothesis
+  --deadline SECONDS              # wall time for the whole check (POSIX)
+  --coverage-seconds SECONDS      # shared wall time for sliced action coverage (POSIX)
   --no-slice                      # whole model instead of check's slice
                                   # the property is decided as check decides it
 
 analint PATH                      # shorthand for `analint check PATH`
 ```
 
-Exit codes: `0` ok · `1` findings (errors, failed scenarios, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (a query exhausted its exploration budget without a verdict). JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
+Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -f json`
+to budget a CI run on POSIX. The deadline covers loading, engine attempts,
+action coverage and change rules. The coverage allowance is shared across
+sliced action checks, including nested fallback calls. Reporting and process
+shutdown take additional time. A partial report includes `interruption` with
+the active stage, engine, location, attempts and unfinished work. Completed
+checks remain visible. Invariant decisions for individual root sets are
+provisional until all required roots finish. An interrupted check never learns
+an unfinished route. A known failure still takes priority over an incomplete
+result. Unsupported platforms reject these options.
+
+Exit codes: `0` ok · `1` findings (errors, failed scenarios, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (verification did not finish within its budget). JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
 
 ### What-if: check a hypothesis without touching the spec
 

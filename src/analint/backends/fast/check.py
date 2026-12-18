@@ -31,6 +31,7 @@ from analint.validator.explorer import (
 )
 from analint.validator.kernel import EnsurePlan, Outcome, ensure_witness
 from analint.validator.rule_checker import evaluate
+from analint.validator.run_budget import current_budget
 from analint.validator.slicing import (
     PRESENT,
     Slice,
@@ -437,10 +438,13 @@ class FastRun:
         # A learned route may skip the attempt that produced a resource notice.
         self.limit_severity = Severity.INFO if lock is not None else Severity.WARNING
         self.cache: OrderedDict[tuple, Graph | Exception] = OrderedDict()
+        self.coverage_summaries: dict[tuple, Summary] = {}
+        self.stock_evidence: dict[tuple, Exploration] = {}
         self.graph_inputs: dict[tuple, _GraphInputs] = {}
         self.graph_variables: dict[tuple, tuple[Var, ...]] = {}
         self.graph_rules: dict[int, GraphRules] = {}
         self.warnings: list[Finding] = []
+        self.stock_noticed = False
         if lock is None:
             # Preserve the runtime diagnostic for explicit, invocation-only routing.
             _ = self.library
@@ -527,6 +531,29 @@ class FastRun:
                 return None
         return result
 
+    def notice_stock(self, route: Route, location: str) -> None:
+        if self.stock_noticed or not route.attempts:
+            return
+        decline = next((a for a in route.attempts if a.engine == "bdd"), route.attempts[-1])
+        if decline.outcome == "unavailable":
+            return
+        self._notice(location, decline.engine, decline.reason or decline.outcome)
+
+    def _notice(self, location: str, engine: str, reason: str) -> None:
+        if not self.stock_noticed and not any(
+            w.code in (Code.FAST_UNAVAILABLE, Code.FAST_INFERENCE_TIMEOUT, Code.FAST_LIMIT_REACHED)
+            for w in self.warnings
+        ):
+            self.stock_noticed = True
+            brief = " ".join(reason.split())
+            if len(brief) > 180:
+                brief = "..." + brief[-177:]
+            print(
+                f"analint: {location}: {engine} declined, using stock: {brief}",
+                file=sys.stderr,
+                flush=True,
+            )
+
     def _warn(self, location: str, exc: ReplayError, *, strict: bool) -> None:
         finding = Finding(
             Severity.WARNING,
@@ -538,6 +565,8 @@ class FastRun:
             self.warnings.append(finding)
 
     def _warn_limit(self, location: str, reason: str, *, strict: bool) -> None:
+        if (timer := current_budget.get()) is not None:
+            timer.poll()
         fallback = "" if strict else ", using stock"
         message = f"fast limit reached for {location}{fallback}: {reason}"
         finding = Finding(self.limit_severity, location, message, Code.FAST_LIMIT_REACHED)
@@ -798,6 +827,12 @@ class FastRun:
         summary: Summary,
     ) -> None:
         key = analysis.roots_key(initials), budget
+        # A summary contains diagnostics and firing evidence, independent of
+        # the large native arena. Match exactly the same projected inputs as
+        # the graph cache, including slot order and root numbers.
+        if not summary.excluded:
+            projected = self._graph_inputs(analysis, used, initials)[0]
+            self.coverage_summaries[projected, budget] = summary
         entries = analysis.symbolic.setdefault(key, [])
         if all(previous is not summary for _, previous in entries):
             entries.append((used, summary))
@@ -1061,6 +1096,8 @@ class FastRun:
                 }
             )
             print(f"analint: {location}: {message}", file=sys.stderr, flush=True)
+        else:
+            self._notice(f"{location} ({source}, ensures #{index + 1})", "bdd", failure[1])
 
     def invariant(
         self,
@@ -1171,10 +1208,20 @@ class FastRun:
         limit_projection_work: bool = False,
         probe: BDDAttempt | None = None,
         firing_proofs: list[dict] | None = None,
+        reuse_only: bool = False,
     ) -> dict[int, Exploration]:
+        timer = current_budget.get()
+        if timer is not None:
+            timer.pending_actions = [
+                f"action:{a.id}" for a in (analysis.spec.actions if actions is None else actions)
+            ]
         if actions is None and canonical:
             summary = self._whole_coverage(
-                analysis, initials, budget, build=firing_proofs is None, probe=probe
+                analysis,
+                initials,
+                budget,
+                build=firing_proofs is None and not reuse_only,
+                probe=probe,
             )
             if summary is not None:
                 return dict.fromkeys(map(id, analysis.spec.actions), summary)
@@ -1183,13 +1230,38 @@ class FastRun:
         summaries = {piece.key: summary for piece, summary in analysis.symbolic.get(key, ())}
         covered = {}
         missing = []
+        decline = None
         for action in analysis.spec.actions if actions is None else actions:
+            if timer is not None:
+                timer.location = f"action:{action.id}"
             piece = analysis.action_slice(action, initials)
-            if (summary := summaries.get(piece.key)) is not None:
+            summary = summaries.get(piece.key)
+            if summary is None and self.coverage_summaries:
+                projected = self._graph_inputs(analysis, piece, initials)[0]
+                summary = self.coverage_summaries.get((projected, budget))
+                if summary is not None:
+                    # Make defects visible in this root set and selection too.
+                    self._record(analysis, piece, initials, budget, summary)
+                    summaries[piece.key] = summary
+            if summary is not None and not (reuse_only and summary.excluded):
                 with measure_stage("coverage_cache_hit", "bdd", f"action:{action.id}"):
                     covered[id(action)] = summary
+                if timer is not None:
+                    timer.pending_actions.remove(timer.location)
                 continue
+            if probe is None and self.stock_evidence:
+                projected = self._graph_inputs(analysis, piece, initials)[0]
+                if (evidence := self.stock_evidence.get((projected, budget))) is not None:
+                    with measure_stage("coverage_cache_hit", "stock", f"action:{action.id}"):
+                        covered[id(action)] = evidence
+                        uses = analysis.reused_diagnostics.setdefault(key, [])
+                        if all(exp is not evidence for _, exp in uses):
+                            uses.append((piece, evidence))
+                    if timer is not None:
+                        timer.pending_actions.remove(timer.location)
+                    continue
             # A stock firing check can reuse completed symbolic summaries.
+            diagnostic = probe or BDDAttempt(None, False)
             attempt = (
                 self._run(
                     analysis,
@@ -1198,19 +1270,25 @@ class FastRun:
                     f"action:{action.id}",
                     self._diagnostics,
                     whole=False,
-                    probe=probe,
+                    probe=diagnostic,
                 )
-                if firing_proofs is None
+                if firing_proofs is None and not reuse_only
                 else None
             )
             if attempt is None:
                 missing.append(action)
+                if decline is None and diagnostic.failure is not None:
+                    decline = f"action:{action.id}", diagnostic.failure[1]
             else:
                 summary, _, used = attempt
                 self._record(analysis, used, initials, budget, summary)
                 summaries[used.key] = summary
                 covered[id(action)] = summary
+                if timer is not None:
+                    timer.pending_actions.remove(timer.location)
         if missing and probe is None:
+            if decline is not None:
+                self._notice(decline[0], "bdd", decline[1])
             covered.update(
                 cover_actions(
                     analysis,
@@ -1223,6 +1301,15 @@ class FastRun:
                     assessed=frozenset(covered),
                 )
             )
+            # Only exact, exhaustive slices can transfer both diagnostics and
+            # firing status. A derived proof or a prefix may prove only one.
+            exact = {id(exp): piece for piece, exp in analysis.explored.get(key, ())}
+            for action in missing:
+                exp = covered[id(action)]
+                used = exact.get(id(exp))
+                if used is not None and not exp.capped and not exp.excluded:
+                    projected = self._graph_inputs(analysis, used, initials)[0]
+                    self.stock_evidence[projected, budget] = exp
         return covered
 
     def dead_actions(

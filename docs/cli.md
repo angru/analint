@@ -752,6 +752,39 @@ keys still reads domain membership.
 `trace` return a load error (exit 3), just as `check` rejects that preparation.
 They do not return an artifact for the unchanged base model.
 
+### Find a shared rule in Python source
+
+Model targets take precedence. If a plain name has no model match, the CLI
+and MCP also look for a top-level Python declaration. Use `--source` to
+skip model loading, including when a Python name is also an action id.
+Use `--to` for a dependency path. Both options read files without executing
+the specification or requiring Git.
+
+```bash
+analint refs board_is_active -p examples/taskboard
+analint refs --source create_card -p examples/taskboard
+analint refs create_card --to board_is_active -p examples/taskboard
+```
+
+Source results have schema `analint.source_refs/v1`. A declaration's `id`
+uses `file.py:name` relative to the Python import root (the parent of the
+outermost package, or the standalone entry's directory). Use the exact id
+from `candidates` to disambiguate duplicate names. Line numbers start at 1.
+
+- `definition` locates the requested declaration. Under `reads`, each
+  dependency's `line` locates its definition and `at` lists the lines in
+  the requested declaration that read it.
+- `used_by` lists direct consumers. Each `line` locates the consumer and
+  `at` lists the lines in that consumer that refer to the target.
+- `refs A --to B` returns `chain` with one shortest path from consumer A to
+  dependency B, including both endpoints. An empty list means no path in
+  the source graph. Missing or ambiguous names return an error (exit 1).
+
+The [impact](#impact) import and declaration limits apply. Source results
+can include declarations omitted from the model. Check membership with
+`show` and verify behavior with `check`. A generated action id may have
+no matching Python name. Start from the declaration that builds the family.
+
 ## trace
 
 ```bash

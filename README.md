@@ -680,10 +680,12 @@ analint show [KIND] [NAME] -p PATH   # inspect the model (JSON output)
   analint show action checkout -p .  # pre/effect/post/emits/scenarios of one action
   analint show lifecycle Order.status -p .      # transitions, terminal, unreachable states
 
-analint refs TARGET -p PATH       # list static model references (JSON)
+analint refs TARGET -p PATH       # model references or named Python declarations (JSON)
   analint refs Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
   analint refs checkout -p .         # reads, writes, emissions, scenarios and flows
 
+analint refs --source NAME -p PATH # definition, dependencies and use sites without loading the model
+analint refs NAME --to RULE -p PATH # one source path from consumer to dependency
 analint impact --base main -p PATH # compare source and review lost shared references (JSON)
 
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes

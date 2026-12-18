@@ -14,6 +14,7 @@ from analint.impact import impact as source_impact
 from analint.models.root import Spec
 from analint.reporter.json_reporter import report_json
 from analint.reporter.terminal import report_terminal
+from analint.source_refs import source_refs
 from analint.validator.engine import build_spec, validate
 from analint.validator.selection import SelectionError
 
@@ -420,16 +421,22 @@ def show(
 
 @app.command()
 def refs(
-    target: str = typer.Argument(
-        ..., help="Entity.field, Event.field, entity/event name, action or family id"
-    ),
+    target: str = typer.Argument(..., help="Model target, Python name or file.py:name"),
     path: Path = typer.Option(
         Path("."), "--path", "-p", help="Directory with spec.py, or a spec file"
     ),
+    source: bool = typer.Option(
+        False, "--source", help="Inspect Python declarations without loading the model."
+    ),
+    to: str | None = typer.Option(
+        None, "--to", help="Follow source dependencies from TARGET to this name. Implies --source."
+    ),
 ) -> None:
-    """List static references to the target, including readers and writers. Output is JSON."""
-    spec = _load_spec_or_exit(path)
-    payload = q.refs(spec, target)
+    """List model references or locate a Python declaration and its uses (JSON)."""
+    if source or to is not None:
+        payload = source_refs(path, target, to)
+    else:
+        payload = q.refs(_load_spec_or_exit(path), target, source_path=path)
     if "error" in payload:
         _emit_error(payload)
     _emit(payload)

@@ -33,6 +33,9 @@ cp -r skills/analint .claude/skills/analint
 # Codex / Antigravity: into that agent's skills directory
 ```
 
+A copied skill is a snapshot. Refresh it from the desired revision when
+upgrading. Installing the Python package does not update that copy.
+
 The agent also needs `analint` on `PATH`:
 
 ```bash
@@ -76,7 +79,7 @@ below match the server's tool definitions.
 | --- | --- | --- |
 | `check` | None | `path="."`, `what_if=null`, `max_states=null`, `slice=true`, `tlc=false`, `cache=false`, `compact=false`, `checks=null`, `scenario_ids=null`, `tags=null`, `tlc_timeout=null`, `explain_slice=false`, `explain_work=false`, `explain_invariants=false` |
 | `show` | None | `path="."`, `kind=null`, `name=null` |
-| `refs` | `target` | `path="."` |
+| `refs` | `target` | `path="."`, `source=false`, `to=null` |
 | `impact` | `base` | `path="."` |
 | `explore` | None | `path="."`, `query=null`, `what_if=null`, `include_graph=false`, `max_graph_states=null`, `observed_values=false`, `max_states=null` |
 | `trace` | A property id in `query` for a useful request | `path="."`, `query=""`, `what_if=null`, `slice=true`, `max_states=null`, `cache=false`, `tlc=false`, `tlc_timeout=null` |
@@ -122,6 +125,10 @@ query, action, lifecycle, flow, scenario and contract. `refs` accepts a field,
 entity/event name, action id or family id. Field reports distinguish examples
 that reference a value in assertions (`scenario_assertions`, `flow_assertions`)
 from examples that use a related action (`related_scenarios`, `related_flows`).
+Plain names without a model match fall back to source declarations.
+Use `refs(source=true, target="board_is_active")` for definition and use
+locations, or set `target="create_card", to="board_is_active"` for a dependency
+chain. Both options skip model execution. See [source lookup](cli.md#find-a-shared-rule-in-python-source).
 Use `impact` to compare source references with a Git base.
 
 Reference reports include Create initialization, RHS/payload expressions and
@@ -208,7 +215,8 @@ warning to overall FAIL/exit 1 while retaining per-property INCONCLUSIVE status.
 | Validation report with grouped findings | `analint.check.compact/v2`, `analint.check.compact/v1` in 0.8.0 |
 | Model inventory | `analint.overview/v1` |
 | Detailed object or id list | `analint.show/v1` |
-| Static references | `analint.refs/v1` |
+| Model references | `analint.refs/v1` |
+| Python declarations and paths | `analint.source_refs/v1` |
 | Source changes | `analint.impact/v1` |
 | Exploration artifact | `analint.exploration/v1` |
 | Witness/counterexample | `analint.trace/v1` |

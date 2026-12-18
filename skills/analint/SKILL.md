@@ -8,8 +8,8 @@ description: Model, inspect, validate, and safely modify executable system speci
 Use analint's CLI as the source of truth. Do not infer whether a specification is
 valid from reading Python alone.
 
-This skill follows the repository's main branch and the versioned `v1` JSON
-schemas. Query details and action-family lookups require `0.0.6` or later.
+Check the installed command's help for available options. A copied skill
+and the project's pinned CLI can be at different revisions.
 
 ## Start by orienting
 
@@ -32,9 +32,7 @@ For a parameterized family, `show action FAMILY_ID` returns parameters, static
 `where`, the shared contract and concrete variant ids (`kind: "action_family"`).
 Copy a variant id for bound details (`kind: "action"`). `show query QUERY_ID`
 returns the predicate/goal, budget and declarative roots without exploring them.
-Use `show query` or `show queries` for query ids. On released `0.0.5`, query
-details and family lookups are unavailable: read the query declaration and use
-concrete expanded action ids from the overview instead.
+Use `show query` or `show queries` for query ids.
 
 ## Follow the change workflow
 
@@ -55,6 +53,25 @@ references). Neither establishes that the checks detect a particular change.
 For action reports with `enabled_checks`, distinguish availability probes from
 `invocations` and `expected_refusals`. Check `impact.comparison_review` when
 available for one-sided edits to similar preconditions. Review each hint in context.
+
+Before adding a rule, find its existing definition. Start with the Python
+binding for the action or a named condition in its source. If
+`analint refs --help` lists `--source`, use the source graph.
+
+```bash
+analint refs --source NAME -p PATH
+analint refs CONSUMER --to DEPENDENCY -p PATH
+```
+
+- In `analint.source_refs/v1`, follow `reads` to the shared calculation,
+  then inspect `used_by` for other consumers. Open the reported lines.
+  Copy a qualified `id` from `candidates` when names collide.
+- Compare each relevant path, including any that could bypass the rule.
+  An empty `chain` means no static path was found. Check generated actions
+  and re-exports in the source. Confirm model membership with `show`.
+- On older versions, follow the Python definitions and imports manually.
+  Prefer editing one shared definition when the consumers have the same
+  business meaning. Preserve intentional differences and test both paths.
 
 3. For an additive hypothesis, create a standalone Python file and validate it
    without changing the specification:
@@ -96,6 +113,11 @@ analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
 analint check PATH --format json
 ```
 
+From 0.10.0, inspect `model.shared_example_boundary` and
+`model.shared_example_constant` in full JSON. A check using the rule's own
+constant can keep passing when the rule changes. Include a fixed input and
+expected result from the source requirement.
+
 When supported, use `--explain-invariants` to inspect missing inputs on
 selected scenarios or flows. Compact v2 reports contain `selection.counts`.
 Use full JSON to retrieve the IDs of all unassessed actions.
@@ -117,8 +139,7 @@ an `invariant` key, the originating root, state changes and the final state.
 A budget supplied only to an earlier `check` does not carry over: repeat
 `--max-states N` on `trace` to reproduce that invocation. Without an override,
 canonical invariants use `Spec.max_states`; queries use an explicit query budget
-or inherit `Spec.max_states` when omitted. The inherited default changed
-in 0.2.0; 0.1.0 queries still default independently to 10,000.
+or inherit `Spec.max_states` when omitted.
 
 Use terminal output for humans and JSON for decisions or automation.
 
@@ -211,7 +232,7 @@ reachable state. It does not prove eventual completion or liveness.
 Summarize:
 
 - what model behavior changed;
-- which `show`/`refs` evidence guided the edit;
+- which declaration changed, where it is used and which paths were checked;
 - the final `check` verdict;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.

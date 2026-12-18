@@ -13,6 +13,10 @@ from pathlib import Path
 from analint.loader.python_loader import LoadError, resolve_entry
 
 IMPACT_SCHEMA = "analint.impact/v1"
+SOURCE_LIMITATIONS = (
+    "Top-level declarations and explicit local imports below the entry directory only.",
+    "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
+)
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -44,6 +48,8 @@ class _Definition:
     reads: set[str]
     # Line numbers are evidence only. Moving a declaration does not change it.
     comparisons: dict[str, _Comparison] = field(compare=False)
+    line: int = field(compare=False)
+    uses: dict[str, set[int]] = field(compare=False)
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -124,16 +130,16 @@ def _declared_names(node: ast.stmt) -> list[str]:
     return []
 
 
-def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> set[str]:
+def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> dict[str, set[int]]:
     # Avoid attributing a parameter or comprehension binding to a module constant.
     local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)}
     local.update(
         n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     )
-    refs = set()
+    refs: dict[str, set[int]] = defaultdict(set)
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
-            refs.add(imports.get(n.id, f"{module}:{n.id}"))
+            refs[imports.get(n.id, f"{module}:{n.id}")].add(n.lineno)
         if isinstance(n, ast.Attribute):
             # An unaliased import can be used as package.module.declaration.
             parts = []
@@ -144,7 +150,7 @@ def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> set[str]:
             if isinstance(base, ast.Name) and base.id not in local:
                 alias = ".".join([base.id, *reversed(parts)])
                 if alias in imports:
-                    refs.add(f"{imports[alias]}:{n.attr}")
+                    refs[f"{imports[alias]}:{n.attr}"].add(n.end_lineno or n.lineno)
     return refs
 
 
@@ -262,8 +268,9 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
                 key = f"{module}:{name}"
                 if key in definitions:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
+                uses = _reads(node, module, imports)
                 definitions[key] = _Definition(
-                    ast.dump(node), _reads(node, module, imports), _comparisons(node)
+                    ast.dump(node), set(uses), _comparisons(node), node.lineno, uses
                 )
 
     for declaration in definitions.values():
@@ -390,8 +397,7 @@ def impact(base: str, path: Path) -> dict:
         "base": commit,
         "entry": str(relative),
         "limitations": [
-            "Top-level declarations and explicit local imports below the entry directory only.",
-            "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
+            *SOURCE_LIMITATIONS,
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Review candidates do not prove a behavior change.",

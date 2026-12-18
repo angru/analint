@@ -26,6 +26,7 @@ src/analint/
   __init__.py               ← public API — all user-facing symbols exported here
   cli.py                    ← typer CLI: check / show / refs / impact / explore / trace (bare PATH → check)
   query.py                  ← read-only model queries (overview, describe, refs)
+  source_refs.py            ← locate Python declarations and navigate the impact graph
   impact.py                 ← static comparison of Git and working tree Python sources
   mcp_server.py             ← MCP stdio server (optional `mcp` extra)
 
@@ -626,7 +627,10 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    for details. This replaces grepping the spec files.
 2. **Inspect references** — run `analint refs Card.status -p <spec>` to find
    readers, writers, constraints and assertions. Distinguish scenarios and
-   flows using related actions from those asserting the value.
+   flows using related actions from those asserting the value. Locate existing
+   definitions with `analint refs --source NAME -p <spec>`. Use
+   `analint refs CONSUMER --to RULE -p <spec>` to inspect one source path.
+   Check the source locations before introducing another implementation.
 3. **Test the hypothesis** — write the new invariant/scenario into a standalone
    file and run `analint check <spec> --what-if <file>`; iterate until the
    outcome matches the intent.

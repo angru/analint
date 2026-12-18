@@ -358,3 +358,10 @@ def test_same_names_in_different_modules_do_not_imply_a_match(spec):
     original = "from .domain import peer\nstop = Action(pre=[cash >= amount])\nclose = peer\n"
     report = _guards(spec, original, original.replace(">=", "=="))
     assert report["comparison_review"] == []
+
+
+def test_moving_a_reference_to_another_line_is_not_an_edit(spec):
+    actions = spec / "actions.py"
+    actions.write_text(actions.read_text().replace("pre=guard", "pre=\n    guard"))
+    report = _cli(spec)
+    assert report["changed"] == report["lost_references"] == report["affected"] == []

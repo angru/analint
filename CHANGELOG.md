@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- CLI and MCP `refs` can locate named Python calculations, constants and helpers,
+  list their direct dependencies and consumers with line numbers, and follow
+  a source path between two declarations. Existing model targets keep priority.
+
 ### Fixed
 
 - `impact` now follows explicit package-qualified imports inside the spec

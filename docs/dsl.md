@@ -858,6 +858,25 @@ composed scenario list, which includes imported scenarios.
 `given` supplies the present instances, and `given=[]` starts with an empty
 world. Each plain action must be accepted and advances the state.
 
+A flow containing only `Assert` steps checks calculations on the supplied
+snapshot. For example, suppose `fee` is a model expression for a 20% fee
+rounded down to whole units. Check the result using independent bounds and
+a fixed example that exercises rounding.
+
+```python
+fee_rounding = Flow(
+    given=[Invoice(amount=14)],
+    steps=[
+        Assert(fee == 2),
+        Assert(5 * fee <= Invoice.amount),
+        Assert(Invoice.amount < 5 * (fee + 1)),
+    ],
+)
+```
+
+This checks one input. Include other snapshots at the boundaries of each
+rate or use an invariant to check the relation over reachable states.
+
 Both `Scenario.given` and `Flow.given` accept event instances, such as
 `Request(verified=True)`, as local payloads for event-gated actions. A
 snapshot may supply one instance per event type. A flow can read its supplied

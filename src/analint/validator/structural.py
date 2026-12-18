@@ -666,8 +666,8 @@ def validate_structural(spec: Spec) -> list[Finding]:
             )
             findings.extend(_check_scoped_refs(_collect_field_refs(pred), scoped_entities, loc))
 
-    # Flows: action steps registered; requires order respected; checkpoints and
-    # given validated; checkpoints without a given would never run.
+    # Validate actions, checkpoints and the supplied state. An Assert can
+    # check that state directly, before any action runs.
     for flow in spec.flows:
         loc = f"flow:{flow.id}"
         action_steps = [action for s in flow.steps if (action := step_action(s)) is not None]
@@ -721,10 +721,8 @@ def validate_structural(spec: Spec) -> list[Finding]:
         findings.extend(
             _validate_given_snapshots(flow.given, spec, scoped_entities, loc, allow_events=True)
         )
-        if not action_steps:
-            findings.append(
-                warn(Code.EMPTY_FLOW, loc, "flow has no action steps — it does nothing")
-            )
+        if not flow.steps:
+            findings.append(warn(Code.EMPTY_FLOW, loc, "flow has no steps"))
 
     return findings
 

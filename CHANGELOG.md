@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A flow can check calculations on its initial snapshot with only `Assert`
+  steps. Only flows with no steps trigger `structural.empty_flow`.
+
 ## [0.10.0] — 2026-12-18
 
 ### Added

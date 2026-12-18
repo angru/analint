@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.11.1** runs grouped checks in standalone hypotheses and reduces
-`impact` review noise when checks move into shared helpers.
-[PyPI](https://pypi.org/project/analint/0.11.1/) · [Changelog](CHANGELOG.md)
+**0.12.0** adds optional time limits and partial reports for `check` on POSIX.
+It also reuses complete proofs for change rules and action coverage.
+[PyPI](https://pypi.org/project/analint/0.12.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

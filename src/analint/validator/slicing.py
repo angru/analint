@@ -568,6 +568,9 @@ class SliceAnalysis:
         # query's roots another query's exploration).
         self._roots_keys: dict[int, tuple[list, tuple]] = {}
         self.symbolic: dict[tuple, list[tuple[Slice, Any]]] = {}
+        # Reused diagnostics belong to the receiving scope too. They cannot
+        # serve as a search graph for a different root set.
+        self.reused_diagnostics: dict[tuple, list[tuple[Slice, Any]]] = {}
         # (roots, budget) -> [(slice, exploration)] explored in this run
         self.explored: dict[tuple, list] = {}
         self.retain_derived_graphs = True

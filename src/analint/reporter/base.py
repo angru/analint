@@ -260,6 +260,7 @@ class ValidationResult:
     model_coverage: dict | None = None
     exploration_work: dict | None = None
     invariant_coverage: dict | None = None
+    interruption: dict | None = None
 
     @property
     def has_errors(self) -> bool:
@@ -281,7 +282,8 @@ class ValidationResult:
         it must not read as green."""
         open_statuses = (QueryStatus.INCONCLUSIVE, QueryStatus.NOT_CHECKED)
         return (
-            any(qr.status in open_statuses for qr in self.query_results)
+            self.interruption is not None
+            or any(qr.status in open_statuses for qr in self.query_results)
             or any(ir.status in open_statuses for ir in self.invariant_results)
             or any(f.code == Code.ENSURE_NOT_CHECKED for f in self.exploration_findings)
         )

@@ -37,6 +37,8 @@ and verification. Each invocation sees the current spec declarations.
 | `--tlc` | Hand supported INCONCLUSIVE properties to TLC |
 | `--tlc-timeout SECONDS` | Timeout per exported TLC check, at least 1 second; default unlimited |
 | `--cache` | Since 0.0.3: persist/reuse explorations of unchanged slices |
+| `--deadline SECONDS` | Limit elapsed time across all phases of validation on POSIX |
+| `--coverage-seconds SECONDS` | Share one time allowance across sliced action checks on POSIX |
 | `--explain-work` | Report graph reuse, engine stage timings and change-rule fallbacks |
 
 A scenario-only selection runs the selected scenarios after structural
@@ -355,6 +357,25 @@ the decision:
   assessment, even when there was no query-wide exact retry.
 - `null` means the attempts left the check inconclusive.
 
+### Limit elapsed time
+
+```bash
+analint check ./my-spec --fast --deadline 50 --coverage-seconds 10 --explain-work -f json
+```
+
+Both limits are optional and take finite positive seconds. The deadline runs
+from model loading through change-rule checks. The coverage allowance counts
+only sliced action coverage and counts nested fallback time once. When both
+apply, the first exhausted limit stops validation. Reserve extra time for
+startup, printing the report and cleanup. The CLI uses the POSIX real-time
+interval timer and rejects these options if the timer is unavailable or in use.
+
+On interruption, JSON includes `interruption` with the limit, active stage,
+location, engine attempts, pending work and provisional decisions for individual
+invariant root sets. A partial report cannot pass. It returns exit 4 unless a
+failure already takes precedence. An interrupted obligation cannot create a
+decisive route. The first fallback notice goes to stderr, leaving JSON on stdout.
+
 ### Account for exploration work
 
 Run `analint check PATH --explain-work` with stock, `--fast`, or `--locked`.
@@ -374,11 +395,15 @@ include an `exploration_work` object.
 | `change_rule_groups` | Shared BDD or stock work, identified by action, root source, backend and one-based rule numbers. Each shared partition attempt has its own row. |
 | `change_rule_fallbacks` | In a portfolio run, one row per change rule and root set handed to stock, with its action location, one-based rule number, symbolic outcome and reason. The checker prints a progress notice on stderr when it hands off each rule. |
 
-Stage times include any nested stages. For example, a BDD graph build
+Stage times include any nested stages. Subtract `nested_coverage_ms` from
+`elapsed_ms` on a property decision to isolate time outside action coverage. For example, a BDD graph build
 includes its domain inference and forward saturation, and witness extraction
 includes kernel replay. Each stage also reports `coverage_self_ms`, the time
 spent directly in that stage during action coverage, excluding its nested
 stages. Sum this column within a phase to account for its coverage time.
+For change rules, each `change_rule_cache_hit` counts one `ensures` clause
+already proved for every initial state in the current group. A new initial
+state, a failed rule or an incomplete proof still requires verification.
 BDD coverage can reuse forward saturation when the encoded roots and
 state-changing transitions match. Each slice still checks its own action
 firings and transition defects. State counts describe recorded states. A graph

@@ -71,6 +71,10 @@ jobs:
           enable-cache: true
           python-version: "3.14"
       - run: uv sync --frozen --group dev
+      - name: Report change-rule timings
+        if: matrix.suite == 'Benchmark models'
+        shell: bash
+        run: uv run --frozen python scripts/bench_change_rules.py | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Download and verify TLC 1.7.4
         env:
           ANALINT_TLC_JAR: ${{ runner.temp }}/tla2tools-1.7.4.jar

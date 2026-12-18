@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sys
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never
 
@@ -16,6 +17,7 @@ from analint.reporter.json_reporter import report_json
 from analint.reporter.terminal import report_terminal
 from analint.source_refs import source_refs
 from analint.validator.engine import build_spec, validate
+from analint.validator.run_budget import run_bounded
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
@@ -105,6 +107,12 @@ def check(
         "--what-if",
         help="Also load this .py file into the model (hypothesis check, spec files untouched)",
     ),
+    deadline: float | None = typer.Option(
+        None, "--deadline", help="Wall seconds for the entire check, including coverage (POSIX)."
+    ),
+    coverage_seconds: float | None = typer.Option(
+        None, "--coverage-seconds", help="Shared wall seconds for sliced action coverage (POSIX)."
+    ),
     max_states: int | None = typer.Option(
         None,
         "--max-states",
@@ -176,26 +184,31 @@ def check(
     try:
         if fast and tlc_timeout is not None:
             raise SelectionError("--fast is incompatible with --tlc-timeout")
-        result = validate(
-            path,
-            checks=checks,
-            scenario_ids=scenario or None,
-            tags=tag or None,
-            extra=what_if,
-            max_states=max_states,
-            sliced=not no_slice,
-            explain_slice=explain_slice,
-            explain_work=explain_work,
-            explain_invariants=explain_invariants,
-            tlc=tlc,
-            tlc_timeout=tlc_timeout,
-            cache=cache,
-            fast=fast,
-            profile=profile,
-            engines=engines,
-            locked=locked,
-            write_lock=True,
-            explain_recovery=explain_recovery,
+        result = run_bounded(
+            partial(
+                validate,
+                path,
+                checks=checks,
+                scenario_ids=scenario or None,
+                tags=tag or None,
+                extra=what_if,
+                max_states=max_states,
+                sliced=not no_slice,
+                explain_slice=explain_slice,
+                explain_work=explain_work,
+                explain_invariants=explain_invariants,
+                tlc=tlc,
+                tlc_timeout=tlc_timeout,
+                cache=cache,
+                fast=fast,
+                profile=profile,
+                engines=engines,
+                locked=locked,
+                write_lock=True,
+                explain_recovery=explain_recovery,
+            ),
+            deadline,
+            coverage_seconds,
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

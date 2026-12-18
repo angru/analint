@@ -22,6 +22,7 @@ from analint.validator.exploration_work import measure_stage
 from analint.validator.explorer import Exploration, _trace_str, action_exclusion, state_key
 from analint.validator.kernel import Outcome
 from analint.validator.rule_checker import evaluate
+from analint.validator.run_budget import bounded_deadline
 from analint.validator.slicing import Slice, SliceAnalysis, Var, _entity_cls
 from analint.validator.structural import _describe
 
@@ -349,7 +350,8 @@ def attempt(
         route.preference.timeout_seconds if route.preference.engine in ("smt-bmc", "auto") else None
     ) or DEFAULT_SECONDS
     depth = route.preference.max_depth or DEFAULT_DEPTH
-    deadline = monotonic() + timeout
+    deadline = bounded_deadline(monotonic() + timeout)
+    assert deadline is not None
     result = None
     reason = "no witness within the SMT-BMC depth limit"
     outcome = "limit_reached"

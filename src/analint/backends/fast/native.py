@@ -17,6 +17,8 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, TypeVar
 
+from analint.validator.run_budget import bounded_deadline
+
 Ref = C.c_uint32
 Byte = C.c_uint8
 TIME_LIMIT = 4.0
@@ -207,6 +209,7 @@ class BDD:
         self.ensure()
 
     def _time_budget(self, deadline: float | None, started: float | None = None) -> float:
+        deadline = bounded_deadline(deadline)
         now = monotonic()
         arena_deadline = (now if started is None else started) + self.seconds
         self.route_limited = deadline is not None and deadline < arena_deadline

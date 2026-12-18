@@ -32,6 +32,18 @@ def report_terminal(
 
     console.print(f"\n[bold]analint v{ver}[/bold]  spec: [cyan]{escape(result.spec_name)}[/cyan]\n")
 
+    if stop := result.interruption:
+        console.print(
+            f"Partial report. {stop['limit']} limit reached after {stop['elapsed_seconds']:.2f}s "
+            f"at {stop['location']} ({stop['backend'] or 'check'}, {stop['stage']}).",
+            markup=False,
+        )
+        for field in ("pending_checks", "pending_actions", "pending_change_rules"):
+            if names := stop[field]:
+                console.print(
+                    f"  {field.replace('_', ' ')} ({len(names)}): " + ", ".join(names[:5]),
+                    markup=False,
+                )
     if result.exploration_work is not None:
         _print_work(result.exploration_work)
 
@@ -202,6 +214,8 @@ def _print_work(work: dict) -> None:
         root = f", {row['root_source']} roots" if row["root_source"] != "canonical" else ""
         coverage_ms = row.get("coverage_self_ms", 0.0)
         coverage = f" ({coverage_ms:.1f} ms of coverage in {row['phase']})" if coverage_ms else ""
+        if row["stage"] == "property_decision" and (nested := row.get("nested_coverage_ms")):
+            coverage += f" (includes {nested:.1f} ms of action coverage)"
         console.print(
             f"  {row['backend']} {stage} ({row['location']}{root}): "
             f"{row['elapsed_ms']:.1f} ms across {row['calls']} calls{coverage}",

@@ -5,6 +5,14 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.12.0
+
+Existing declarations and route locks work unchanged. On POSIX, use the
+[optional time limits](cli.md#limit-elapsed-time) to bound a check. When a
+limit interrupts validation, read `interruption` in the JSON report for the
+active check and pending work. Exit code 4 means the result is inconclusive.
+A failure found before the limit still takes precedence.
+
 ## Migrating to 0.11.1
 
 Existing specifications keep explicit membership. A standalone `--what-if`

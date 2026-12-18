@@ -64,6 +64,7 @@ from analint.validator.exploration_limits import (
 from analint.validator.exploration_work import current_work, measure_stage
 from analint.validator.kernel import EnsurePlan, Outcome, build_plan, ensure_witness, step
 from analint.validator.rule_checker import compile_predicate, evaluate
+from analint.validator.run_budget import current_budget
 from analint.validator.slicing import (
     PRESENT,
     Slice,
@@ -889,7 +890,10 @@ def _explore(
     index_get = exp.index.get
     add_src, add_act, add_dst = exp.edge_src.append, exp.edge_action.append, exp.edge_dst.append
     deadline = stock_deadline.get()
+    timer = current_budget.get()
     while queue:
+        if timer is not None:
+            timer.poll()
         if deadline is not None and perf_counter() >= deadline:
             raise StockTimeout("stock exploration timed out")
         if len(exp.keys) >= max_states:
@@ -1237,6 +1241,7 @@ def run_query(
     analysis: SliceAnalysis | None = None,
     explorations: dict[str, Exploration] | None = None,
     coverage_actions: tuple[Action, ...] | None = None,
+    fallback: FastRun | None = None,
     initial_state: tuple[list[dict] | None, str | None] | None = None,
 ) -> QueryResult:
     """``max_states`` overrides the query's own budget (``check --max-states``).
@@ -1254,6 +1259,7 @@ def run_query(
         analysis=analysis,
         explorations=explorations,
         coverage_actions=coverage_actions,
+        fallback=fallback,
         initial_state=initial_state,
     )
     result.exploration_limited = query_has_limits(query, spec, analysis)
@@ -1287,6 +1293,7 @@ def _run_query(
     analysis: SliceAnalysis | None,
     explorations: dict[str, Exploration] | None = None,
     coverage_actions: tuple[Action, ...] | None = None,
+    fallback: FastRun | None = None,
     initial_state: tuple[list[dict] | None, str | None] | None = None,
 ) -> QueryResult:
     qid = query.id or type(query).__name__
@@ -1341,7 +1348,12 @@ def _run_query(
             else ()
         )
         firing_proofs: list[dict] = []
-        per_action = cover_actions(
+        # Reuse completed diagnostics, without retrying a declined engine.
+        # DeadActions has its own path for mixed firing witnesses.
+        cover = cover_actions
+        if fallback is not None and not dead_actions:
+            cover = partial(fallback.cover, reuse_only=True)
+        per_action = cover(
             analysis,
             initials,
             budget,
@@ -1599,6 +1611,9 @@ def cover_actions(
     key = (*root_key, tuple(map(id, actions)), require_firing, limit_projection_work, assessed)
     if key not in analysis.covered:
         # largest slices first, so the nested ones reuse their explorations
+        timer = current_budget.get()
+        if timer is not None:
+            timer.pending_actions = [f"action:{action.id}" for action in actions]
         pieces = []
         for action in actions:
             narrow = analysis.local_enabler_slice(action, initials)
@@ -1677,7 +1692,13 @@ def cover_actions(
                 witnesses.append(witness)
             return proof[1]
 
-        for action, piece, narrow in pieces:
+        if timer is not None:
+            timer.pending_actions = [f"action:{action.id}" for action, _, _ in pieces]
+        for index, (action, piece, narrow) in enumerate(pieces):
+            if timer is not None:
+                if index:
+                    timer.pending_actions.pop(0)
+                timer.location = f"action:{action.id}"
             identity = id(action)
             if piece.vars is not None:
                 existing = _existing_slice(
@@ -1879,7 +1900,10 @@ def verify_invariants(
         proved = {}
         probes = {}
         stock_routes = {}
+        timer = current_budget.get()
         for inv in targets:
+            if timer is not None:
+                timer.focus(f"invariant:{inv.id}")
             started = perf_counter()
             piece = analysis.invariant_slice(inv, initials, reasons=analysis.explain(inv))
             route = None
@@ -1889,6 +1913,8 @@ def verify_invariants(
                     if lock_targets is None or f"invariant:{inv.id}" in lock_targets
                     else fast_run.route(inv)
                 )
+                if timer is not None:
+                    timer.focus(f"invariant:{inv.id}", route)
                 symbolic = fast_run.decide(
                     route,
                     partial(
@@ -1908,9 +1934,20 @@ def verify_invariants(
                     route.stop(symbolic, f"invariant:{inv.id}")
                 if symbolic is not None:
                     fast_run.record_route(route)
+                    if timer is not None:
+                        timer.decisions.append(
+                            {
+                                "check": f"invariant:{inv.id}",
+                                "phase": timer.stage,
+                                "root_source": timer.root_source,
+                                "status": symbolic.status,
+                                "backend": symbolic.backend,
+                            }
+                        )
                     symbolic.elapsed_ms = (perf_counter() - started) * 1000
                     results_by_target[id(inv)] = proved[id(inv)] = symbolic
                     continue
+                fast_run.notice_stock(route, f"invariant:{inv.id}")
                 stock_routes[id(inv)] = route, (perf_counter() - started) * 1000
             try:
                 with stock_time_limit(route):
@@ -1977,6 +2014,8 @@ def verify_invariants(
             results_by_target[id(inv)] = result
         # defects parity with the full canonical exploration (see cover_actions)
         if all_actions:
+            if timer is not None:
+                timer.focus("canonical action coverage")
             cover = (
                 fast_run.cover
                 if fast_run is not None

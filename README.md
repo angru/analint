@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.11.1**. See how `refs` locates
+The checkout targets **0.12.0**. See how `refs` locates
 [shared rules in Python source](https://angru.github.io/analint/cli/#find-a-shared-rule-in-python-source)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0111).
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0120).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -667,6 +667,8 @@ analint check [PATH]              # validate: structural checks + scenario runs
                                   # run only — test a hypothesis without editing the spec
   --max-states N                  # override every exploration budget for this run
                                   # (canonical invariant check and each query)
+  --deadline SECONDS              # wall time for the whole check (POSIX)
+  --coverage-seconds SECONDS      # shared wall time for sliced action coverage (POSIX)
   --no-slice                      # explore the whole model for every check
                                   # instead of each check's slice
   --tlc                           # decide what stayed INCONCLUSIVE with TLC
@@ -697,7 +699,18 @@ analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, w
 analint PATH                      # shorthand for `analint check PATH`
 ```
 
-Exit codes: `0` ok · `1` findings (errors, failed scenarios, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (a query exhausted its exploration budget without a verdict). JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
+Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -f json`
+to budget a CI run on POSIX. The deadline covers loading, engine attempts,
+action coverage and change rules. The coverage allowance is shared across
+sliced action checks, including nested fallback calls. Reporting and process
+shutdown take additional time. A partial report includes `interruption` with
+the active stage, engine, location, attempts and unfinished work. Completed
+checks remain visible. Invariant decisions for individual root sets are
+provisional until all required roots finish. An interrupted check never learns
+an unfinished route. A known failure still takes priority over an incomplete
+result. Unsupported platforms reject these options.
+
+Exit codes: `0` ok · `1` findings (errors, failed scenarios, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (verification did not finish within its budget). JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
 
 ### What-if: check a hypothesis without touching the spec
 
@@ -813,7 +826,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.11.1**. The engine and CLI have regression and backend
+This checkout targets **0.12.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

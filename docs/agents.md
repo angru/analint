@@ -74,7 +74,7 @@ below match the server's tool definitions.
 
 | Tool | Required arguments | Optional arguments |
 | --- | --- | --- |
-| `check` | None | `path="."`, `what_if=null`, `max_states=null`, `slice=true`, `tlc=false`, `cache=false`, `compact=false`, `checks=null`, `scenario_ids=null`, `tags=null`, `tlc_timeout=null`, `explain_slice=false`, `explain_work=false` |
+| `check` | None | `path="."`, `what_if=null`, `max_states=null`, `slice=true`, `tlc=false`, `cache=false`, `compact=false`, `checks=null`, `scenario_ids=null`, `tags=null`, `tlc_timeout=null`, `explain_slice=false`, `explain_work=false`, `explain_invariants=false` |
 | `show` | None | `path="."`, `kind=null`, `name=null` |
 | `refs` | `target` | `path="."` |
 | `impact` | `base` | `path="."` |
@@ -90,7 +90,7 @@ system actions. `scenario_ids` selects scenarios only, or adds them to explicit
 `checks`. `tags` filters the scenarios in either mode, and `tlc_timeout`
 bounds each TLC run. An empty `checks` list or unknown/ambiguous ids return
 an `analint.error/v1` usage error. Qualified ids
-(`flow:ID`, `query:ID`, `invariant:ID`) resolve collisions. See the
+(`scenario:ID`, `flow:ID`, `query:ID`, `invariant:ID`) resolve collisions. See the
 [selection contract](cli.md#selecting-checks-over-one-model), including
 dependency-related supporting proofs and the selected-scope JSON metadata.
 For explicit selections, `model_findings` contains unrelated diagnostics
@@ -106,9 +106,14 @@ member of each ordinary native property slice in `slice_dependencies`. Set
 `explain_work=true` to identify shared native graphs, fresh BFS states, cache
 loads and TLC counts in `exploration_work`.
 
-Since 0.0.7, use `compact=true` to receive counts and up to three examples per finding
+Set `explain_invariants=true` for [invariant applicability](cli.md#invariants-in-scenarios-and-flows)
+in scenarios and flows. Check `invariant_coverage.without_invariants` and the
+missing inputs in each group.
+
+Use `compact=true` to receive counts and up to three examples per finding
 group. The report keeps each group's check context, severity and expected
-rejection marker. Use `compact=false` to retrieve every finding. See the
+rejection marker. Compact v2 summarizes selection inventories in
+`selection.counts`. Use `compact=false` to retrieve every finding and action ID. See the
 [compact JSON format](cli.md#compact-findings).
 
 `show` returns an overview without a kind, an id list with just a kind, and
@@ -200,7 +205,7 @@ warning to overall FAIL/exit 1 while retaining per-property INCONCLUSIVE status.
 | Response | Schema |
 | --- | --- |
 | Validation report | `analint.check/v1` |
-| Validation report with grouped findings | `analint.check.compact/v1` |
+| Validation report with grouped findings | `analint.check.compact/v2`, `analint.check.compact/v1` in 0.8.0 |
 | Model inventory | `analint.overview/v1` |
 | Detailed object or id list | `analint.show/v1` |
 | Static references | `analint.refs/v1` |

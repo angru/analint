@@ -40,6 +40,7 @@ def check_spec(
     tlc_timeout: float | None = None,
     explain_slice: bool = False,
     explain_work: bool = False,
+    explain_invariants: bool = False,
 ) -> dict:
     if max_states is not None and max_states < 1:
         return {
@@ -59,6 +60,7 @@ def check_spec(
             sliced=slice,
             explain_slice=explain_slice,
             explain_work=explain_work,
+            explain_invariants=explain_invariants,
             tlc=tlc,
             tlc_timeout=tlc_timeout,
             cache=cache,
@@ -180,6 +182,7 @@ def build_server() -> Any:
         tlc_timeout: float | None = None,
         explain_slice: bool = False,
         explain_work: bool = False,
+        explain_invariants: bool = False,
     ) -> dict:
         """Validate the analint spec at `path` (structural checks + scenario runs).
 
@@ -189,7 +192,7 @@ def build_server() -> Any:
         `tags` can narrow those scenarios or filter scenarios in a full check.
         Only dependency-related canonical proofs support selected checks.
         Sliced checks limit action coverage to selected dependencies.
-        `selection.unassessed_actions` lists actions outside that coverage.
+        Full reports list actions outside that coverage in `selection.unassessed_actions`.
         Unrelated defects encountered during exploration appear in `model_findings`,
         outside the selected verdict. `model_coverage` describes the bounded search.
         `what_if` — optional path to a standalone .py file whose objects
@@ -197,6 +200,7 @@ def build_server() -> Any:
         only: use it to test a hypothesis before editing the spec.
         `max_states` — optional override of every exploration budget for this
         run (an INCONCLUSIVE verdict means the budget ran out).
+        `explain_invariants` — list checked invariants and missing inputs per fixture state.
         `explain_work` — report native BFS work, graph reuse and TLC run statistics.
         `explain_slice` — report inclusion paths in each native property closure.
         `slice` — check each invariant/query on its slice of the model (the
@@ -206,7 +210,7 @@ def build_server() -> Any:
         `cache` — reuse explorations of unchanged slices from earlier runs (same
         result as a fresh run; speeds up repeated checks of a large spec).
         `compact` — return grouped findings with counts and up to three examples
-        per group (`analint.check.compact/v1`). Omit it for full findings.
+        per group and inventory counts (`analint.check.compact/v2`). Omit for full lists.
         """
         return check_spec(
             path,
@@ -222,6 +226,7 @@ def build_server() -> Any:
             tlc_timeout=tlc_timeout,
             explain_slice=explain_slice,
             explain_work=explain_work,
+            explain_invariants=explain_invariants,
         )
 
     @mcp.tool()
@@ -278,7 +283,8 @@ def build_server() -> Any:
         """Compare spec source against a local Git revision without executing either version.
 
         Reports changed declarations, lost references and unchanged consumers for
-        review. Run check separately to verify behaviour.
+        review. `comparison_review` flags one-sided edits to similar action
+        preconditions. Run check separately to verify behaviour.
         """
         return source_impact(base, Path(path))
 
@@ -302,7 +308,8 @@ def build_server() -> Any:
 
         Accepts Entity.field, Event.field, entity/event names and exact action
         or family ids. Field reports distinguish related scenarios and flows
-        from assertions that reference the field. Use check for verification.
+        from assertions that reference the field. Action and family reports separate
+        invocations, expected_refusals and enabled_checks. Use check for verification.
         """
         return refs_target(target, path)
 

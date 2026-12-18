@@ -72,6 +72,9 @@ def report_terminal(
         console.print("[bold]SCENARIOS[/bold]")
         _print_fixture_rows(chain.from_iterable(map(_scenario_lines, result.scenario_results)))
 
+    if result.invariant_coverage is not None:
+        _print_invariant_coverage(result.invariant_coverage)
+
     if result.exploration_findings:
         console.print()
         console.print("[bold]EXPLORATION[/bold]")
@@ -291,6 +294,32 @@ def _print_recovery(model: dict) -> None:
             f"         {omitted} additional actions used coverage after a capped projection.",
             markup=False,
         )
+
+
+def _print_invariant_coverage(report: dict) -> None:
+    console.print("\n[bold]INVARIANTS IN SCENARIOS AND FLOWS[/bold]")
+    if not report["fixture_count"]:
+        console.print("  No scenarios or flows ran.")
+        return
+    console.print(
+        f"  {report['fixture_count']} examples, "
+        f"{len(report['without_invariants'])} with no applicable invariant."
+    )
+    if report["never_checked"]:
+        console.print(
+            "  Never checked in these examples: " + ", ".join(report["never_checked"]), markup=False
+        )
+    for group in report["groups"]:
+        examples = group["fixtures"]
+        for name, steps in list(examples.items())[:3]:
+            labels = ["given" if index == 0 else f"step {index}" for index in steps]
+            console.print(f"  {name} ({', '.join(labels)})", markup=False)
+        if len(examples) > 3:
+            console.print(f"  ... and {len(examples) - 3} others. Use JSON for the complete list.")
+        console.print("    Checked: " + (", ".join(group["checked"]) or "none"), markup=False)
+        for name, keys in group["skipped"].items():
+            console.print(f"    Skipped {name} (missing {', '.join(keys)})", markup=False)
+    console.print()
 
 
 def _print_fixture_rows(lines: Iterable[str]) -> None:

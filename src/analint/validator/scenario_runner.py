@@ -9,6 +9,7 @@ from analint.reporter.base import Code, Finding, ScenarioResult, Severity
 from analint.validator.kernel import Outcome, step
 from analint.validator.rule_checker import evaluate
 from analint.validator.state_checks import (
+    InvariantCoverage,
     applicable_invariants,
     build_snapshot_context,
     check_invariants,
@@ -17,7 +18,9 @@ from analint.validator.state_checks import (
 from analint.validator.structural import _describe
 
 
-def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
+def run_scenario(
+    scenario: Scenario, spec: Spec, *, coverage: InvariantCoverage | None = None
+) -> ScenarioResult:
     """Run one scenario through the shared transition kernel.
 
     The kernel decides the transition; this wrapper layers the scenario's own
@@ -40,7 +43,9 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
     # The pre-state must itself be a legal world. A scenario that starts from a
     # state violating an invariant is a model defect, not a rejection — the world
     # it describes is already illegal, so Expect.FAIL cannot legitimise it.
-    pre_inv_findings = check_invariants(spec, context, "INVARIANT")
+    pre_inv_findings = check_invariants(
+        spec, context, "INVARIANT", coverage=coverage, fixture=f"scenario:{scenario.id}"
+    )
     findings.extend(pre_inv_findings)
     pre_invariant_violated = bool(pre_inv_findings)
 
@@ -55,7 +60,14 @@ def run_scenario(scenario: Scenario, spec: Spec) -> ScenarioResult:
         assert post is not None
         # Applicability is recomputed against the post-state: Create/Delete may
         # have changed which invariants apply.
-        post_inv_findings = check_invariants(spec, post, "INVARIANT (post)")
+        post_inv_findings = check_invariants(
+            spec,
+            post,
+            "INVARIANT (post)",
+            coverage=coverage,
+            fixture=f"scenario:{scenario.id}",
+            step=1,
+        )
         findings.extend(post_inv_findings)
         then_failed = _check_then(findings, scenario, post, result.emitted)
         post_defect = post_defect or bool(post_inv_findings) or then_failed

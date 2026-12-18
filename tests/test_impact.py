@@ -11,6 +11,7 @@ from analint import (
     Action,
     Add,
     Assert,
+    BoolValue,
     Bound,
     Count,
     Create,
@@ -20,6 +21,7 @@ from analint import (
     Enabled,
     Entity,
     Event,
+    Expect,
     Field,
     Flow,
     ForAll,
@@ -30,9 +32,11 @@ from analint import (
     Min,
     NoDeadEnd,
     Not,
+    Old,
     Param,
     Present,
     Reachable,
+    Refused,
     Scenario,
     Scope,
     Set,
@@ -404,7 +408,7 @@ def test_family_and_exact_dotted_variant_across_surfaces(tmp_path):
     entry.write_text(
         dedent("""\
         from enum import Enum
-        from analint import Action, Entity, Flow, Param, Refused, Scenario, Set, Spec
+        from analint import Action, Assert, Enabled, Entity, Flow, Param, Refused, Scenario, Set, Spec
 
         class Method(Enum):
             CARD = "card"
@@ -417,7 +421,10 @@ def test_family_and_exact_dotted_variant_across_surfaces(tmp_path):
         choose = Action(params=[method], pre=[Account.method != method],
                         effect=[Set(Account.method, method)])
         card = Scenario(action=choose.bind(method=Method.CARD), given=[Account()])
-        cash = Flow(given=[Account()], steps=[Refused(choose.bind(method=Method.CASH))])
+        cash = Flow(given=[Account()], steps=[
+            Assert(Enabled(choose, method=Method.CARD)),
+            Refused(choose.bind(method=Method.CASH)),
+        ])
         spec = Spec(id="s", name="S", actions=[choose], scenarios=[card], flows=[cash])
         """)
     )
@@ -437,6 +444,25 @@ def test_family_and_exact_dotted_variant_across_surfaces(tmp_path):
     assert family["scenarios"] == ["card"]
     assert q.refs(spec, card)["flows"] == []
     assert q.refs(spec, cash)["scenarios"] == []
+    assert family["invocations"] == [{"kind": "scenario", "id": "card", "action": card}]
+    assert family["expected_refusals"] == [
+        {"kind": "flow", "id": "cash", "step": 2, "action": cash}
+    ]
+    assert (
+        family["enabled_checks"]
+        == q.refs(spec, card)["enabled_checks"]
+        == [
+            {
+                "kind": "flow",
+                "id": "cash",
+                "step": 1,
+                "role": "assert",
+                "expression": "Enabled(choose, method=Method.CARD)",
+                "match": "exact",
+            }
+        ]
+    )
+    assert q.refs(spec, cash)["enabled_checks"] == []
 
 
 def test_field_assertions_are_independent_of_actions_and_query_roles():
@@ -503,3 +529,146 @@ def test_refs_expand_enabled_and_report_invalid_bindings():
     assert q.refs(spec, "Account.balance")["read_roles"]["probe"] == ["pre"]
     spec.queries.append(Reachable(Enabled(deposit, typo=1), id="invalid"))
     assert "unknown parameter" in q.refs(spec, "Account.balance")["error"]
+
+
+def test_action_refs_separate_direct_probes_acceptance_and_rejection():
+    class Account(Entity):
+        available: bool = True
+
+    class Receipt(Event):
+        available: bool
+
+    pay = Action(id="pay", pre=[Account.available])
+    available = Enabled(pay)
+    inspect = Action(
+        id="inspect",
+        pre=[available],
+        explore_pre=[available],
+        effect=[Set(Account.available, BoolValue(available))],
+        post=[available],
+        ensures=[Old(available)],
+        emits=[Receipt(available=BoolValue(available))],
+    )
+    spec = Spec(
+        id="s",
+        name="S",
+        actions=[pay, inspect],
+        scenarios=[
+            Scenario(id="deny", action=pay, expected=Expect.FAIL),
+            Scenario(id="indirect", action=inspect),
+            Scenario(id="direct", action=inspect, then=[Not(available)]),
+        ],
+        flows=[
+            Flow(id="steps", given=[], steps=[Refused(pay), pay, Refused(pay)]),
+            Flow(id="indirect", given=[], steps=[inspect, Assert(Enabled(inspect))]),
+            Flow(id="direct", given=[], steps=[Assert(available), inspect, Assert(Not(available))]),
+        ],
+        invariants=[Invariant(Not(available), id="blocked")],
+        queries=[
+            NoDeadEnd(available, where=Not(available), id="recover"),
+            Reachable(available, id="allowed"),
+            DeadActions(id="dead"),
+        ],
+    )
+    report = q.refs(spec, "pay")
+    assert report == q.refs(spec, "pay")
+    assert report["scenarios"] == ["deny"]
+    assert report["flows"] == ["steps"]
+    assert report["invocations"] == [{"kind": "flow", "id": "steps", "step": 2, "action": "pay"}]
+    assert report["expected_refusals"] == [
+        {"kind": "scenario", "id": "deny", "action": "pay"},
+        {"kind": "flow", "id": "steps", "step": 1, "action": "pay"},
+        {"kind": "flow", "id": "steps", "step": 3, "action": "pay"},
+    ]
+    assert [(p["kind"], p["id"], p["role"], p.get("step")) for p in report["enabled_checks"]] == [
+        *(
+            ("action", "inspect", role, None)
+            for role in ("pre", "explore_pre", "effect", "post", "ensures", "emits")
+        ),
+        ("scenario", "direct", "then", None),
+        ("flow", "direct", "assert", 1),
+        ("flow", "direct", "assert", 3),
+        ("invariant", "blocked", "expression", None),
+        ("query", "recover", "goal", None),
+        ("query", "recover", "where", None),
+        ("query", "allowed", "predicate", None),
+    ]
+
+
+def test_family_refs_filter_literals_and_bound_actions_but_mark_dynamic_probes():
+    class Quote(Entity):
+        amount: int = 1
+
+    amount = Param("amount", 1, 2, 3)
+    send = Action(id="send", params=[amount], where=[amount != 3])
+    one = send.bind(amount=1)
+    two = send.bind(amount=2)
+    inspect = Action(id="inspect", params=[amount], pre=[Enabled(send, amount=amount)])
+    spec = Spec(
+        id="s",
+        name="S",
+        actions=[send, inspect],
+        queries=[
+            Reachable(Enabled(one), id="bound"),
+            Reachable(Enabled(send, amount=2), id="literal"),
+            Reachable(Enabled(send, amount=3), id="filtered"),
+            Reachable(Enabled(send), id="any"),
+        ],
+        flows=[
+            Flow(
+                id="hold",
+                given=[Quote()],
+                steps=[
+                    Assert(Enabled(send, amount=Quote.amount)),
+                    inspect.bind(amount=1),
+                ],
+            ),
+        ],
+    )
+
+    def matches(target):
+        report = q.refs(spec, target)
+        assert not report["flows"]
+        return [(p["id"], p["match"]) for p in report["enabled_checks"]]
+
+    assert matches("send") == [
+        ("inspect(amount=1)", "exact"),
+        ("inspect(amount=2)", "exact"),
+        ("inspect(amount=3)", "filtered"),
+        ("hold", "possible"),
+        ("bound", "exact"),
+        ("literal", "exact"),
+        ("filtered", "filtered"),
+        ("any", "possible"),
+    ]
+    assert matches(one.id) == [
+        ("inspect(amount=1)", "exact"),
+        ("hold", "possible"),
+        ("bound", "exact"),
+        ("any", "possible"),
+    ]
+    assert matches(two.id) == [
+        ("inspect(amount=2)", "exact"),
+        ("hold", "possible"),
+        ("literal", "exact"),
+        ("any", "possible"),
+    ]
+
+
+def test_action_refs_ignore_unregistered_objects_sharing_the_target_id():
+    registered = Action(id="pay")
+    foreign = Action(id="pay")
+    spec = Spec(
+        id="s",
+        name="S",
+        actions=[registered],
+        scenarios=[Scenario(id="other", action=foreign, then=[Enabled(foreign)])],
+        flows=[
+            Flow(
+                id="foreign", given=[], steps=[foreign, Refused(foreign), Assert(Enabled(foreign))]
+            )
+        ],
+    )
+    report = q.refs(spec, "pay")
+    for key in ("flows", "scenarios", "invocations", "expected_refusals", "enabled_checks"):
+        assert report[key] == []

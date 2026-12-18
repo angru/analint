@@ -52,6 +52,8 @@ ARCHIVE_TESTS = [
     "tests/test_floor_division.py",
     "tests/test_generated_conformance.py",
     "tests/test_impact.py",
+    "tests/test_change_impact.py",
+    "tests/test_invariant_coverage.py",
     "tests/test_show_details.py",
     "tests/test_query_budgets.py",
     "tests/test_fixed_initial.py::test_fixed_roots_across_check_explore_and_trace",

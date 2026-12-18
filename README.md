@@ -53,7 +53,7 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.8.0**. See the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-080)
+The checkout targets **0.9.0**. See the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-090)
 for changes to the CLI, MCP tools and JSON reports.
 Use `analint --version` to check your installed package.
 
@@ -658,6 +658,8 @@ A `.py` file in the directory that is not reachable from the entry point produce
 analint check [PATH]              # validate: structural checks + scenario runs
   -f, --format terminal|json
   --only [KIND:]ID                # select scenarios, flows, queries or invariants (repeatable)
+  --explain-invariants            # show missing inputs in scenarios and flows
+  --compact                       # with JSON, group findings and summarize lists (v2)
   -s, --scenario ID   -t, --tag TAG
   --strict                        # warnings become errors
   --what-if FILE.py               # add the file's objects to the model for this
@@ -808,7 +810,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.8.0**. The engine and CLI have regression and backend
+This checkout targets **0.9.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

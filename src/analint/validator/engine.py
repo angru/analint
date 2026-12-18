@@ -37,6 +37,7 @@ from analint.validator.exploration_work import current_work, measure_stage, meas
 from analint.validator.model_memo import ModelMemo
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.selection import Selection, SelectionError, select_checks
+from analint.validator.state_checks import InvariantCoverage
 from analint.validator.structural import scenario_lifecycle_findings, validate_structural
 
 if TYPE_CHECKING:
@@ -176,11 +177,13 @@ def validate(
     locked: bool = False,
     write_lock: bool = False,
     explain_recovery: bool = False,
+    explain_invariants: bool = False,
 ) -> ValidationResult:
     """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
     ``scenario_ids`` alone runs selected scenarios after structural validation.
     With ``checks``, it adds those scenarios to the explicit selection.
+    The explain_invariants option reports checks attempted in the executed examples.
     Explicit property selections limit sliced action coverage to their dependencies.
 
     ``max_states`` overrides every exploration budget for this run — the
@@ -214,6 +217,7 @@ def validate(
         cache=cache,
         explain_slice=explain_slice,
         explain_work=explain_work,
+        explain_invariants=explain_invariants,
         fast=fast,
         profile=profile,
         lock_entry=entry,
@@ -244,6 +248,7 @@ def validate_spec(
     lock_entry: Path | None = None,
     locked: bool = False,
     write_lock: bool = False,
+    explain_invariants: bool = False,
 ) -> ValidationResult:
     """Verify a reusable Spec with invocation-only selection/settings.
 
@@ -266,6 +271,7 @@ def validate_spec(
         cache=cache,
         explain_slice=explain_slice,
         explain_work=explain_work,
+        explain_invariants=explain_invariants,
         fast=fast,
         profile=profile,
         engines=engines,
@@ -295,6 +301,7 @@ def _validate_prepared(
     locked: bool = False,
     write_lock: bool = False,
     what_if: bool = False,
+    explain_invariants: bool = False,
     explain_recovery: bool = False,
     decided: dict[str, Exploration] | None = None,
 ) -> ValidationResult:
@@ -368,6 +375,7 @@ def _validate_prepared(
             decided,
             explain_slice,
             fast_run,
+            explain_invariants,
         )
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
@@ -388,6 +396,7 @@ def _run_checks(
     decided: dict[str, Exploration] | None,
     explain_slice: bool,
     fast_run: FastRun | None,
+    explain_invariants: bool,
 ) -> ValidationResult:
     spec, load_errors = prepared.spec, prepared.load_errors
 
@@ -427,19 +436,23 @@ def _run_checks(
                 q.id: query_budget(q, spec.max_states, max_states) for q in selection.queries
             },
         }
+    coverage = InvariantCoverage(spec) if explain_invariants else None
     for scenario in selection.scenarios:
-        result.scenario_results.append(run_scenario(scenario, spec))
+        result.scenario_results.append(run_scenario(scenario, spec, coverage=coverage))
 
+    if selection.flows:
+        from analint.validator.flow_runner import run_flow
+
+        for flow in selection.flows:
+            result.flow_results.append(run_flow(flow, spec, coverage=coverage))
+
+    if coverage is not None:
+        result.invariant_coverage = coverage.report()
     if selection.scenario_only:
         return result
 
     work = current_work.get()
     rule_actions = tuple(action for action in spec.actions if action.ensures)
-    if selection.flows:
-        from analint.validator.flow_runner import run_flow
-
-        for flow in selection.flows:
-            result.flow_results.append(run_flow(flow, spec))
 
     # Findings from different explorations of the same state space overlap, so
     # deduplicate across them — but by their full identity, not message alone:

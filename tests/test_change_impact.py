@@ -90,6 +90,23 @@ def test_shared_change_flows_through_relative_aliases(spec):
     ]
 
 
+def test_unpacked_records_propagate_changes_to_both_consumers(spec):
+    domain = spec / "domain.py"
+    domain.write_text(
+        "records = load(5)\n"
+        "first, [_, second, *rest, _] = records\n"
+        "threshold = first.share + second.share\n"
+    )
+    _git(spec, "commit", "-am", "share reward records", "--no-gpg-sign")
+    domain.write_text(domain.read_text().replace("load(5)", "load(6)"))
+    report = impact("HEAD", spec)
+    via = {entry["consumer"]: entry["via"] for entry in report["affected"]}
+    assert via["book/domain.py:first"] == via["book/domain.py:second"] == "book/domain.py:records"
+    assert via["book/domain.py:rest"] == "book/domain.py:records"
+    assert via["book/domain.py:threshold"] in {"book/domain.py:first", "book/domain.py:second"}
+    assert "book/spec.py:model" in via
+
+
 def test_rebinding_import_and_reachable_new_module(spec):
     (spec / "other.py").write_text("threshold = 4\n")
     actions = spec / "actions.py"
@@ -112,6 +129,24 @@ def test_extracting_a_shared_guard_keeps_the_dependency(spec):
         {"consumer": "book/actions.py:stop", "target": "book/domain.py:threshold"}
     ]
     assert report["review"] == []
+
+
+@pytest.mark.parametrize("already_indirect", [False, True])
+def test_review_distinguishes_moved_guards_from_existing_indirect_reads(spec, already_indirect):
+    actions = spec / "actions.py"
+    prior = "guard" if already_indirect else "True"
+    actions.write_text(
+        f"from .domain import threshold as guard\ncommon = [{prior}]\n"
+        "stop = Action(pre=[*common, guard])\nclose = Action(pre=guard)\n"
+    )
+    _git(spec, "commit", "-am", "existing helper", "--no-gpg-sign")
+    actions.write_text(
+        "from .domain import threshold as guard\ncommon = [guard]\n"
+        "stop = Action(pre=[*common])\nclose = Action(pre=guard)\n"
+    )
+    report = impact("HEAD", spec)
+    assert len(report["lost_references"]) == 1
+    assert bool(report["review"]) is already_indirect
 
 
 def test_invalid_inputs_do_not_report_empty_success(spec):
@@ -157,3 +192,107 @@ def test_nested_relative_module_aliases(spec):
     (spec / "domain.py").write_text("LIMIT = 4\n")
     affected = _cli(spec)["affected"]
     assert {"consumer": "book/spec.py:model", "via": "book/nested/use.py:count"} in affected
+
+
+def _guards(spec, before, after):
+    actions = spec / "actions.py"
+    actions.write_text(before)
+    _git(spec, "commit", "-am", "base comparisons", "--no-gpg-sign")
+    actions.write_text(after)
+    return _cli(spec)
+
+
+@pytest.mark.parametrize("replacement", ["cash == requested", "cash >= 1"])
+def test_one_sided_guard_edit_keeps_refs_but_flags_the_other_path(spec, replacement):
+    original = (
+        "cash = Account.balance\n"
+        "amount = Param('amount', 1)\n"
+        "requested = Quote.requested\n"
+        "def gates(value): raise RuntimeError('must never execute')\n"
+        "stop = Action(pre=[*gates(amount), cash >= amount])\n"
+        "close = Action(pre=[*gates(requested), Implies(Quote.external, cash >= requested)])\n"
+    )
+    worktree = "# line numbers moved\n" + original.replace("cash >= requested", replacement)
+    report = _guards(spec, original, worktree)
+    assert report["changed"] == ["book/actions.py:close"]
+    assert report["review"] == report["lost_references"] == []
+    assert report["comparison_review"] == [
+        {
+            "consumer": "book/actions.py:close",
+            "before": {"line": 6, "expression": "cash >= requested"},
+            "after": {"line": 7, "expression": replacement},
+            "unchanged_peers": [
+                {
+                    "consumer": "book/actions.py:stop",
+                    "line": 6,
+                    "expression": "cash >= amount",
+                    "shared_helpers": ["gates"],
+                }
+            ],
+        }
+    ]
+    assert report == impact("HEAD", spec)
+    assert not (spec / "executed").exists()
+
+
+def test_literal_boundary_uses_exact_old_value_and_stable_peer_order(spec):
+    original = (
+        "stop = Action(pre=And(active, Account.cash >= 5))\n"
+        "close = Action(pre=[Account.cash >= 5])\n"
+        "another = Action(pre=[Account.cash >= 5])\n"
+        "high = Action(pre=[Account.cash >= 50])\n"
+    )
+    report = _guards(spec, original, original.replace(">= 5", ">= 6", 1))
+    [hint] = report["comparison_review"]
+    assert hint["before"]["expression"] == "Account.cash >= 5"
+    assert hint["after"]["expression"] == "Account.cash >= 6"
+    assert [peer["consumer"] for peer in hint["unchanged_peers"]] == [
+        "book/actions.py:another",
+        "book/actions.py:close",
+    ]
+    assert all(not peer["shared_helpers"] for peer in hint["unchanged_peers"])
+
+
+@pytest.mark.parametrize(
+    "peer",
+    [
+        "Action(pre=[cash >= fee])",  # common left operand alone is too weak
+        "Action(pre=[*other(fee), cash >= fee])",
+        "Action(pre=[bonus >= amount])",
+        "Action(pre=[cash > amount])",
+        "Action(pre=[Not(cash >= amount)])",
+        "Action(pre=[Or(active, cash >= amount)])",
+        "Action(pre=[Implies(cash >= amount, active)])",
+        "Action(pre=[cash >= amount, cash < cap])",  # ambiguous pairing
+        "Action(explore_pre=[cash >= amount])",
+        "Scenario(then=[cash >= amount])",
+    ],
+)
+def test_guard_hint_excludes_unrelated_peers(spec, peer):
+    original = f"stop = Action(pre=[*gates(amount), cash >= amount])\nclose = {peer}\n"
+    report = _guards(spec, original, original.replace("cash >= amount", "cash == amount", 1))
+    assert report["comparison_review"] == []
+
+
+@pytest.mark.parametrize(
+    "worktree",
+    [
+        "stop = Action(pre=[cash >= amount], name='new label')\nclose = Action(pre=[cash >= amount])\n",
+        "stop = Action(pre=[cash == amount])\nclose = Action(pre=[cash == amount])\n",
+        "stop = Action(pre=[cash == 0])\nclose = Action(pre=[cash >= amount])\n",
+        "stop = Action(pre=[cash >= amount, cash < cap])\nclose = Action(pre=[cash >= amount])\n",
+        "stop = Action(pre=[cash >= amount])\nclose = Action(pre=[cash >= amount])\n",
+    ],
+)
+def test_guard_hint_requires_an_isolated_one_sided_edit(spec, worktree):
+    original = "stop = Action(pre=[cash >= amount])\nclose = Action(pre=[cash >= amount])\n"
+    report = _guards(spec, original, worktree)
+    assert report["comparison_review"] == []
+
+
+def test_same_names_in_different_modules_do_not_imply_a_match(spec):
+    (spec / "domain.py").write_text("peer = Action(pre=[cash >= amount])\n")
+    _git(spec, "add", "domain.py")
+    original = "from .domain import peer\nstop = Action(pre=[cash >= amount])\nclose = peer\n"
+    report = _guards(spec, original, original.replace(">=", "=="))
+    assert report["comparison_review"] == []

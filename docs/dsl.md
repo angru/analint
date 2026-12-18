@@ -5,6 +5,16 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.9.0
+
+- Update compact JSON consumers to read `analint.check.compact/v2`.
+  [Compact reports](cli.md#compact-findings) summarize large inventories in
+  `selection.counts`. For complete ID lists, omit `--compact` in the CLI or
+  set `compact=False` in Python and MCP. Full reports retain `analint.check/v1`.
+- Model declarations are unchanged. Use
+  [`--explain-invariants`](cli.md#invariants-in-scenarios-and-flows)
+  to see which checks run on a partial example.
+
 ## Migrating to 0.8.0
 
 - Replace `analint affects TARGET` with [`analint refs TARGET`](cli.md#refs)

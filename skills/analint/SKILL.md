@@ -52,6 +52,9 @@ analint refs FAMILY_ID -p PATH
 For fields, separate `related_scenarios` and `related_flows` (action use) from
 `scenario_assertions`, `flow_assertions` and `queries` (predicate or payload
 references). Neither establishes that the checks detect a particular change.
+For action reports with `enabled_checks`, distinguish availability probes from
+`invocations` and `expected_refusals`. Check `impact.comparison_review` when
+available for one-sided edits to similar preconditions. Review each hint in context.
 
 3. For an additive hypothesis, create a standalone Python file and validate it
    without changing the specification:
@@ -92,6 +95,10 @@ analint impact --base main -p PATH
 analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
 analint check PATH --format json
 ```
+
+When supported, use `--explain-invariants` to inspect missing inputs on
+selected scenarios or flows. Compact v2 reports contain `selection.counts`.
+Use full JSON to retrieve the IDs of all unassessed actions.
 
 6. Inspect reachability only when the task concerns possible states, dead ends,
    dead actions, or action order:

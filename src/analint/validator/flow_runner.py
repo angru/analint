@@ -15,6 +15,7 @@ from analint.reporter.base import Code, Finding, FlowResult, Severity
 from analint.validator.kernel import Outcome, step
 from analint.validator.rule_checker import evaluate
 from analint.validator.state_checks import (
+    InvariantCoverage,
     build_snapshot_context,
     check_invariants,
     emitted_mismatch,
@@ -22,7 +23,7 @@ from analint.validator.state_checks import (
 from analint.validator.structural import _describe
 
 
-def run_flow(flow: Flow, spec: Spec) -> FlowResult:
+def run_flow(flow: Flow, spec: Spec, *, coverage: InvariantCoverage | None = None) -> FlowResult:
     loc = f"flow:{flow.id}"
     context = build_snapshot_context(spec, flow.given)
 
@@ -43,7 +44,7 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
 
     # The journey must start from a legal world and stay in one after every step
     # (applicability is presence-aware and recomputed against each state).
-    inv_findings = check_invariants(spec, context, "INVARIANT")
+    inv_findings = check_invariants(spec, context, "INVARIANT", coverage=coverage, fixture=loc)
     if inv_findings:
         findings.extend(inv_findings)
         return fail(
@@ -72,7 +73,9 @@ def run_flow(flow: Flow, spec: Spec) -> FlowResult:
             context = result.post_context
             emitted_so_far.extend(result.emitted)
             trace.append(action.id)
-            post_inv = check_invariants(spec, context, "INVARIANT (post)")
+            post_inv = check_invariants(
+                spec, context, "INVARIANT (post)", coverage=coverage, fixture=loc, step=index
+            )
             if post_inv:
                 findings.extend(post_inv)
                 return fail(

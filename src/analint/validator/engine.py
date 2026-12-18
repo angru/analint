@@ -19,10 +19,11 @@ from analint.loader.python_loader import (
     resolve_entry,
 )
 from analint.models.action import Action
-from analint.models.flow import step_action
+from analint.models.flow import Flow, step_action
 from analint.models.invariant import Invariant
-from analint.models.query import DeadActions, Reachable, query_budget
+from analint.models.query import QUERY_TYPES, DeadActions, Reachable, query_budget
 from analint.models.root import Query, Spec
+from analint.models.scenario import Scenario
 from analint.reporter.base import (
     Code,
     Finding,
@@ -1265,8 +1266,36 @@ def _complete_model(spec: Spec, modules: list, patch: ModuleType | None = None) 
         # the root is cached with its import closure: merge into a copy, or
         # the hypothesis would stay in the model for every later load
         spec = spec.model_copy()
-        _extend_composed_spec(spec, collect_from_modules([patch]))
+        _extend_composed_spec(spec, _hypothesis_objects(patch))
     return spec
+
+
+def _hypothesis_objects(patch: ModuleType) -> dict:
+    """Include checks grouped in lists/tuples only in standalone hypotheses.
+
+    Name direct bindings first. Anonymous group members need an explicit ID,
+    just like generated checks in a Contract. Do not register actions from
+    step lists or traverse arbitrary user iterables. The merge deduplicates
+    checks by identity, including those also bound to a module-level name.
+    """
+    collected = collect_from_modules([patch])
+    pending = [obj for obj in reversed(vars(patch).values()) if type(obj) in (list, tuple)]
+    seen: set[int] = set()
+    while pending:
+        item = pending.pop()
+        if type(item) in (list, tuple):
+            if id(item) not in seen:
+                seen.add(id(item))
+                pending.extend(reversed(item))
+        elif isinstance(item, Flow):
+            collected["flows"].append(item)
+        elif isinstance(item, Scenario):
+            collected["scenarios"].append(item)
+        elif isinstance(item, Invariant):
+            collected["invariants"].append(item)
+        elif isinstance(item, QUERY_TYPES):
+            collected["queries"].append(item)
+    return collected
 
 
 def _extend_composed_spec(spec: Spec, collected: dict) -> None:

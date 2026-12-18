@@ -70,6 +70,7 @@ class Code(StrEnum):
     # model loading
     UNLOADED_FILE = "model.unloaded_file"
     ORPHAN = "model.orphan"
+    SHARED_EXAMPLE_CONSTANT = "model.shared_example_constant"
     CANONICAL_INITIAL_ERROR = "model.canonical_initial_error"
     # one transition (scenarios, flows, exploration)
     EXPLORATION_LIMIT_ERROR = "exploration.limit_evaluation_error"

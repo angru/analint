@@ -58,6 +58,11 @@ def report_terminal(
             console.print(
                 f"  [yellow]WARN[/yellow]   {escape(f'[{f.location}]')} {escape(f.message)}"
             )
+        for f in result.structural_findings:
+            if f.severity == Severity.INFO:
+                console.print(
+                    f"  [cyan]REVIEW[/cyan] {escape(f'[{f.location}]')} {escape(f.message)}"
+                )
         if errors:
             console.print("\n  [red]Structural errors found — scenario validation skipped[/red]")
             _print_summary(result, strict)

@@ -377,6 +377,14 @@ def _validate_prepared(
             fast_run,
             explain_invariants,
         )
+        if selection is not None and lock_entry is not None and not result.load_errors:
+            from analint.validator.example_constants import example_findings
+
+            result.structural_findings.extend(
+                example_findings(
+                    prepared.modules, lock_entry.parent, [*selection.scenarios, *selection.flows]
+                )
+            )
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
         if route_lock is not None:

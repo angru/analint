@@ -135,7 +135,7 @@ def test_guided_change_and_mutation_control(
             assert not scenario["passed"]  # a broken postcondition is not an expected rejection
             assert any("postcondition" in f["message"] for f in broken["exploration"])
             compact = check(path, "--strict", "--compact", code=1)
-            assert compact["schema"] == "analint.check.compact/v1"
+            assert compact["schema"] == "analint.check.compact/v2"
             assert compact["verdict"] == "FAIL"
             assert compact["summary"] == broken["summary"]
             [group] = compact["exploration"]

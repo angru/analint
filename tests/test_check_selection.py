@@ -187,7 +187,12 @@ def test_cli_mcp_library_selection_and_usage_errors_agree(entry):
     compact = runner.invoke(
         app, ["check", str(entry), "--check", "checkout", "-f", "json", "--compact"]
     )
-    assert json.loads(compact.stdout)["selection"] == expected["selection"]
+    short = json.loads(compact.stdout)
+    assert short["verdict"] == expected["verdict"]
+    assert short["selection"]["requested"] == expected["selection"]["requested"]
+    assert short["selection"]["counts"]["unassessed_actions"] == len(
+        expected["selection"]["unassessed_actions"]
+    )
     invalid = runner.invoke(app, ["check", str(entry), "--check", "missing", "-f", "json"])
     assert invalid.exit_code == 2
     assert json.loads(invalid.stdout)["kind"] == "usage"

@@ -6,7 +6,8 @@ import ast
 import os
 import subprocess
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from analint.loader.python_loader import LoadError, resolve_entry
@@ -28,16 +29,96 @@ def _git(root: Path, *args: str) -> bytes:
 
 
 @dataclass
+class _Comparison:
+    node: ast.Compare
+    right: str
+    helpers: set[str]
+
+    def evidence(self) -> dict:
+        return {"line": self.node.lineno, "expression": ast.unparse(self.node)}
+
+
+@dataclass
 class _Definition:
     body: str
     reads: set[str]
+    # Line numbers are evidence only. Moving a declaration does not change it.
+    comparisons: dict[str, _Comparison] = field(compare=False)
+
+
+def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
+    match node:
+        case (
+            ast.List(elts=items)
+            | ast.Tuple(elts=items)
+            | ast.Call(func=ast.Name(id="And"), args=items)
+        ):
+            for item in items:
+                yield from _conjuncts(item)
+        case ast.Call(func=ast.Name(id="Implies"), args=[_, consequence]):
+            yield from _conjuncts(consequence)
+        case _:
+            yield node
+
+
+def _simple_read(node: ast.expr) -> bool:
+    return isinstance(node, ast.Name) or (
+        isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+    )
+
+
+def _comparisons(node: ast.stmt) -> dict[str, _Comparison]:
+    """Keep unambiguous comparisons in explicitly declared action preconditions."""
+    if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        return {}
+    match node.value:
+        case ast.Call(func=ast.Name(id="Action"), keywords=keywords):
+            pre = next((kw.value for kw in keywords if kw.arg == "pre"), None)
+        case _:
+            return {}
+    if pre is None:
+        return {}
+
+    helpers = defaultdict(set)
+    by_left = defaultdict(list)
+    for item in _conjuncts(pre):
+        match item:
+            case ast.Compare(left=lhs) if _simple_read(lhs):
+                by_left[ast.unparse(lhs)].append(item)
+            case ast.Starred(
+                value=ast.Call(func=ast.Name(id=helper), args=[ast.Name(id=arg)], keywords=[])
+            ):
+                helpers[arg].add(helper)
+
+    result = {}
+    for left, items in by_left.items():
+        if len(items) != 1 or len(items[0].ops) != 1:
+            continue
+        comparison = items[0]
+        right = comparison.comparators[0]
+        if _simple_read(right) or isinstance(right, ast.Constant):
+            rhs = ast.unparse(right)
+            result[left] = _Comparison(comparison, rhs, helpers[rhs])
+    return result
+
+
+def _assigned_names(target: ast.expr) -> Iterator[str]:
+    # Each unpacked name conservatively depends on the entire right-hand side.
+    match target:
+        case ast.Name(id=name):
+            yield name
+        case ast.Tuple(elts=items) | ast.List(elts=items):
+            for item in items:
+                yield from (name for name in _assigned_names(item) if name != "_")
+        case ast.Starred(value=item):
+            yield from _assigned_names(item)
 
 
 def _declared_names(node: ast.stmt) -> list[str]:
     if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
         return [node.name]
     if isinstance(node, ast.Assign):
-        return [t.id for t in node.targets if isinstance(t, ast.Name)]
+        return [name for target in node.targets for name in _assigned_names(target)]
     if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
         return [node.target.id]
     return []
@@ -137,11 +218,55 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
                 key = f"{module}:{name}"
                 if key in definitions:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
-                definitions[key] = _Definition(ast.dump(node), _reads(node, module, imports))
+                definitions[key] = _Definition(
+                    ast.dump(node), _reads(node, module, imports), _comparisons(node)
+                )
 
     for declaration in definitions.values():
         declaration.reads.intersection_update(definitions)
     return definitions
+
+
+def _comparison_review(
+    before: dict[str, _Definition],
+    after: dict[str, _Definition],
+    changed: set[str],
+    unchanged: set[str],
+) -> list[dict]:
+    """Look for a one-sided operator or operand edit, even when all reads survive."""
+    peers = defaultdict(list)
+    for name in sorted(unchanged):
+        for left, comparison in after[name].comparisons.items():
+            peers[name.rpartition(":")[0], left].append((name, comparison))
+    review = []
+    for name in sorted(changed):
+        for left, old in before[name].comparisons.items():
+            new = after[name].comparisons.get(left)
+            if not new:
+                continue
+            same_op = type(old.node.ops[0]) is type(new.node.ops[0])
+            same_rhs = old.right == new.right
+            if same_op == same_rhs:
+                continue  # Both parts changed, or neither did.
+            matches = []
+            for other, peer in peers[name.rpartition(":")[0], left]:
+                if type(peer.node.ops[0]) is not type(old.node.ops[0]) or (
+                    same_op and new.right == peer.right
+                ):
+                    continue
+                shared = sorted(old.helpers & peer.helpers)
+                if old.right == peer.right or shared:
+                    matches.append({"consumer": other, **peer.evidence(), "shared_helpers": shared})
+            if matches:
+                review.append(
+                    {
+                        "consumer": name,
+                        "before": old.evidence(),
+                        "after": new.evidence(),
+                        "unchanged_peers": matches,
+                    }
+                )
+    return review
 
 
 def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> dict:
@@ -168,6 +293,10 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
             if current != name and current not in retained:
                 retained.add(current)
                 stack.extend(after[current].reads)
+        # A guard can also move into a helper the action already called.
+        # An existing indirect reference alone cannot explain a dropped check.
+        for shared in after[name].reads & before[name].reads:
+            retained.update(after[shared].reads - before[shared].reads)
         for dependency in sorted(dropped):
             edge = {"consumer": name, "target": dependency}
             lost.append(edge)
@@ -189,6 +318,7 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
         "changed": sorted(changed),
         "lost_references": lost,
         "review": review,
+        "comparison_review": _comparison_review(before, after, changed, unchanged),
         "affected": [{"consumer": name, "via": via} for name, via in causes.items()],
     }
 
@@ -219,6 +349,7 @@ def impact(base: str, path: Path) -> dict:
             "Top-level declarations and explicit relative imports only.",
             "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
             "Independent copies of a rule may have no shared reference.",
+            "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Review candidates do not prove a behavior change.",
         ],
         **_changes(before, after),

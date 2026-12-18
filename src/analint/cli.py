@@ -145,6 +145,11 @@ def check(
         help="Reuse explorations of unchanged slices from earlier runs "
         "(~/.cache/analint, or $ANALINT_CACHE_DIR)",
     ),
+    explain_invariants: bool = typer.Option(
+        False,
+        "--explain-invariants",
+        help="Show which invariants ran in scenarios and flows and which inputs were missing.",
+    ),
     explain_work: bool = typer.Option(
         False,
         "--explain-work",
@@ -161,7 +166,7 @@ def check(
         help="Show NoDeadEnd graph and budget decisions in terminal output (also included in JSON).",
     ),
     compact: bool = typer.Option(
-        False, "--compact", help="Group findings and sample examples in JSON output"
+        False, "--compact", help="Group findings and summarize selection inventories in JSON"
     ),
 ) -> None:
     """Validate the spec: structural checks + scenario runs."""
@@ -180,6 +185,7 @@ def check(
             sliced=not no_slice,
             explain_slice=explain_slice,
             explain_work=explain_work,
+            explain_invariants=explain_invariants,
             tlc=tlc,
             tlc_timeout=tlc_timeout,
             cache=cache,

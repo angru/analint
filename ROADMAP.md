@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.8.0** introduces `refs` for model references, `impact` for comparing source
-changes and `check --only` for selecting checks across all four kinds.
-[PyPI](https://pypi.org/project/analint/0.8.0/) · [Changelog](CHANGELOG.md)
+**0.9.0** explains invariant coverage in examples, distinguishes action calls
+from availability checks and flags one-sided edits to similar preconditions.
+[PyPI](https://pypi.org/project/analint/0.9.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

@@ -11,6 +11,7 @@ from typing import Any
 
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Effect, Set, Subtract
+from analint.models.enabled import _Enabled
 from analint.models.entity import _MISSING, all_fields
 from analint.models.event import Event
 from analint.models.flow import Assert, Emitted, Refused, step_action
@@ -23,7 +24,8 @@ from analint.models.query import (
     Unreachable,
     query_budget,
 )
-from analint.models.root import Query, Spec
+from analint.models.root import Query, Spec, model_nodes
+from analint.models.scenario import Expect
 from analint.models.scope import (
     FieldRef,
     InstanceRef,
@@ -31,7 +33,8 @@ from analint.models.scope import (
     instance_context_key,
     is_field_ref,
 )
-from analint.validator.enabled import EnabledError
+from analint.models.value import is_literal_operand
+from analint.validator.enabled import EnabledError, check_bindings
 from analint.validator.slicing import (
     PRESENT,
     SliceAnalysis,
@@ -663,11 +666,19 @@ def _refs(spec: Spec, target: str) -> dict:
         return _refs_actions(spec, target, actions)
     if families:
         variants = [a for a in spec.actions if a.family == target]
-        return _refs_actions(spec, target, variants, family=True)
+        return _refs_actions(spec, target, variants, family=families[0])
     for cls in [*spec.entities, *spec.events]:
         if cls.__name__ == owner:
             return _not_found("field", target, [f"{owner}.{key}" for key in all_fields(cls)])
     return {"error": f"Unknown field, entity, event, action or family '{target}'"}
+
+
+def _query_predicates(query: Query) -> dict:
+    if isinstance(query, DeadActions):
+        return {}
+    if isinstance(query, NoDeadEnd):
+        return {"goal": query.goal, "where": query.where}
+    return {"predicate": query.predicate}
 
 
 def _refs_field(spec: Spec, cls: type, field_name: str) -> dict:
@@ -714,15 +725,9 @@ def _refs_field(spec: Spec, cls: type, field_name: str) -> dict:
 
     queries = []
     for query in spec.queries:
-        if isinstance(query, DeadActions):
-            continue
-        if isinstance(query, NoDeadEnd):
-            predicates = {"goal": query.goal, "where": query.where}
-        else:
-            predicates = {"predicate": query.predicate}
         roles = [
             role
-            for role, pred in predicates.items()
+            for role, pred in _query_predicates(query).items()
             if pred is not None and reads_field(_predicate_reads(pred))
         ]
         if roles:
@@ -760,8 +765,98 @@ def _refs_field(spec: Spec, cls: type, field_name: str) -> dict:
     }
 
 
-def _refs_actions(spec: Spec, target: str, actions: list[Action], *, family: bool = False) -> dict:
-    ids = {action.id for action in actions}
+def _action_uses(spec: Spec, actions: list[Action], family: Action | None) -> dict:
+    """Visit direct use sites. A step does not inherit probes in the action's body."""
+    selected = {id(a) for a in actions}
+    declaration = family
+    if family is None and actions[0].family:
+        declaration = next(
+            (a for a in spec._declared_actions if a.params and a.id == actions[0].family), None
+        )
+
+    invocations = []
+    refusals = []
+    probes = []
+    scenarios = []
+    flows = []
+
+    def match_probe(node: _Enabled) -> str | None:
+        if id(node.action) in selected:
+            check_bindings(node)
+            return "exact"
+        if declaration is None or node.action is not declaration:
+            return None
+        check_bindings(node)
+        # Match lower_enabled's literal filter against the already admitted
+        # variants. This respects where= without constructing new actions.
+        literals = {k: v for k, v in node.bindings.items() if is_literal_operand(v)}
+        for variant in actions:
+            binding = variant._bindings
+            if binding is not None and all(binding[k] == v for k, v in literals.items()):
+                return "exact" if len(literals) == len(declaration.params) else "possible"
+        return "filtered" if family is not None else None
+
+    def inspect(root: Any, kind: str, owner: str, role: str, **location: int) -> None:
+        # model_nodes follows binding expressions but stops at the referenced action.
+        seen = set()
+        for node in model_nodes([root]):
+            if not isinstance(node, _Enabled):
+                continue
+            match = match_probe(node)
+            if match is None:
+                continue
+            expression = _describe(node)
+            if expression in seen:
+                continue
+            seen.add(expression)
+            probes.append(
+                {
+                    "kind": kind,
+                    "id": owner,
+                    "role": role,
+                    **location,
+                    "expression": expression,
+                    "match": match,
+                }
+            )
+
+    for action in spec.actions:
+        for role in ("pre", "explore_pre", "effect", "post", "ensures", "emits"):
+            inspect(getattr(action, role), "action", action.id, role)
+    for scenario in spec.scenarios:
+        if id(scenario.action) in selected:
+            scenarios.append(scenario.id)
+            uses = refusals if scenario.expected is Expect.FAIL else invocations
+            uses.append({"kind": "scenario", "id": scenario.id, "action": scenario.action.id})
+        inspect(scenario.then, "scenario", scenario.id, "then")
+    for flow in spec.flows:
+        used = False
+        for index, step in enumerate(flow.steps, start=1):
+            if isinstance(step, Assert):
+                inspect(step.predicate, "flow", flow.id, "assert", step=index)
+            elif (action := step_action(step)) is not None and id(action) in selected:
+                used = True
+                uses = refusals if isinstance(step, Refused) else invocations
+                uses.append({"kind": "flow", "id": flow.id, "step": index, "action": action.id})
+        if used:
+            flows.append(flow.id)
+    for invariant in spec.invariants:
+        inspect(invariant.expression, "invariant", invariant.id, "expression")
+    for query in spec.queries:
+        for role, predicate in _query_predicates(query).items():
+            inspect(predicate, "query", query.id, role)
+    return {
+        "scenarios": scenarios,
+        "flows": flows,
+        "invocations": invocations,
+        "expected_refusals": refusals,
+        "enabled_checks": probes,
+    }
+
+
+def _refs_actions(
+    spec: Spec, target: str, actions: list[Action], *, family: Action | None = None
+) -> dict:
     reads: set[Var] = set()
     for action in actions:
         reads.update(_action_reads(spec, action))
@@ -782,8 +877,7 @@ def _refs_actions(spec: Spec, target: str, actions: list[Action], *, family: boo
             if isinstance(e, (Create, Delete))
         ],
         "emits": [_emit_str(e) for a in actions for e in a.emits],
-        "flows": _flows_for(spec, ids),
-        "scenarios": _scenarios_for(spec, ids),
+        **_action_uses(spec, actions, family),
     }
     if family:
         result.update(variant_count=len(actions), variants=[a.id for a in actions])

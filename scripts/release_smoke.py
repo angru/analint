@@ -55,6 +55,15 @@ def verdict(report: dict, expected: str) -> None:
     require(report["passed"] is (expected == "PASS"), "verdict and passed disagree")
 
 
+def check_compact_coverage(report: dict) -> None:
+    require(report["schema"] == "analint.check.compact/v2", "unexpected compact schema")
+    require(report["verdict"] == "PASS", "selected scenario failed")
+    require(report["selection"]["counts"]["model_actions"] == 2, "wrong action count")
+    coverage = report["invariant_coverage"]
+    require(coverage["fixture_count"] == 1, "wrong number of selected examples")
+    require(coverage["groups"][0]["checked"] == ["safe"], "missing invariant check")
+
+
 def check_cli(tutorial: Path, identity: Path, hypothesis: Path) -> None:
     fresh = cli("check", str(tutorial), "--strict", "-f", "json")
     verdict(fresh, "PASS")
@@ -74,6 +83,18 @@ def check_cli(tutorial: Path, identity: Path, hypothesis: Path) -> None:
     require(
         semantic(cli("check", str(tutorial), "--strict", "-f", "json")) == semantic(fresh),
         "what-if changed the root",
+    )
+    check_compact_coverage(
+        cli(
+            "check",
+            str(identity),
+            "--only",
+            "created",
+            "--explain-invariants",
+            "--compact",
+            "-f",
+            "json",
+        )
     )
     refs = cli("refs", "Item.owner", "-p", str(identity))
     require({w["action"] for w in refs["written_by"]} == {"create"}, "Create writer missing")
@@ -112,6 +133,17 @@ async def check_mcp(tutorial: Path, identity: Path, hypothesis: Path) -> None:
             ({"max_states": 1}, "INCONCLUSIVE"),
         ]:
             verdict(await call("check", {"path": str(tutorial), **extra}), expected)
+        check_compact_coverage(
+            await call(
+                "check",
+                {
+                    "path": str(identity),
+                    "checks": ["created"],
+                    "compact": True,
+                    "explain_invariants": True,
+                },
+            )
+        )
         overview = await call("show", {"path": str(identity)})
         require(overview == cli("show", "-p", str(identity)), "MCP/CLI overview differs")
         refs = await call("refs", {"path": str(identity), "target": "Item.owner"})

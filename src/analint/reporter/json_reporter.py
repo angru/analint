@@ -36,16 +36,34 @@ def _findings(findings: list[Finding], compact: bool) -> list[dict]:
     return list(groups.values())
 
 
+def _compact_selection(selection: dict) -> dict:
+    """Retain the request, limitations and exclusion reasons. Count large ID lists."""
+    keys = ("not_selected", "model_actions", "covered_actions", "unassessed_actions")
+    return {
+        **{key: value for key, value in selection.items() if key not in keys},
+        "counts": {key: len(selection[key]) for key in keys if key in selection},
+    }
+
+
 def result_to_dict(
     result: ValidationResult, strict: bool = False, *, compact: bool = False
 ) -> dict:
     verdict = result.effective_verdict(strict)
     return {
-        "schema": "analint.check.compact/v1" if compact else "analint.check/v1",
+        "schema": "analint.check.compact/v2" if compact else "analint.check/v1",
         "spec": {"id": result.spec_id, "name": result.spec_name},
         "verdict": verdict.value,
         "passed": verdict == "PASS",
-        **({"selection": result.selection} if result.selection is not None else {}),
+        **(
+            {"selection": _compact_selection(result.selection) if compact else result.selection}
+            if result.selection is not None
+            else {}
+        ),
+        **(
+            {"invariant_coverage": result.invariant_coverage}
+            if result.invariant_coverage is not None
+            else {}
+        ),
         **(
             {
                 "model_findings": _findings(result.model_findings, compact),

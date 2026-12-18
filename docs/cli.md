@@ -22,7 +22,8 @@ and verification. Each invocation sees the current spec declarations.
 | Option | Meaning |
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
-| `--compact` | Group and sample findings in JSON output (requires `--format json`) |
+| `--compact` | Group findings and count selection inventories (requires `--format json`) |
+| `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
 | `-s, --scenario ID` | Run only the named scenarios plus any explicit `--only` selections. Repeat for multiple ids. |
 | `-t, --tag TAG` | Filter scenarios by tag; repeat for multiple tags |
@@ -282,7 +283,7 @@ slices to its goal (including terminal locks), and `DeadActions` explores the
 whole model. Unknown dependency analysis falls back to the whole model. No action
 or invariant is removed from the model.
 
-Filtered JSON reports add `selection` (also in compact mode): `requested`,
+Full JSON reports for filtered runs include a `selection` object with `requested`,
 `supporting`, `not_selected`, `dependencies`, full `model_actions`, `action_coverage`,
 selected-scope `excluded_actions`, effective `options` and `budgets`. Explicit
 check selections also list `covered_actions` (included in bounded reachability
@@ -291,7 +292,8 @@ coverage at one or more verification root sets) and `unassessed_actions`
 actions are outside the report's reachability scope. Actions excluded within
 the covered slices are listed separately in `model_coverage.excluded_actions`.
 Dependencies identify actions used by each check, including whole-model
-fallback. Caps and exclusions can limit coverage within a slice.
+fallback. See [compact findings](#compact-findings) for the corresponding counts.
+Caps and exclusions can limit coverage within a slice.
 Found witnesses and counterexamples remain conclusive.
 
 Each sliced check spends its budget on its own dependencies. For example, a
@@ -497,10 +499,41 @@ path is diagnostic text, not a proved witness or counterexample for the target:
 `trace` retains the blocking finding and aggregate FAIL while the target can
 remain INCONCLUSIVE with no property witness or state trace.
 
+#### Invariants in scenarios and flows
+
+Use the `--explain-invariants` option to inspect what ran on a
+specific example. It works with `--only`, the full suite and both JSON formats.
+
+```bash
+analint check benchmarks/shared_checks.py --only checkout --explain-invariants
+```
+
+`invariant_coverage` reports the concrete examples selected for this run.
+It is absent when the option is off or validation stops before execution.
+Each group has the same `checked` invariant IDs and `skipped` mapping from
+invariant ID to missing entities or absent slots. Its `fixtures` maps each
+qualified example ID to the positions checked. Position 0 is the supplied
+`given`. A positive position is the one-based step of an accepted action
+whose resulting state was checked. Assertions and expected refusals do not
+create new states. An invariant that fails still counts as checked.
+
+`without_invariants` lists examples where no invariant applied to any checked
+state. `never_checked` lists invariants that never applied across these examples.
+Both lists concern fixture execution only. The separate `invariants` section
+reports global verification from exploration roots. A check can apply without
+exercising both branches of a rule. The terminal samples three examples per
+group. JSON includes every example.
+
 #### Compact findings
 
-Since 0.0.7, `check --format json --compact` returns `analint.check.compact/v1`. Within
-each finding list, entries are grouped by `code`, `severity` and `expected`.
+The `check --format json --compact` report uses
+`analint.check.compact/v2`. Version 0.8.0 uses `analint.check.compact/v1`.
+In v2, `selection.requested` still lists all requested IDs. The inventories
+`not_selected`, `model_actions`, `covered_actions` and `unassessed_actions`
+become counts under `selection.counts` when present. Exclusion reasons, options,
+budgets and findings remain available. Omit `--compact` for the individual IDs.
+
+Within each finding list, entries are grouped by `code`, `severity` and `expected`.
 Each group reports its full `count` and up to three `examples` in report order.
 Each example contains the original `location` and `message`. An `expected: true`
 group represents intended rejections in a passing negative scenario.
@@ -654,7 +687,29 @@ the same action assigns. World invariants are listed separately from action read
 
 Family reports list `variants` and aggregate reads, writes, emissions, flows and
 scenarios across the expanded actions. Look up a single variant for its exact
-effects. Action reports add `presence_reads` (instance labels) and `presence_writes`
+effects. For actions and families, `scenarios` and `flows` still list direct
+uses, including expected refusals. Version 0.9.0 adds three lists that distinguish the uses.
+
+- `invocations` lists scenarios and plain flow steps expecting acceptance.
+- `expected_refusals` lists `Expect.FAIL` scenarios and `Refused(action)` steps.
+- `enabled_checks` lists direct `Enabled(...)` probes in action clauses,
+  scenario `then`, flow `Assert`, invariants and query predicates. Each entry
+  gives the owner kind, id, role and probe expression. A negated probe still
+  checks availability. A scenario running an action with a probe only appears
+  as a direct check if its own assertions contain that probe.
+
+Flow steps are numbered from 1. For example, a flow starting with
+`Assert(Enabled(send, amount=Quote.amount))` followed by `convert` appears in
+`refs send` under `enabled_checks` at step 1 and in `refs convert` under
+`invocations` at step 2.
+
+Probe `match` describes binding precision. `exact` identifies a concrete action
+or a fully literal binding. `possible` covers omitted or expression-valued
+parameters. Variant reports exclude conflicting literals. Family reports mark
+a probe `filtered` when its literals match no variant admitted by `where`.
+None of these entries proves that a step ran or that a probe evaluated to true.
+
+Action reports add `presence_reads` (instance labels) and `presence_writes`
 (`{"instance": "Item['a']", "present": true|false}`). Singleton presence
 checks from `Enabled` use the class name. These cover explicit
 Present predicates, scoped field reads, finite quantifier/aggregate membership
@@ -826,11 +881,28 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | --- | --- |
 | `added`, `removed`, `changed` | Declarations entering or leaving the import graph, or changing their syntax tree or resolved references. Formatting and comments are ignored. |
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
-| `review` | An unchanged peer still uses that target and no newly used declaration leads back to it. For example, one action replaced a shared predicate with a literal while another kept the predicate. |
+| `review` | An unchanged peer still uses that target. The report omits candidates when a new dependency leads back to the target or an existing dependency gains a direct reference to it. For example, one action replaced a shared predicate with a literal while another kept the predicate. |
+| `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
+
+For example, changing `cash >= requested` to `cash == requested` preserves
+both references. If another action still checks `cash >= amount` and the
+two actions originally included `*gates(requested)` and `*gates(amount)`,
+`comparison_review` shows the other action with `shared_helpers: ["gates"]`.
+Check whether the two paths should agree for requests below the available cash.
+
+The hint compares top-level `Action(pre=...)` declarations in the same file.
+It looks through lists, tuples, `And` and the consequence of `Implies`.
+The left operand (a name or a single field access) must appear in only one
+such comparison per action. The original operators must match. Right operands
+must match exactly (a name, field or literal) or be names supplied to the
+same unpacked single-argument helper. Only an edit to the operator alone or
+the right operand alone qualifies. These hints can miss related conditions
+and can also flag deliberate differences. They never affect a check verdict.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry and its explicit package-relative imports below the entry directory.
+Each name unpacked from a tuple or list tracks the entire right-hand side.
 It follows aliases and can include newly imported untracked modules. Absolute
 imports, re-exports, dynamic bindings and runtime model membership are outside
 its scope. Two independently written copies of a rule may share no named

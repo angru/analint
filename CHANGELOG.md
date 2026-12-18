@@ -7,6 +7,24 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-18
+
+### Added
+
+- Inspect the invariants checked or skipped in scenarios and flows with
+  `check --explain-invariants` or `explain_invariants=True` in Python and MCP.
+- Separate expected successes, expected refusals and direct `Enabled` probes
+  in action and family `refs` reports.
+- Report one-sided changes to similar action preconditions under
+  `impact.comparison_review`, including source lines and expressions.
+
+### Changed
+
+- Track unpacked declarations in `impact` and recognize direct references
+  moved into an existing helper.
+- Compact check reports use `analint.check.compact/v2`. Find inventory sizes
+  under `selection.counts`. Omit `--compact` for the full selection lists.
+
 ## [0.8.0] — 2026-12-17
 
 ### Added

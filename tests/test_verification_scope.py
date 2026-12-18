@@ -246,7 +246,12 @@ def test_cli_mcp_trace_compact_and_library_agree(entry):
     assert stable(json.loads(cli.stdout)) == stable(expected)
     assert stable(check_spec(str(entry), checks=["safe_a"])) == stable(expected)
     compact = check_spec(str(entry), checks=["safe_a"], compact=True)
-    assert compact["selection"] == expected["selection"]
+    short = compact
+    assert short["verdict"] == expected["verdict"]
+    assert short["selection"]["requested"] == expected["selection"]["requested"]
+    assert short["selection"]["counts"]["unassessed_actions"] == len(
+        expected["selection"]["unassessed_actions"]
+    )
     assert compact["verdict"] == "PASS"
     terminal = CliRunner().invoke(app, ["check", str(entry), "--check", "safe_a"])
     assert terminal.exit_code == 0

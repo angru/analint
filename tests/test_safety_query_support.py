@@ -265,7 +265,12 @@ def test_cache_and_check_trace_surfaces_agree(entry, monkeypatch):
     assert _stable(json.loads(cli.output)) == cold
     assert _stable(check_spec(str(entry), checks=["safe_a"], cache=True)) == cold
     compact = check_spec(str(entry), checks=["safe_a"], cache=True, compact=True)
-    assert compact["verdict"] == "PASS" and compact["selection"] == cold["selection"]
+    short = compact
+    assert short["verdict"] == cold["verdict"]
+    assert short["selection"]["requested"] == cold["selection"]["requested"]
+    assert short["selection"]["counts"]["unassessed_actions"] == len(
+        cold["selection"]["unassessed_actions"]
+    )
     trace = trace_query(entry, "safe_a", cache=True)
     assert trace["status"] == trace["verification_verdict"] == "PASS"
     assert trace["selection"] == cold["selection"]

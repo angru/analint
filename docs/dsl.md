@@ -5,6 +5,13 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.11.1
+
+Existing specifications keep explicit membership. A standalone `--what-if`
+file now includes checks in lists and tuples. Give each check an explicit
+`id=` or a module-level name. Rerun older hypotheses to catch checks that
+previously went unreported. The DSL and lock format are unchanged.
+
 ## Migrating to 0.11.0
 
 Existing DSL declarations work unchanged.

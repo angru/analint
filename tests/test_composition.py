@@ -356,3 +356,48 @@ def test_empty_model_is_a_structural_error(tmp_path):
     errors = [f.message for f in model.structural_findings if f.severity == Severity.ERROR]
     assert any("empty model" in m for m in errors)
     assert _orphans(model) == ["action:tick"]
+
+
+def test_what_if_runs_grouped_checks_once_without_registering_step_data(tmp_path):
+    patch = tmp_path / "hypothesis.py"
+    patch.write_text(
+        "from analint import Action, Assert, Flow, Invariant, Reachable, Scenario\n"
+        "from tests.fixtures.composed.component import Ledger, credit\n"
+        "cases = [Flow(id='sentinel', given=[Ledger()], steps=[Assert(Ledger.balance == 6)])]\n"
+        "cases.append(cases)\n"
+        "named = Flow(given=[Ledger()], steps=[credit])\n"
+        "groups = (cases, [named, Scenario(id='one', given=[Ledger()], action=credit)],\n"
+        "          Invariant(Ledger.balance <= 10, id='cap'),\n"
+        "          Reachable(Ledger.balance == 1, id='reachable'))\n"
+        "steps = [Action(id='not_an_extra_action')]\n"
+    )
+    entry = FIXTURES / "composed"
+    result = validate(entry, extra=patch)
+    assert result.has_errors
+    assert {f.flow_id: f.passed for f in result.flow_results} == {"named": True, "sentinel": False}
+    assert len(result.flow_results) == 2
+    assert {s.scenario_id for s in result.scenario_results} == {"credit/once", "one"}
+    assert "cap" in {i.invariant_id for i in result.invariant_results}
+    assert [q.query_id for q in result.query_results] == ["reachable"]
+    spec, _, _ = build_spec(entry, extra=patch)
+    assert [a.id for a in spec.actions] == ["credit"]
+    assert not validate(entry).flow_results
+
+
+def test_what_if_unnamed_group_item_reports_missing_id(tmp_path):
+    patch = tmp_path / "hypothesis.py"
+    patch.write_text("from analint import Flow\nchecks = [Flow(given=[])]\n")
+    model = prepare_model(FIXTURES / "composed", what_if=patch)
+    assert any("flow has no id" in f.message for f in model.structural_findings)
+
+
+def test_group_in_regular_module_does_not_change_spec_membership(tmp_path):
+    entry = tmp_path / "spec.py"
+    entry.write_text(
+        "from analint import Action, Flow, Spec\n"
+        "jump = Action()\n"
+        "unused = [Flow(id='unused', given=[], steps=[jump])]\n"
+        "spec = Spec(id='s', name='s', actions=[jump])\n"
+    )
+    spec, _, _ = build_spec(entry)
+    assert spec.flows == []

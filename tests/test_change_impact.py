@@ -365,3 +365,68 @@ def test_moving_a_reference_to_another_line_is_not_an_edit(spec):
     actions.write_text(actions.read_text().replace("pre=guard", "pre=\n    guard"))
     report = _cli(spec)
     assert report["changed"] == report["lost_references"] == report["affected"] == []
+
+
+@pytest.mark.parametrize("move", [True, False])
+def test_review_tracks_new_guard_through_existing_helpers(spec, move):
+    actions = spec / "actions.py"
+    source = (
+        "from .domain import threshold as guard\n"
+        "other = [guard]\n"
+        "inner = [other, outer]\n"
+        "outer = [inner]\n"
+        "stop = Action(pre=[*outer, guard])\n"
+        "close = Action(pre=guard)\n"
+    )
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "nested helpers", "--no-gpg-sign")
+    updated = source.replace("*outer, guard", "*outer")
+    updated = updated.replace("[other, outer]", "[other, outer, new_guard]")
+    updated += "new_guard = [guard]\n" if move else "new_guard = [other]\n"
+    actions.write_text(updated)
+    report = impact("HEAD", spec)
+    assert report["lost_references"] == [
+        {"consumer": "book/actions.py:stop", "target": "book/domain.py:threshold"}
+    ]
+    assert bool(report["review"]) is not move
+
+
+@pytest.mark.parametrize("new_field", ["blocked", "name"])
+def test_new_indirect_attribute_must_preserve_the_dropped_field(spec, new_field):
+    actions = spec / "actions.py"
+    source = (
+        "class Client: pass\n"
+        "common = []\n"
+        "stop = Action(pre=[*common, Client.blocked])\n"
+        "close = Action(pre=Client.blocked)\n"
+    )
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "client field", "--no-gpg-sign")
+    actions.write_text(
+        source.replace("common = []", f"check = Client.{new_field}\ncommon = [check]").replace(
+            "*common, Client.blocked", "*common"
+        )
+    )
+    report = impact("HEAD", spec)
+    assert len(report["lost_references"]) == 1
+    assert bool(report["review"]) == (new_field != "blocked")
+
+
+def test_fields_moved_to_separate_helpers_still_account_for_the_original_read(spec):
+    actions = spec / "actions.py"
+    source = (
+        "class Account: pass\n"
+        "stop = Action(pre=Account.active, effect=Account.balance)\n"
+        "close = Action(pre=Account.active)\n"
+    )
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "account fields", "--no-gpg-sign")
+    actions.write_text(
+        source.replace(
+            "stop = Action(pre=Account.active, effect=Account.balance)",
+            "gate = Account.active\npost = Account.balance\nstop = Action(pre=gate, effect=post)",
+        )
+    )
+    report = impact("HEAD", spec)
+    assert len(report["lost_references"]) == 1
+    assert report["review"] == []

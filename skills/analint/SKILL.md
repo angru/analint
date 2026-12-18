@@ -83,7 +83,7 @@ analint check PATH --what-if /tmp/hypothesis.py --format json
 The hypothesis may add invariants, actions, scenarios, flows or queries.
 Select each expected check with `--only` and verify its ID in the results.
 For compatibility with 0.11.0, bind each check to a module-level name.
-This checkout also collects checks with explicit IDs in lists and tuples.
+Version 0.11.1 also collects checks with explicit IDs in lists and tuples.
 Import the loaded entry module through `analint_spec` when the file needs
 existing model objects:
 

@@ -54,6 +54,7 @@ ARCHIVE_TESTS = [
     "tests/test_generated_conformance.py",
     "tests/test_impact.py",
     "tests/test_change_impact.py",
+    "tests/test_composition.py",
     "tests/test_source_refs.py",
     "tests/test_invariant_coverage.py",
     "tests/test_show_details.py",

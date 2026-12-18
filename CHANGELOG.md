@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.1] — 2026-12-18
+
 ### Fixed
 
 - A standalone `--what-if` file now runs scenarios, flows, invariants and

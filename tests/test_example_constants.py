@@ -33,7 +33,8 @@ spec = Spec(id="sample",name="Sample",entities=[Account],actions=[archive],scena
 def _hints(path, **options):
     data = check_spec(str(path), **options)
     assert data["verdict"] == "PASS", data
-    return [f for f in data["structural"] if f["code"] == Code.SHARED_EXAMPLE_CONSTANT]
+    codes = {Code.SHARED_EXAMPLE_CONSTANT, Code.SHARED_EXAMPLE_BOUNDARY}
+    return [f for f in data["structural"] if f["code"] in codes]
 
 
 def test_review_deduplicates_without_failing_strict_and_respects_selection(tmp_path):
@@ -41,9 +42,12 @@ def test_review_deduplicates_without_failing_strict_and_respects_selection(tmp_p
     path.write_text(SIMPLE)
     [hint] = _hints(path)
     assert hint["severity"] == "INFO"
+    assert hint["code"] == Code.SHARED_EXAMPLE_BOUNDARY
+    assert "-1 in early (spec.py:10)" in hint["message"]
     assert hint["location"] == "spec.py:9"
     assert "LIMIT is shared by due and archive (spec.py:8)" in hint["message"]
     [other] = _hints(path, scenario_ids=["early"])
+    assert other["code"] == Code.SHARED_EXAMPLE_CONSTANT
     assert "early" in other["message"]
     assert _hints(path, scenario_ids=["fixed"]) == []
     runner = CliRunner()
@@ -54,7 +58,7 @@ def test_review_deduplicates_without_failing_strict_and_respects_selection(tmp_p
         result = runner.invoke(app, [*args, "-f", "json", *(["--compact"] if compact else [])])
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout) == check_spec(str(path), compact=compact)
-        assert "model.shared_example_constant" in result.stdout
+        assert "model.shared_example_boundary" in result.stdout
 
 
 def test_relative_imports_named_helpers_and_fixture_data(tmp_path):
@@ -194,3 +198,75 @@ spec = Spec(id="sample",name="Sample",actions=[review],entities=[Account],scenar
 """
     )
     assert _hints(path) == []
+
+
+def test_compound_boundary_must_share_the_same_base_and_action(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+RESERVE = 1
+archive = Action(pre=[Account.age + RESERVE >= LIMIT])
+other = Action(pre=[Account.age >= LIMIT])
+at = Scenario(action=archive, given=[Account(age=LIMIT-RESERVE)])
+near = Scenario(action=archive, given=[Account(age=LIMIT-RESERVE-1)], expected=Expect.FAIL)
+different_base = Scenario(action=archive, given=[Account(age=LIMIT+1)])
+different_action = Scenario(action=other, given=[Account(age=LIMIT-RESERVE-1)], expected=Expect.FAIL)
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[archive,other],
+    scenarios=[at,near,different_base,different_action])
+"""
+    )
+    [pair] = _hints(path)
+    assert pair["code"] == Code.SHARED_EXAMPLE_BOUNDARY
+    assert "-1 in near" in pair["message"]
+    [single] = _hints(path, scenario_ids=["at", "different_base", "different_action"])
+    assert single["code"] == Code.SHARED_EXAMPLE_CONSTANT
+
+
+def test_repeated_inputs_in_a_single_flow_can_form_a_pair(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+age = Param("age", 3, 4)
+review = Action(params=[age], pre=[age <= LIMIT])
+flow = Flow(given=[Account()], steps=[
+    review.bind(age=LIMIT),
+    Refused(review.bind(age=LIMIT+1)),
+])
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[review],flows=[flow])
+"""
+    )
+    [pair] = _hints(path)
+    assert pair["code"] == Code.SHARED_EXAMPLE_BOUNDARY
+    assert "+1" in pair["message"] and "spec.py:12" in pair["message"]
+
+
+def test_unpaired_references_remain_available_and_compact_groups_are_separate(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+MAXIMUM = 8
+MINIMUM = 1
+archive = Action(pre=[Account.age >= LIMIT, Account.age <= MAXIMUM, Account.age >= MINIMUM])
+at = Scenario(action=archive,given=[Account(age=LIMIT)])
+early = Scenario(action=archive,given=[Account(age=LIMIT-1)],expected=Expect.FAIL)
+low = Scenario(action=archive,given=[Account(age=MINIMUM)],expected=Expect.FAIL)
+high = Scenario(action=archive,given=[Account(age=MAXIMUM)])
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[archive],scenarios=[at,early,low,high])
+"""
+    )
+    assert len(_hints(path)) == 3
+    assert {hint["code"]: hint["count"] for hint in _hints(path, compact=True)} == {
+        Code.SHARED_EXAMPLE_CONSTANT: 2,
+        Code.SHARED_EXAMPLE_BOUNDARY: 1,
+    }
+    args = ["check", str(path), "--strict"]
+    full = CliRunner().invoke(app, args)
+    assert full.exit_code == 0
+    assert full.output.count("REVIEW") == 1 and "2 shared constants" in full.output
+    scoped = CliRunner().invoke(app, [*args, "--only", "low", "--only", "high"])
+    assert scoped.exit_code == 0
+    assert "MINIMUM" in scoped.output and "MAXIMUM" in scoped.output
+    assert "REVIEW" not in scoped.output

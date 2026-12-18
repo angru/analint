@@ -563,7 +563,7 @@ with severity `ERROR` and fails the scenario or flow.
 | --- | --- |
 | `finding.` | `finding.unclassified` (the default for findings constructed without a code via `analint.reporter.Finding`) |
 | `structural.` | `structural.empty_model`, `structural.missing_id`, `structural.duplicate_id`, `structural.duplicate_class`, `structural.unregistered`, `structural.stale_reference`, `structural.invalid_entry`, `structural.entity_state_hook`, `structural.scope_misuse`, `structural.unbound_variable`, `structural.effect_conflict`, `structural.type_conflict`, `structural.unknown_field`, `structural.lifecycle_unattached`, `structural.terminal_transition`, `structural.unreachable_lifecycle_state`, `structural.no_scenarios`, `structural.missing_given`, `structural.duplicate_given`, `structural.empty_flow`, `structural.payload_binding`, `structural.payload_type_mismatch`, `structural.conflicting_roots`, `structural.invalid_initial` |
-| `model.` | `model.unloaded_file`, `model.orphan`, `model.canonical_initial_error`, `model.shared_example_constant` |
+| `model.` | `model.unloaded_file`, `model.orphan`, `model.canonical_initial_error`, `model.shared_example_constant`, `model.shared_example_boundary` |
 | `exploration.` | `exploration.limit_evaluation_error` |
 | `transition.` (rejections) | `transition.pre_failed`, `transition.presence_rejected`, `transition.terminal_locked` |
 | `transition.` (model defects) | `transition.evaluation_error`, `transition.field_constraint`, `transition.undeclared_lifecycle_edge`, `transition.postcondition_violated` |
@@ -585,11 +585,21 @@ When a scenario uses `days=LIMIT` to test `Account.days >= LIMIT`, changing
 example using the documented number, ideally with another just across the
 boundary.
 
-When checking Python files, `check` reports `model.shared_example_constant`
-as `INFO` (printed as `REVIEW`) once per numeric constant, with one example
-and one rule location. It respects example selection and leaves the verdict
-unchanged even with `--strict`. It detects shared source references. A fixed
-example or another check may already catch a change.
+For Python files, `check` reports one `INFO` finding per shared numeric
+constant in the selected scenarios and flows. Both codes leave the verdict
+unchanged even with `--strict`.
+
+- `model.shared_example_boundary` appears as `REVIEW` when the same action
+  family or derived check uses examples based on both an expression and
+  its neighbor, such as `LIMIT` and `LIMIT - 1`. The two samples can occur
+  in one flow. The report points to both samples and the rule.
+- `model.shared_example_constant` covers other matches. A full terminal
+  check summarizes multiple such findings in one line. Use `-f json` for
+  all locations, or select examples with `--only` to see their details.
+
+This priority is a heuristic. A single shared sample can still hide a change,
+and an independent check can protect a paired boundary. Selecting only one
+side of a pair may change its code. Use both codes to find all references.
 
 The scan looks for module-level numeric literals used directly in ordered
 comparisons or as values of Set, Add and Subtract, including in named

@@ -230,32 +230,62 @@ def _example_data(node: ast.expr) -> ast.expr:
     return node
 
 
-def _inputs(index: dict[Symbol, _Binding], source: _Source, node: ast.expr) -> dict[Symbol, Site]:
+# A sample carries its common expression and a unit step, if recognizable.
+# An unknown base still counts as a reference, but cannot form a pair.
+type Sample = tuple[str, int, Site]
+
+
+def _sample(origin: _Source, ref: ast.expr, parents: dict[ast.AST, ast.AST]) -> Sample:
+    """Pair X with X +/- 1, including (X - reserve) and (X - reserve) - 1."""
+    site = (origin.path, ref.lineno)
+    expr = ref
+    while isinstance(parent := parents.get(expr), ast.BinOp):
+        if parent.left is not expr or not isinstance(parent.op, (ast.Add, ast.Sub)):
+            return "", 0, site
+        expr = parent
+    offset = 0
+    if (
+        isinstance(expr, ast.BinOp)
+        and isinstance(expr.right, ast.Constant)
+        and type(expr.right.value) is int
+        and expr.right.value == 1
+    ):
+        offset = 1 if isinstance(expr.op, ast.Add) else -1
+        expr = expr.left
+    # Match simple aliases by resolved symbol. For compound bases also require
+    # the same local expression, so unrelated operands do not match across modules.
+    base = "X" if expr is ref else f"{origin.module.__name__}:{ast.dump(expr)}"
+    return base, offset, site
+
+
+def _inputs(
+    index: dict[Symbol, _Binding], source: _Source, node: ast.expr
+) -> dict[Symbol, set[Sample]]:
     """Follow fixture data, without treating the internals of predicates as inputs."""
-    result = {}
+    result: dict[Symbol, set[Sample]] = defaultdict(set)
     todo = [(source, _example_data(node))]
     seen = set()
     while todo:
         origin, expr = todo.pop()
-        # Prefer direct samples or values next to a boundary. A conversion
-        # factor in an unrelated multiplication is a particularly noisy match.
-        factors = {
-            arg
-            for term in ast.walk(expr)
-            if isinstance(term, ast.BinOp) and not isinstance(term.op, (ast.Add, ast.Sub))
-            for arg in (term.left, term.right)
+        parents = {
+            child: parent for parent in ast.walk(expr) for child in ast.iter_child_nodes(parent)
         }
         for key, ref in _references(origin, expr):
-            if key in seen or key not in index or ref in factors:
+            parent = parents.get(ref)
+            if (
+                key in seen
+                or key not in index
+                or (isinstance(parent, ast.BinOp) and not isinstance(parent.op, (ast.Add, ast.Sub)))
+            ):
                 continue
-            seen.add(key)
             dep = index[key]
             if constant := _constant(index, key):
-                result.setdefault(constant, (origin.path, ref.lineno))
+                result[constant].add(_sample(origin, ref, parents))
             elif isinstance(dep.node, (ast.List, ast.Tuple, ast.Dict, ast.Name, ast.BinOp)) or (
                 isinstance(dep.node, ast.Call)
                 and isinstance(dep.value, (Entity, list, tuple, dict))
             ):
+                seen.add(key)
                 todo.append((dep.source, dep.node))
     return result
 
@@ -310,7 +340,7 @@ def example_findings(
         if isinstance(b.value, Action) and not b.value.family and isinstance(b.node, ast.Call)
     }
     limits: dict[Symbol, dict[Symbol, Site]] = {}
-    matches: dict[Symbol, set[tuple[Site, str, Site, str]]] = defaultdict(set)
+    matches: dict[Symbol, set[tuple[Symbol, str, int, Site, str]]] = defaultdict(set)
     for binding in index.values():
         for node, item in _examples(binding, selected, index):
             inputs = _inputs(index, binding.source, node)
@@ -321,24 +351,40 @@ def example_findings(
                 if key not in limits:
                     limits[key] = _limits(index, owner)
                 for symbol in inputs.keys() & limits[key].keys():
-                    matches[symbol].add(
-                        (
-                            inputs[symbol],
-                            owner.name,
-                            limits[key][symbol],
-                            item.id,
-                        )
-                    )
+                    for base, offset, site in inputs[symbol]:
+                        matches[symbol].add((key, base, offset, site, item.id))
+
     findings = []
-    for key in sorted(matches):
-        (path, line), action, (rule_path, rule_line), example = min(matches[key])
+    for symbol in sorted(matches):
+        # The same constant may guard multiple actions. Only pair samples
+        # belonging to the same action family or derived observation.
+        uses = sorted(matches[symbol])
+        anchors = {}
+        for owner, base, offset, site, example in uses:
+            if base and offset == 0:
+                anchors.setdefault((owner, base), (site, example))
+        code = Code.SHARED_EXAMPLE_CONSTANT
+        owner, _, _, (path, line), example = uses[0]
+        advice = "Check for an independent example with a fixed value."
+        for key, base, offset, (other_path, other_line), other in uses:
+            if offset and (key, base) in anchors:
+                owner = key
+                (path, line), example = anchors[key, base]
+                code = Code.SHARED_EXAMPLE_BOUNDARY
+                neighbor = other if other != example else "the same example"
+                advice = (
+                    f"The sample at {offset:+d} in {neighbor} ({other_path}:{other_line}) "
+                    "moves with it. Check both against fixed values."
+                )
+                break
+        rule_path, rule_line = limits[owner][symbol]
         findings.append(
             Finding(
                 Severity.INFO,
                 f"{path}:{line}",
-                f"{key[1]} is shared by {example} and {action} ({rule_path}:{rule_line}). "
-                "Check for an independent example with a fixed value.",
-                Code.SHARED_EXAMPLE_CONSTANT,
+                f"{symbol[1]} is shared by {example} and {owner[1]} ({rule_path}:{rule_line}). "
+                + advice,
+                code,
             )
         )
     return findings

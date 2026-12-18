@@ -5,6 +5,19 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.11.0
+
+Existing DSL declarations work unchanged.
+
+- CLI and MCP `refs` still prioritize model targets. A plain name without
+  a model match can now return [source references](cli.md#find-a-shared-rule-in-python-source)
+  with schema `analint.source_refs/v1`. Consumers that require model membership
+  should check for `analint.refs/v1`.
+- [`impact`](cli.md#impact) also follows explicit package-qualified imports
+  and sibling imports from standalone entries. Review any newly visible paths.
+- Flows containing only `Assert` steps check their initial snapshots without
+  an empty-flow warning. A flow with zero steps still triggers that warning.
+
 ## Migrating to 0.10.0
 
 No DSL changes are needed. Python source checks can now include two

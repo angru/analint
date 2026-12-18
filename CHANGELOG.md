@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-18
+
 ### Added
 
 - CLI and MCP `refs` can locate named Python calculations, constants and helpers,

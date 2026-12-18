@@ -968,7 +968,7 @@ unpacked from a tuple or list tracks the entire right-hand side. It follows
 aliases and can include newly imported untracked modules.
 
 For a package with `book/__init__.py` and `book/spec.py`, use
-`from .orders import orders`. The current development version also follows
+`from .orders import orders`. Version 0.11.0 also follows
 `from book.orders import orders`, `import book.orders` and
 `import book.orders as orders`. A standalone entry can import sibling
 modules directly. Version 0.10.0 only follows relative imports.

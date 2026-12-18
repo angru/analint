@@ -25,6 +25,7 @@ uv run analint examples/ecommerce/   # smoke test
 uv run pytest                # fast development suite
 uv run pytest -m benchmark   # expensive model checks
 uv run pytest -m ''          # full test suite
+uv run python scripts/bench_change_rules.py  # time validation and ensures
 uv run ruff check .          # lint
 uv run ruff format --check . # formatting
 uv run ty check              # type check (src/)
@@ -36,6 +37,12 @@ CI runs the default suite on every supported Python version and the marked
 cases once on Python 3.14. The pre-push hooks run lint and type checks. In the
 automated task workflow, the landing script runs just the benchmark cases on
 the reviewed commit before pushing it.
+
+The **Benchmark models** job reports median timings over three runs on two
+integer domains. Timings are informational. The default tests check the state
+counts, bound symbolic operations, detect fallback to explicit exploration
+and guard against repeated proofs when a query combines previously checked
+starting states.
 
 The **TLC conformance** and **Benchmark models** jobs use Temurin Java 17 and the
 official TLA+ 1.7.4 JAR, verified against its pinned SHA-256. Their preflight fails

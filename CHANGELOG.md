@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-18
+
+### Added
+
+- `check` points out numeric constants shared by rules and examples in
+  Python sources. It highlights adjacent samples that move together and
+  summarizes other references. These hints leave the verdict unchanged.
+
 ## [0.9.0] — 2026-12-18
 
 ### Added

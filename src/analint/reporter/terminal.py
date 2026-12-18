@@ -58,6 +58,24 @@ def report_terminal(
             console.print(
                 f"  [yellow]WARN[/yellow]   {escape(f'[{f.location}]')} {escape(f.message)}"
             )
+        references = []
+        for f in result.structural_findings:
+            if f.code == Code.SHARED_EXAMPLE_CONSTANT:
+                references.append(f)
+            elif f.severity == Severity.INFO:
+                console.print(
+                    f"  [cyan]REVIEW[/cyan] {escape(f'[{f.location}]')} {escape(f.message)}"
+                )
+        if len(references) > 1 and result.selection is None:
+            console.print(
+                f"  [dim]INFO   {len(references)} shared constants without a paired sample. "
+                "See -f json for locations.[/dim]"
+            )
+        else:
+            for f in references:
+                console.print(
+                    f"  [dim]INFO[/dim]   {escape(f'[{f.location}]')} {escape(f.message)}"
+                )
         if errors:
             console.print("\n  [red]Structural errors found — scenario validation skipped[/red]")
             _print_summary(result, strict)

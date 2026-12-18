@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-18
+
 ### Added
 
 - `check` points out numeric constants shared by rules and examples in

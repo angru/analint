@@ -578,7 +578,7 @@ with severity `ERROR` and fails the scenario or flow.
 | `fast.` | `fast.unavailable`, `fast.inference_timeout`, `fast.replay_failed`, `fast.limit_reached`, `fast.ensure_fallback` |
 | `tlc.` | `tlc.unavailable`, `tlc.no_invariant_form`, `tlc.not_exported`, `tlc.failed`, `tlc.transition_defect`, `tlc.decided` |
 
-### Shared constants in examples (unreleased)
+### Shared constants in examples
 
 When a scenario uses `days=LIMIT` to test `Account.days >= LIMIT`, changing
 `LIMIT` moves both sides of the test. Keep the rule shared. Add a separate

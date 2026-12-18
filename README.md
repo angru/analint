@@ -53,8 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.9.0**. See the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-090)
-for changes to the CLI, MCP tools and JSON reports.
+The checkout targets **0.10.0**. See how `check` flags
+[shared constants in examples](https://angru.github.io/analint/cli/#shared-constants-in-examples)
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0100).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -810,7 +811,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.9.0**. The engine and CLI have regression and backend
+This checkout targets **0.10.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

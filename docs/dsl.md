@@ -5,6 +5,14 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.10.0
+
+No DSL changes are needed. Python source checks can now include two
+informational codes in `structural`. Look for `model.shared_example_boundary`
+and `model.shared_example_constant` when reviewing
+[shared constants in examples](cli.md#shared-constants-in-examples).
+Both leave the verdict unchanged, including under `--strict`.
+
 ## Migrating to 0.9.0
 
 - Update compact JSON consumers to read `analint.check.compact/v2`.

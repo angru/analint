@@ -13,6 +13,10 @@ from pathlib import Path
 from analint.loader.python_loader import LoadError, resolve_entry
 
 IMPACT_SCHEMA = "analint.impact/v1"
+SOURCE_LIMITATIONS = (
+    "Top-level declarations and explicit local imports below the entry directory only.",
+    "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
+)
 
 
 def _git(root: Path, *args: str) -> bytes:
@@ -44,6 +48,8 @@ class _Definition:
     reads: set[str]
     # Line numbers are evidence only. Moving a declaration does not change it.
     comparisons: dict[str, _Comparison] = field(compare=False)
+    line: int = field(compare=False)
+    uses: dict[str, set[int]] = field(compare=False)
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -124,29 +130,38 @@ def _declared_names(node: ast.stmt) -> list[str]:
     return []
 
 
-def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> set[str]:
+def _reads(node: ast.stmt, module: Path, imports: dict[str, str]) -> dict[str, set[int]]:
     # Avoid attributing a parameter or comprehension binding to a module constant.
     local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)}
     local.update(
         n.id for n in ast.walk(node) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
     )
-    refs = set()
+    refs: dict[str, set[int]] = defaultdict(set)
     for n in ast.walk(node):
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
-            refs.add(imports.get(n.id, f"{module}:{n.id}"))
-        if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
-            alias = n.value.id
-            if alias in imports and alias not in local:
-                refs.add(f"{imports[alias]}:{n.attr}")
+            refs[imports.get(n.id, f"{module}:{n.id}")].add(n.lineno)
+        if isinstance(n, ast.Attribute):
+            # An unaliased import can be used as package.module.declaration.
+            parts = []
+            base = n.value
+            while isinstance(base, ast.Attribute):
+                parts.append(base.attr)
+                base = base.value
+            if isinstance(base, ast.Name) and base.id not in local:
+                alias = ".".join([base.id, *reversed(parts)])
+                if alias in imports:
+                    refs[f"{imports[alias]}:{n.attr}"].add(n.end_lineno or n.lineno)
     return refs
 
 
 def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definition]:
-    """Follow explicit package-relative source imports below the spec entry."""
+    """Follow explicit local source imports below the spec entry."""
     directory = entry.parent
     blobs = {}
     if commit:
-        listing = _git(root, "ls-tree", "-rz", commit, "--", str(directory))
+        # Ancestor markers determine the package name in this revision.
+        markers = [str(parent / "__init__.py") for parent in directory.parents]
+        listing = _git(root, "ls-tree", "-rz", commit, "--", str(directory), *markers)
         for record in listing.split(b"\0"):
             if record.endswith(b".py"):
                 info, name = record.split(b"\t", 1)
@@ -170,6 +185,25 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
 
     if not exists(entry):
         raise ValueError(f"Missing entry {entry} in {commit or 'working tree'}")
+    package = []
+    for parent in (directory, *directory.parents):
+        if not exists(parent / "__init__.py"):
+            break
+        package.insert(0, (root / parent).name)
+
+    def local_module(name: str, location: str) -> Path | None:
+        # Never search sys.path or execute an initializer. Standalone entries
+        # put their own directory on the import path.
+        parts = name.split(".")
+        if parts[: len(package)] != package:
+            return None
+        if parts == package:
+            return directory / "__init__.py"
+        target = find_module(directory.joinpath(*parts[len(package) :]))
+        if package and target is None:
+            raise ValueError(f"Missing local import {name} in {location}")
+        return target
+
     pending = [entry]
     seen = set()
     definitions = {}
@@ -189,14 +223,30 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
         compile(tree, filename, "exec", dont_inherit=True)
         imports = {}
         for node in tree.body:
-            if not isinstance(node, ast.ImportFrom) or not node.level:
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    target = local_module(item.name, f"{module}:{node.lineno}")
+                    if target:
+                        pending.append(target)
+                        imports[item.asname or item.name] = str(target)
                 continue
-            if node.level > len(module.relative_to(directory).parts):
-                raise ValueError(f"Import outside the spec directory in {module}:{node.lineno}")
-            parent = module.parents[node.level - 1]
-            target = find_module(parent.joinpath(*node.module.split("."))) if node.module else None
-            if node.module and not target:
-                raise ValueError(f"Missing relative import in {module}:{node.lineno}")
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.level:
+                if node.level > len(module.relative_to(directory).parts):
+                    raise ValueError(f"Import outside the spec directory in {module}:{node.lineno}")
+                parent = module.parents[node.level - 1]
+                target = (
+                    find_module(parent.joinpath(*node.module.split("."))) if node.module else None
+                )
+                if node.module and not target:
+                    raise ValueError(f"Missing relative import in {module}:{node.lineno}")
+            else:
+                assert node.module is not None
+                target = local_module(node.module, f"{module}:{node.lineno}")
+                if not target:
+                    continue
+                parent = target.parent
             if target:
                 pending.append(target)
             for item in node.names:
@@ -218,8 +268,9 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
                 key = f"{module}:{name}"
                 if key in definitions:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
+                uses = _reads(node, module, imports)
                 definitions[key] = _Definition(
-                    ast.dump(node), _reads(node, module, imports), _comparisons(node)
+                    ast.dump(node), set(uses), _comparisons(node), node.lineno, uses
                 )
 
     for declaration in definitions.values():
@@ -346,8 +397,7 @@ def impact(base: str, path: Path) -> dict:
         "base": commit,
         "entry": str(relative),
         "limitations": [
-            "Top-level declarations and explicit relative imports only.",
-            "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
+            *SOURCE_LIMITATIONS,
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Review candidates do not prove a behavior change.",

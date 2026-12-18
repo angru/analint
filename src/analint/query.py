@@ -7,6 +7,7 @@ Every function returns plain JSON-able dicts. Used by `analint show`,
 from __future__ import annotations
 
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from analint.models.action import Action
@@ -34,6 +35,7 @@ from analint.models.scope import (
     is_field_ref,
 )
 from analint.models.value import is_literal_operand
+from analint.source_refs import source_refs
 from analint.validator.enabled import EnabledError, check_bindings
 from analint.validator.slicing import (
     PRESENT,
@@ -624,10 +626,10 @@ def _describe_scenario(spec: Spec, name: str) -> dict:
 # ── refs <target> ───────────────────────────────────────────────────────────
 
 
-def refs(spec: Spec, target: str) -> dict:
-    """Static references to a field, entity, event, action or action family."""
+def refs(spec: Spec, target: str, *, source_path: Path | None = None) -> dict:
+    """Look up model elements first, then named declarations if source is available."""
     try:
-        payload = _refs(spec, target)
+        payload = _refs(spec, target, source_path)
     except _Unsliceable as exc:
         payload = _unsupported_dependency(exc)
     except EnabledError as exc:
@@ -642,7 +644,7 @@ def _unsupported_dependency(exc: _Unsliceable) -> dict:
     }
 
 
-def _refs(spec: Spec, target: str) -> dict:
+def _refs(spec: Spec, target: str, source_path: Path | None) -> dict:
     # Dots also occur in exact action ids, e.g. enum-valued bindings.
     owner, _, field = target.partition(".")
     fields = [
@@ -670,6 +672,8 @@ def _refs(spec: Spec, target: str) -> dict:
     for cls in [*spec.entities, *spec.events]:
         if cls.__name__ == owner:
             return _not_found("field", target, [f"{owner}.{key}" for key in all_fields(cls)])
+    if source_path is not None and (target.isidentifier() or ".py:" in target):
+        return source_refs(source_path, target)
     return {"error": f"Unknown field, entity, event, action or family '{target}'"}
 
 

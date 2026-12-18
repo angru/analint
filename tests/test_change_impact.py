@@ -182,6 +182,68 @@ def test_standalone_entry_and_bad_historical_source(tmp_path):
     assert "spec.py" in _cli(tmp_path, code=1)["error"]
 
 
+@pytest.mark.parametrize(
+    ("statement", "usage"),
+    [
+        ("from book.actions import stop as halt", "halt"),
+        ("from book import actions", "actions.stop"),
+        ("import book.actions as actions", "actions.stop"),
+        ("import book.actions", "book.actions.stop"),
+    ],
+)
+def test_package_imports_reach_the_root_without_running_code(spec, statement, usage):
+    entry = spec / "spec.py"
+    entry.write_text(f"{statement}\nmodel = [{usage}]\nraise RuntimeError('must never run')\n")
+    _git(spec, "commit", "-am", "package imports", "--no-gpg-sign")
+    (spec / "domain.py").write_text("LIMIT = 4\nthreshold = margin // LIMIT\n")
+    report = _cli(spec)
+    assert report["changed"] == ["book/domain.py:LIMIT"]
+    assert {"consumer": "book/spec.py:model", "via": "book/actions.py:stop"} in report["affected"]
+
+
+def test_missing_package_module_reports_its_import(spec):
+    (spec / "spec.py").write_text("import book.missing\n")
+    assert "Missing local import book.missing in book/spec.py:1" in _cli(spec, code=1)["error"]
+
+
+def test_switching_import_style_preserves_references(spec):
+    entry = spec / "spec.py"
+    entry.write_text(entry.read_text().replace("from .actions", "from book.actions"))
+    report = _cli(spec)
+    assert not any(report[key] for key in ("added", "removed", "changed", "lost_references"))
+
+
+def test_project_package_prefix_and_external_imports(spec):
+    (spec.parent / "shop").mkdir()
+    (spec.parent / "shop/__init__.py").touch()
+    spec = spec.rename(spec.parent / "shop/book")
+    (spec / "spec.py").write_text(
+        "import pathlib, shop.book.actions\nmodel = shop.book.actions.stop\n"
+    )
+    (spec / "pathlib.py").write_text("not valid python !")
+    _git(spec, "add", "-A", "../..")
+    _git(spec, "commit", "-m", "nested package", "--no-gpg-sign")
+    (spec / "domain.py").write_text("LIMIT = 4\nthreshold = margin // LIMIT\n")
+    report = _cli(spec)
+    assert report["changed"] == ["shop/book/domain.py:LIMIT"]
+    assert report["affected"][-1]["consumer"] == "shop/book/spec.py:model"
+
+
+def test_standalone_entry_imports_sibling_modules(tmp_path):
+    _git(tmp_path, "init", "-b", "main")
+    (tmp_path / "spec.py").write_text(
+        "import rules\nfrom rules import LIMIT\nmodel = rules.LIMIT + LIMIT\n"
+    )
+    rules = tmp_path / "rules.py"
+    rules.write_text("LIMIT = 5\n")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-m", "baseline", "--no-gpg-sign")
+    rules.write_text("LIMIT = 4\n")
+    report = _cli(tmp_path)
+    assert report["changed"] == ["rules.py:LIMIT"]
+    assert report["affected"] == [{"consumer": "spec.py:model", "via": "rules.py:LIMIT"}]
+
+
 def test_nested_relative_module_aliases(spec):
     (spec / "nested").mkdir()
     (spec / "nested/__init__.py").touch()
@@ -296,3 +358,10 @@ def test_same_names_in_different_modules_do_not_imply_a_match(spec):
     original = "from .domain import peer\nstop = Action(pre=[cash >= amount])\nclose = peer\n"
     report = _guards(spec, original, original.replace(">=", "=="))
     assert report["comparison_review"] == []
+
+
+def test_moving_a_reference_to_another_line_is_not_an_edit(spec):
+    actions = spec / "actions.py"
+    actions.write_text(actions.read_text().replace("pre=guard", "pre=\n    guard"))
+    report = _cli(spec)
+    assert report["changed"] == report["lost_references"] == report["affected"] == []

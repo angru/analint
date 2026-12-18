@@ -7,6 +7,22 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-18
+
+### Added
+
+- CLI and MCP `refs` can locate named Python calculations, constants and helpers,
+  list their direct dependencies and consumers with line numbers, and follow
+  a source path between two declarations. Existing model targets keep priority.
+
+### Fixed
+
+- `impact` now follows explicit package-qualified imports inside the spec
+  directory and direct sibling imports from standalone entries. These edits
+  could previously be missing from the change report.
+- A flow can check calculations on its initial snapshot with only `Assert`
+  steps. Only flows with no steps trigger `structural.empty_flow`.
+
 ## [0.10.0] — 2026-12-18
 
 ### Added

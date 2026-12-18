@@ -5,6 +5,19 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.11.0
+
+Existing DSL declarations work unchanged.
+
+- CLI and MCP `refs` still prioritize model targets. A plain name without
+  a model match can now return [source references](cli.md#find-a-shared-rule-in-python-source)
+  with schema `analint.source_refs/v1`. Consumers that require model membership
+  should check for `analint.refs/v1`.
+- [`impact`](cli.md#impact) also follows explicit package-qualified imports
+  and sibling imports from standalone entries. Review any newly visible paths.
+- Flows containing only `Assert` steps check their initial snapshots without
+  an empty-flow warning. A flow with zero steps still triggers that warning.
+
 ## Migrating to 0.10.0
 
 No DSL changes are needed. Python source checks can now include two
@@ -858,6 +871,25 @@ composed scenario list, which includes imported scenarios.
 `given` supplies the present instances, and `given=[]` starts with an empty
 world. Each plain action must be accepted and advances the state.
 
+A flow containing only `Assert` steps checks calculations on the supplied
+snapshot. For example, suppose `fee` is a model expression for a 20% fee
+rounded down to whole units. Check the result using independent bounds and
+a fixed example that exercises rounding.
+
+```python
+fee_rounding = Flow(
+    given=[Invoice(amount=14)],
+    steps=[
+        Assert(fee == 2),
+        Assert(5 * fee <= Invoice.amount),
+        Assert(Invoice.amount < 5 * (fee + 1)),
+    ],
+)
+```
+
+This checks one input. Include other snapshots at the boundaries of each
+rate or use an invariant to check the relation over reachable states.
+
 Both `Scenario.given` and `Flow.given` accept event instances, such as
 `Request(verified=True)`, as local payloads for event-gated actions. A
 snapshot may supply one instance per event type. A flow can read its supplied
@@ -974,6 +1006,21 @@ explicitly: merely importing a file does not register its actions or properties.
 The loader names empty ids from variable names, warns about unlisted behaviour
 and unreachable files, and rejects multiple Spec roots in one import graph.
 An empty behaviour model is an error.
+
+For example, keep `book/__init__.py` empty and define an `orders` contract
+in `book/orders.py` with its actions and scenarios. Import the contract
+object in `book/spec.py`.
+
+```python
+from analint import Spec
+from .orders import orders
+
+spec = Spec(id="shop", name="Shop", imports=[orders])
+```
+
+Use `analint show -p book` to inspect membership and `analint check book --strict`
+to catch omitted files or checks. File lists and dynamic imports can hide
+changes from `impact`.
 
 The [taskboard](examples.md) and broker examples show composition. Use
 `analint show contract ID -p PATH` to inspect a contract's public surface.

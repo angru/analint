@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.10.0**. See how `check` flags
-[shared constants in examples](https://angru.github.io/analint/cli/#shared-constants-in-examples)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0100).
+The checkout targets **0.11.0**. See how `refs` locates
+[shared rules in Python source](https://angru.github.io/analint/cli/#find-a-shared-rule-in-python-source)
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0110).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -680,10 +680,12 @@ analint show [KIND] [NAME] -p PATH   # inspect the model (JSON output)
   analint show action checkout -p .  # pre/effect/post/emits/scenarios of one action
   analint show lifecycle Order.status -p .      # transitions, terminal, unreachable states
 
-analint refs TARGET -p PATH       # list static model references (JSON)
+analint refs TARGET -p PATH       # model references or named Python declarations (JSON)
   analint refs Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
   analint refs checkout -p .         # reads, writes, emissions, scenarios and flows
 
+analint refs --source NAME -p PATH # definition, dependencies and use sites without loading the model
+analint refs NAME --to RULE -p PATH # one source path from consumer to dependency
 analint impact --base main -p PATH # compare source and review lost shared references (JSON)
 
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes
@@ -811,7 +813,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.10.0**. The engine and CLI have regression and backend
+This checkout targets **0.11.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

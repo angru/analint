@@ -6,7 +6,7 @@ Six tools over the same core as the CLI:
   - explore(path, query?, …) — bounded reachability exploration artifact
   - trace(path, query)       — a query or invariant's witness/counterexample as state changes
   - show(path, kind?, name?) — overview, a kind's ids, or details of one object
-  - refs(target, path)       — static references to a field / entity / event / action / family
+  - refs(target, path)       — model references or Python declarations and their uses
 
 Run: `analint-mcp` (stdio transport). Requires the optional dependency:
 `pip install analint[mcp]`.
@@ -21,6 +21,7 @@ from analint import query as q
 from analint.impact import impact as source_impact
 from analint.mcp_worker import isolated_request
 from analint.reporter.json_reporter import result_to_dict
+from analint.source_refs import source_refs
 from analint.validator.engine import build_spec, validate
 from analint.validator.selection import SelectionError
 
@@ -147,11 +148,13 @@ def show_spec(path: str = ".", kind: str | None = None, name: str | None = None)
 
 
 @isolated_request
-def refs_target(target: str, path: str = ".") -> dict:
+def refs_target(target: str, path: str = ".", source: bool = False, to: str | None = None) -> dict:
+    if source or to is not None:
+        return source_refs(Path(path), target, to)
     spec, _, load_errors = build_spec(Path(path))
     if spec is None:
         return _no_spec(load_errors)
-    return q.refs(spec, target)
+    return q.refs(spec, target, source_path=Path(path))
 
 
 def _no_spec(load_errors: list) -> dict:
@@ -303,15 +306,18 @@ def build_server() -> Any:
         return show_spec(path, kind, name)
 
     @mcp.tool()
-    def refs(target: str, path: str = ".") -> dict:
-        """List static references to a model element.
+    def refs(target: str, path: str = ".", source: bool = False, to: str | None = None) -> dict:
+        """List model references or locate a Python declaration and its uses.
 
         Accepts Entity.field, Event.field, entity/event names and exact action
-        or family ids. Field reports distinguish related scenarios and flows
+        or family ids. Plain names fall back to source declarations. Use
+        source=true for Python names or file.py:name without loading the model.
+        Use the `to` argument to follow dependencies from target to a declaration.
+        Field reports distinguish related scenarios and flows
         from assertions that reference the field. Action and family reports separate
         invocations, expected_refusals and enabled_checks. Use check for verification.
         """
-        return refs_target(target, path)
+        return refs_target(target, path, source, to)
 
     return mcp
 

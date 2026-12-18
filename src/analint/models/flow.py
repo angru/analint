@@ -11,7 +11,7 @@ from analint.models.predicate import Predicate, normalize_predicate
 
 @dataclass
 class Assert:
-    """Post-execution assertion on entity state."""
+    """Check the current state, including the initial snapshot before any action."""
 
     predicate: Predicate
 

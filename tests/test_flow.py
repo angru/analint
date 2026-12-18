@@ -11,6 +11,7 @@ from analint import (
     Flow,
     Spec,
 )
+from analint.reporter.base import Code
 from analint.validator.flow_runner import run_flow
 from analint.validator.structural import validate_structural
 
@@ -39,6 +40,27 @@ def _spec(flow: Flow) -> Spec:
     return Spec(
         id="s", name="S", entities=[Counter], events=[Ticked, Other], actions=[bump], flows=[flow]
     )
+
+
+@pytest.mark.parametrize(("expected", "passes"), [(2, True), (3, False)])
+def test_assertions_check_calculations_on_the_given_state(expected, passes):
+    flow = Flow(
+        id="snapshot",
+        given=[Counter(n=5)],
+        steps=[Assert(Counter.n > 0), Assert(Counter.n // 2 == expected)],
+    )
+    spec = _spec(flow)
+    assert not any(f.code == Code.EMPTY_FLOW for f in validate_structural(spec))
+    result = run_flow(flow, spec)
+    assert result.passed is passes
+    assert result.actions_run == 0
+    if not passes:
+        assert any(f.code == Code.CHECKPOINT_FAILED for f in result.findings)
+
+
+def test_flow_without_steps_still_warns():
+    flow = Flow(id="empty", given=[Counter(n=5)], steps=[])
+    assert any(f.code == Code.EMPTY_FLOW for f in validate_structural(_spec(flow)))
 
 
 def test_flow_threads_post_state_and_passes():

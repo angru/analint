@@ -1,0 +1,687 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A Python DSL for declaring and verifying how a system behaves">
+      
+      
+      
+        <link rel="canonical" href="https://angru.github.io/analint/design/135-engine-portfolio/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.6">
+    
+    
+      
+        <title>Engine portfolio and analint.lock - analint</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.484c7ddc.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#engine-portfolio-and-analintlock" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="analint" class="md-header__button md-logo" aria-label="analint" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            analint
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Engine portfolio and analint.lock
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/angru/analint" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    angru/analint
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="analint" class="md-nav__button md-logo" aria-label="analint" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    analint
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/angru/analint" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    angru/analint
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first spec
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../concepts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verification concepts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dsl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DSL reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For AI agents
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#current-behavior-and-measurements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Current behavior and measurements
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#routing-and-overrides" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Routing and overrides
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lock-lifecycle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Lock lifecycle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#smt-bmc-and-verification-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SMT-BMC and verification evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reporting-phases-and-owner-decisions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reporting, phases and owner decisions
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="engine-portfolio-and-analintlock">Engine portfolio and <code>analint.lock</code></h1>
+<p><a href="https://github.com/angru/analint/issues/135">Issue #135 and the owner’s December 5 refinement</a> · <a href="https://github.com/angru/analint/issues/135">Prior research</a></p>
+<h2 id="current-behavior-and-measurements">Current behavior and measurements</h2>
+<ul>
+<li><strong>Dispatch.</strong> <code>check --fast</code> loads the native library before verification. An unavailable core emits <code>fast.unavailable</code> and the run uses stock. <code>FastRun</code> caches each graph or construction failure by slice and roots. Full runs can share a whole-model BDD, then retry on a slice or a fresh arena. <code>Reachable</code> starts on its exact slice. Unsupported constructs or domains, node/time exhaustion, and failed witness replay leave the check to stock. Action and change-rule coverage also fall back independently. <code>--tlc</code> is a separate stock follow-up for supported inconclusive checks and is mutually exclusive with <code>--fast</code>. See <code>validator/engine.py:266,328,614,796</code>, <code>backends/fast/check.py:363,407,420,550,582,664</code> and <code>validator/tlc_fallback.py:73</code> under <code>src/analint/</code>.</li>
+<li><strong>Costs and diagnostics.</strong> Domain inference has 1.5 s and a 512-atom field cap. Arithmetic pair enumeration is capped at 150,000 where the tabular path applies. The native arena uses 4 s or 10 s and 65,536, 5 million or 12 million nodes depending on the graph. Those deadlines can renew on activation. The on-demand C build uses an owned mode-0700 cache and keys the library by source and platform. The 0.6.x releases improved wide-domain inference and BDD ordering, made native unavailability and exhausted limits visible, and shortened witness search with a forward prefix and backward layers before kernel replay. Ordinary domain rejection is still a debug message. See <code>backends/fast/graph.py:243,302,459,731,801</code>, <code>backends/fast/circuits.py:83,146,247</code>, <code>backends/fast/native.py:46,74,174</code>, and <code>CHANGELOG.md:8–38</code>.</li>
+<li><strong>Exness baseline.</strong> On <code>exness-spec</code> <code>bdae16a</code>, using analint source <code>6bd160c</code> (0.6.1), <code>ANALINT_FAST_CACHE_DIR="$PWD/.venv/analint-fast"</code> and a warm native cache, full <code>check exness --fast -f json</code> took 18.44 s. All 26 queries (13 <code>Reachable</code>, eight <code>NoDeadEnd</code>, four <code>Unreachable</code>, one <code>DeadActions</code>) and 12 invariants passed with <code>backend: "fast"</code>. No reported check fell back. All 368 scenarios and 45 flows passed, with no warnings.</li>
+<li><strong>Measured stress probe.</strong> In a temporary copy, keep deposits and other money steps fixed. Add <code>Account.pnl_short</code> to equity, use the same state envelope for both P/L fields, clear both on position close, and let <code>price_moves</code> choose the leg (short only while hedged) and one of <code>±10</code> or the original <code>±1000</code> increments. Retain the old bindings as long-leg moves. This is a verification stress model. With <code>--max-states 2000</code> and <code>--check query:…</code> for <code>margin_call_reachable</code>, <code>stock_hedge_reachable</code> and <code>equity_above_30000_reachable</code>, the original model gave three BDD passes in 3.86 s. The variant gave three stock <code>INCONCLUSIVE</code> results in 3.64 s (2,001–2,003 explored states per result). Debug output names <code>could not infer a small finite domain for balance</code>, which receives combined equity on close. See <code>exness/domain.py:35,106,200</code>, <code>exness/margin.py:265,292,1821</code> and <code>exness/spec.py:52</code> in <code>exness-spec</code>.</li>
+</ul>
+<h2 id="routing-and-overrides">Routing and overrides</h2>
+<p>Use a <strong>sequential cascade</strong> per obligation. Keep the current preparation, selectors, roots and <code>SliceAnalysis</code> in charge. Give each backend the canonical check, closed slice, effective roots, deadline and budget. Return either a decision with its evidence, partial evidence, or a typed reason to continue. Keep BDD graph and coverage-summary reuse across checks. Load the C core and Z3 independently on first use.</p>
+<ul>
+<li><strong><code>auto</code></strong> tries a valid learned engine directly. On a miss, use BDD → SMT-BMC → stock for an eligible witness check. Reverse the first two when a cheap scan predicts expensive enumeration and SMT supports the slice. Skip candidates only on proven incompatibility, such as a required table exceeding a hard cap, an unsupported AST, or a missing runtime. A wide declared interval alone is a ranking signal since guards and increments can shrink the inferred domain. Scan once per distinct slice. For <code>NoDeadEnd</code>, invariants, <code>Unreachable</code>, <code>AlwaysHolds</code>, defect coverage and <code>ensures</code>, use BDD → stock. An exhausted bound or unsupported attempt leaves the obligation open.</li>
+<li><strong><code>bdd</code>, <code>smt-bmc</code>, <code>stock</code></strong> as overrides choose the first attempt when learning. On failure, a soft override resumes <code>auto</code> without retrying that engine. <code>stock</code> runs stock directly. <code>strict = true</code> on a concrete preference stops routing that obligation when it cannot decide and returns <code>INCONCLUSIVE</code> (exit 4 if nothing fails). CLI <code>--strict</code> still promotes warnings. Mandatory defect and change-rule work keeps its own routing and verdict aggregation.</li>
+<li>Start with a <strong>20 s BDD deadline</strong> across graph construction, permitted retries and replay, retaining the tighter native sublimits. Give BMC <strong>2 s total per check</strong>, shared across roots or the firing batch, with a default depth of 24. Propagate remaining time through encoding, solver calls and replay. Charge shared initialization once per run and reuse completed graphs. Stock keeps its current state budget by default. An explicit stock timeout stops BFS cooperatively and reports incomplete work. Tune these starting budgets with the measurements below.</li>
+</ul>
+<p>With portfolio mode active, read <code>analint.toml</code> beside the resolved entry point or use <code>--profile PATH</code>. A repeatable <code>--engine SELECTOR=ENGINE</code> takes precedence for this run. The spec’s profile sets the learning preference and bounds. Editing a matched rule invalidates the previously learned route for that obligation. A lock hit learned under the same profile goes directly to its engine, including a winner from a soft preference’s fallback. Within each source, an exact check ID beats a group. Conflicting rules at equal specificity and selectors matching no eligible model checks are usage errors. Resolve against the composed model before <code>--check</code> filters work. Today's <code>--check</code> recognizes bare IDs and exact <code>flow:ID</code>, <code>query:ID</code>, <code>invariant:ID</code> (<code>validator/selection.py:37–63</code>, <code>cli.py:83–112</code>). Reuse exact-ID resolution for query and invariant overrides and extend the profile/override resolver with contract membership (<code>contract:ID</code>), kind groups (<code>invariant:*</code>) and query-type groups (<code>query:Reachable</code>). Flow and scenario execution remains in the kernel.</p>
+<div class="highlight"><pre><span></span><code><span class="k">[fast.engines]</span>
+<span class="s2">&quot;invariant:*&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;bdd&quot;</span>
+<span class="s2">&quot;query:Reachable&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;auto&quot;</span>
+<span class="s2">&quot;query:margin_call_reachable&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">engine</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">&quot;smt-bmc&quot;</span><span class="p">,</span><span class="w"> </span><span class="n">strict</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="n">max_depth</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="mi">32</span><span class="p">,</span><span class="w"> </span><span class="n">timeout_seconds</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="mi">3</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<h2 id="lock-lifecycle">Lock lifecycle</h2>
+<p>Bootstrap with <code>check --fast</code> and commit the generated <code>analint.lock</code> alongside the resolved entry point. A plain <code>check</code> seeing that file enters portfolio mode and directly tries the matching learned engines. For a spec without a lock, plain <code>check</code> uses stock and ignores profiles. An explicit stock run can use <code>--no-fast</code>. Existing stock-only switches such as <code>--tlc</code>, <code>--cache</code> and <code>--no-slice</code> suppress implicit activation and remain incompatible with explicit <code>--fast</code>. The library opts in via <code>fast=True</code> and keeps programmatic runs free of filesystem writes by default.</p>
+<div class="highlight"><pre><span></span><code><span class="n">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+<span class="n">policy</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span>
+
+<span class="k">[entries.</span><span class="s2">&quot;spec.py&quot;</span><span class="k">]</span>
+<span class="s2">&quot;invariant:flat_account_is_clean|sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;bdd&quot;</span>
+<span class="s2">&quot;query:margin_call_reachable|sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789&quot;</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;smt-bmc&quot;</span>
+</code></pre></div>
+<p>Each entry is keyed by <strong>qualified check ID + slice digest</strong>, under the entry filename so neighboring specs can share the file. The same invariant ID can have entries for different root groups. Derive stable IDs for routed support obligations such as per-action <code>DeadActions</code> firing and <code>ensures</code>. Fingerprint the logical obligation before any whole-graph reuse. Canonicalize the check expression and kind, retained action definitions, relevant state layout, domains, lifecycle and presence dependencies, both exploration limits, and effective roots with original representative numbers. Include any frozen input that the check can read, the effective state budget and the normalized rule from the spec’s profile. For <code>DeadActions</code>, include its assessed action set and per-action dependencies. Unknown inputs make that obligation unrecordable.</p>
+<p>Reuse canonical serialization from <code>validator/exploration_cache.py:119–273</code>. <code>Slice.key</code> uses object identity, and the exploration digest includes all installed Python source, byte order and full root snapshots. The route digest needs stable module/field identities across clone paths (including standalone entries whose synthetic module name hashes the path), and only relevant semantic inputs. Bump <code>policy</code> on routing, compatibility or default-budget changes. An engine that is unavailable on the current machine or incompatible with effective settings invalidates that attempt locally. See <code>validator/slicing.py:423,554,598,619,844</code>, <code>validator/exploration_cache.py:277</code>, and <code>loader/python_loader.py:96</code>.</p>
+<ul>
+<li><strong>Learning and writes.</strong> Learn on a missing or stale entry and run verification afresh even on a hit. Persist decisive results, including valid failures, from automatic routing with the spec’s default profile. <code>--engine</code>, <code>--profile PATH</code>, <code>--what-if</code> and ad hoc budget runs are read-only. An unavailable engine does not block learning a decisive fallback. A replay mismatch blocks learning. When SMT exhausts its budget or declines a check and stock runs as the final fallback, retain the stock route even if stock is inconclusive, provided the result does not rely on evidence from multiple engines. Other undecided checks retry the portfolio. If the file is unwritable, finish checking and issue a single operational notice. An unparseable lock also permits in-memory learning, with a notice and the original file preserved.</li>
+<li><strong>CI.</strong> <code>--locked</code> activates the portfolio, validates entries for the requested work and writes nothing. A missing, stale or invalid entry is a usage error (exit 2). A locked engine that cannot decide produces an explicit <code>INCONCLUSIVE</code> and stops routing that obligation. Reject session overrides that would change a locked route. Keep lock and routine routing notices in stderr and report metadata to preserve warning-strict model verdicts across route changes.</li>
+<li><strong>Diffs and concurrent updates.</strong> Use sorted one-line entries without timestamps, absolute paths or timings. Serialize local writers, re-read and merge untouched entries, then atomically replace the file. Selected runs merge without pruning. A full run can prune obsolete rows it observed at startup for its own entry point, while preserving rows added by concurrent writes. A Git conflict is resolved by combining nonconflicting rows and relearning the affected keys.</li>
+</ul>
+<h2 id="smt-bmc-and-verification-evidence">SMT-BMC and verification evidence</h2>
+<p>Ship <code>z3-solver</code> as <code>analint[smt]</code>. Unroll the same expanded actions and admitted relation as <code>step_explored</code> on the exact slices used by the checker. A time frame uses mathematical integers, Booleans, finite enum tags and presence bits for bounded scopes. Use a single action choice per edge. Each relation encodes preconditions, implicit presence and terminal guards, simultaneous RHS evaluation on the source, framing and slot creation/deletion, field constraints and saturation, declared lifecycle edges, postconditions and emitted payload validity. Apply <code>explore_pre</code> on the source and <code>explore_states</code> on the successor after the business transition succeeds. Keep rejection, cut and evaluation/transition defect distinct. <code>ensures</code> observes accepted edges independently. See <code>validator/kernel.py:283,522,552,582,628,653</code> and <code>validator/exploration_limits.py:89–153</code>.</p>
+<p>Support guarded <code>If</code> and <code>BoolValue</code>, finite <code>Lookup</code>, linear integer arithmetic and multiplication/division by constants or small finite case-splits (including Python signed floor division). Expand finite <code>Present</code>, <code>Count</code>, <code>ForAll</code> and <code>Exists</code> with stock empty-domain semantics. Model definedness through short-circuit branches. Unknown types or operators, general nonlinear arithmetic and unmodeled constraints return <code>unsupported</code> for the obligation. Actions excluded for event input retain the existing exclusion diagnostics. Replay alone cannot recover errors on paths the solver never visits. A BMC <code>Reachable</code> decision therefore also requires a conservative proof of predicate totality over admitted states or the existing exact error scan. Keep existing action/defect coverage and change-rule checks even when BMC finds every witness.</p>
+<ul>
+<li><strong><code>Reachable</code>.</strong> Incrementally check depths 0 through the cap from each effective root, recording the original root numbers. An uncovered root at the cap, solver <code>unknown</code>, timeout or replay mismatch hands the check to the next engine. Return a witness decision when every root has a valid path. Depth-bounded UNSAT supplies no unreachability proof.</li>
+<li><strong><code>DeadActions</code>.</strong> Target the <strong>accepted firing</strong> of an expanded action from any admissible root, including the final edge and accepted self-loops. Reuse firings already found by coverage, then share unrolls for remaining targets with the same slice and roots. Merge replayed firings as positive evidence. BDD/stock still handles unresolved actions, exclusions and independent defect coverage. All assessed actions need evidence for a live result. Only complete exact coverage can declare an action dead.</li>
+<li><strong>Replay.</strong> Decode original root, expanded action IDs and encoded states. Call <code>step_explored</code> on each edge, require acceptance and matching state, then evaluate the target with the stock evaluator or verify the final firing. A mismatch discards the candidate and records a reason. Preserve existing legality, vacuity and coverage handling. Witnesses certify claims about the exact semantics, while engine budgets can still change <code>INCONCLUSIVE</code> to a decided result or vice versa.</li>
+</ul>
+<h2 id="reporting-phases-and-owner-decisions">Reporting, phases and owner decisions</h2>
+<p>In portfolio mode use <code>backend: "bdd"</code>, <code>"smt-bmc"</code> or <code>"stock"</code> on the deciding result. An undecided check omits <code>backend</code>. Add the ordered <code>attempts</code> list to each result in <code>analint.check/v1</code>, with <code>engine</code>, route source (<code>lock</code>, <code>profile</code>, <code>cli</code>, <code>auto</code>), outcome, reason, elapsed time and applied bounds. Include the expanded action IDs proved live by BMC for <code>DeadActions</code>. When an exact backend finishes a mixed result, name that backend and preserve BMC’s contribution in <code>attempts</code>. Keep the existing <code>model.attempts</code> proof schema for graph-specific provenance. Show one terminal fallback summary and label bounded witness evidence as replayed. Keep <code>tlc</code> reporting for its existing path. See <code>reporter/json_reporter.py:74–110</code>, <code>reporter/terminal.py:133,220,316</code> and <code>validator/tlc_fallback.py:117</code>.</p>
+<table>
+<thead>
+<tr>
+<th>PR</th>
+<th>Acceptance checks</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. BDD/stock router, selectors and reports</td>
+<td>Match 0.6.1 <code>--fast</code> verdicts and every Exness check status. Check default stock semantics, explicit overrides, unavailable backends, strict timeout, replay failure and shared graph reuse.</td>
+</tr>
+<tr>
+<td>2. Learned lock and <code>--locked</code></td>
+<td>A learned plain Exness run tries each stored engine directly and agrees with the bootstrap run. Test an in-slice edit, an unrelated edit, moved checkout, selected and concurrent writes, read-only and stale locks. Compare end-to-end cold and warm time, including coverage.</td>
+</tr>
+<tr>
+<td>3. Z3 relation and <code>Reachable</code></td>
+<td>Differentially compare admitted edges and diagnostics with the kernel on small complete models, including simultaneous writes, cuts, presence, signed division and distinct roots. Compare Exness per-check statuses against 0.6.1 BDD and complete stock references where feasible. Report stress-variant SMT decisions out of eligible <code>Reachable</code> checks, replay lengths and wall time under fixed budgets. Require at least one of the three measured stress checks to gain a replayed decision. Report the 35-edge baseline witness separately when tuning depth.</td>
+</tr>
+<tr>
+<td>4. Live <code>DeadActions</code> and end-to-end benchmark</td>
+<td>Test cut, defect, self-loop, excluded and truly dead actions. Report SMT-proven firings out of assessed actions and whether the full query changed status. Compare cold/locked portfolio, BDD and stock at 2,000 states on <code>benchmarks/broker</code> <code>m4</code>, <code>m5</code>, <code>m6</code>, <code>m6_risk</code>, <code>m6_methods</code>. Match <code>results-2000.json</code> by revision and check ID where rows exist (<code>m4</code>–<code>m6</code>). Measure fresh controls for the other variants. Report status counts, per-check and whole-run median time, replays and fallback reasons.</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Risks and boundaries.</strong> Tight BMC budgets miss long witnesses, and exact defect coverage, safety proofs and <code>NoDeadEnd</code> may dominate whole-spec time even when SMT wins individual checks. Gate rollout on full-run timings and diagnostic parity, including planted predicate and transition errors. Reuse shared BDDs to limit budget and cache regressions. The first release covers bounded positive witnesses and the router. Defer Spacer/IC3, k-induction, SMT safety/counterexample routing, solver races, event-pool semantics and a new <code>NoDeadEnd</code> algorithm.</p>
+<p><strong>Questions for the owner</strong></p>
+<ol>
+<li>How should a spec enroll? Recommend one <code>check --fast</code> to generate the lock, then plain <code>check</code>. The alternative enables learning for every plain <code>check</code>.</li>
+<li>What should CI do on a lock miss? Recommend <code>--locked</code> fail with exit 2. The alternative learns in memory and continues.</li>
+<li>Where should overrides match? Recommend exact IDs plus <code>contract:ID</code>, <code>invariant:*</code> and <code>query:Reachable</code>. The alternative accepts exact IDs only in the first release.</li>
+<li>How should BMC start? Recommend depth 24 and 2 s per check, adjustable in the profile. The alternative defaults to depth 48 with the same deadline.</li>
+<li>How should failures of a locked engine behave? Recommend explicit <code>INCONCLUSIVE</code> in <code>--locked</code> mode. The alternative allows read-only fallback for portability.</li>
+</ol>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["content.code.copy", "navigation.top", "navigation.tracking"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.79ae519e.min.js"></script>
+      
+    
+  </body>
+</html>

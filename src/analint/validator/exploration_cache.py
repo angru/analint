@@ -23,7 +23,7 @@ import re
 import sys
 import zlib
 from array import array
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from enum import Enum
 from functools import cache
 from pathlib import Path
@@ -106,7 +106,7 @@ def default_dir() -> Path:
 
 
 @contextlib.contextmanager
-def use_store(directory: Path | None) -> Iterator[None]:
+def use_store(directory: Path | None) -> Generator[None]:
     """Memoise every ``explore()`` in this block through ``directory``."""
     previous = explorer._STORE
     explorer._STORE = _Store(directory or default_dir())

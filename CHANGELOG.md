@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The `mcp` extra now requires mcp 2.x (`mcp>=2,<3`); mcp 1.x is no longer supported.
+
 ## [0.14.0] — 2026-12-19
 
 ### Added

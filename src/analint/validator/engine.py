@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -87,7 +87,7 @@ def build_spec(path: Path, extra: Path | None = None) -> tuple[Spec | None, list
 
 
 @contextmanager
-def _spec_alias(path: Path, modules: list[ModuleType]) -> Iterator[None]:
+def _spec_alias(path: Path, modules: list[ModuleType]) -> Generator[None]:
     """Temporarily expose the loaded entry module to a what-if patch.
 
     A what-if patch is a standalone file imported *after* the spec, so it can

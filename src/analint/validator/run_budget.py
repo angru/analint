@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import signal
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -72,7 +72,7 @@ class RunBudget:
             raise _Expired
 
     @contextmanager
-    def measure(self, stage: str, backend: str, location: str | None) -> Iterator[None]:
+    def measure(self, stage: str, backend: str, location: str | None) -> Generator[None]:
         # Only the outer coverage call spends the shared allowance. A BDD
         # coverage pass can itself call stock coverage for the missing actions.
         self.poll()

@@ -172,9 +172,9 @@ def _no_spec(load_errors: list) -> dict:
 
 
 def build_server() -> Any:
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
 
-    mcp = FastMCP("analint")
+    mcp = MCPServer("analint")
 
     @mcp.tool()
     def check(

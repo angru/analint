@@ -1231,8 +1231,8 @@ def _known_bool_or_int(value: Any) -> tuple[type | None, str]:
         source = _field_types(value.entity_cls, value.field_name)
         # A union reference can resolve to another declared type. Only use
         # a field read as evidence for a conflict when its type is definite.
-        if source in (frozenset({bool}), frozenset({int})):
-            kind = next(iter(source))
+        if source is not None and source in (frozenset({bool}), frozenset({int})):
+            (kind,) = source
             return kind, f"{kind.__name__} field '{value.entity_cls.__name__}.{value.field_name}'"
     return None, ""
 

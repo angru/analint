@@ -236,14 +236,14 @@ def test_persistent_mcp_transport_forwards_selection(entry):
             await session.initialize()
             for check in ("checkout", "release_reservation"):
                 reply = await session.call_tool("check", {"path": str(entry), "checks": [check]})
-                assert not reply.isError
+                assert not reply.is_error
                 data = json.loads(reply.content[0].text)
                 assert data["selection"]["requested"] == [f"flow:{check}"]
                 assert data["queries"] == []
             reply = await session.call_tool(
                 "trace", {"path": str(entry), "query": "can_ship", "max_states": 1}
             )
-            assert not reply.isError
+            assert not reply.is_error
             assert json.loads(reply.content[0].text)["status"] == "INCONCLUSIVE"
 
     asyncio.run(exercise())

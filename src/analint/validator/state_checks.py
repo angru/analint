@@ -130,7 +130,7 @@ class InvariantPlan:
             frozenset(
                 key for key in context if isinstance(key, InstanceRef) and is_present(context, key)
             ),
-            self._keys - context.keys(),
+            frozenset(self._keys - context.keys()),
         )
         if self._present_keys is None or self._present_keys[0] != signature:
             keys = frozenset(

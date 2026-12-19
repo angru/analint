@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from time import perf_counter
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, TypedDict, cast
 from weakref import WeakKeyDictionary
 
 from analint.models.query import query_budget
@@ -151,7 +151,7 @@ class ExplorationWork:
             "total_search_states": None if None in tlc_states else native_states + sum(tlc_states),
             "tlc_requested": tlc,
             "max_reported_states_per_check": max(
-                (p["reported_states"] for p in properties.values()), default=None
+                (cast(int, p["reported_states"]) for p in properties.values()), default=None
             ),
             "properties": properties,
             "tlc_runs": self.tlc_runs,
@@ -173,7 +173,7 @@ current_work: ContextVar[ExplorationWork | None] = ContextVar(
 
 
 @contextmanager
-def measure_work(enabled: bool, *, portfolio: bool) -> Iterator[ExplorationWork | None]:
+def measure_work(enabled: bool, *, portfolio: bool) -> Generator[ExplorationWork | None]:
     work = ExplorationWork(portfolio=portfolio) if enabled else None
     token = current_work.set(work)
     try:
@@ -183,7 +183,7 @@ def measure_work(enabled: bool, *, portfolio: bool) -> Iterator[ExplorationWork 
 
 
 @contextmanager
-def measure_stage(stage: str, backend: str, location: str | None = None) -> Iterator[None]:
+def measure_stage(stage: str, backend: str, location: str | None = None) -> Generator[None]:
     if (budget := current_budget.get()) is not None:
         with budget.measure(stage, backend, location), _record_stage(stage, backend, location):
             yield
@@ -193,7 +193,7 @@ def measure_stage(stage: str, backend: str, location: str | None = None) -> Iter
 
 
 @contextmanager
-def _record_stage(stage: str, backend: str, location: str | None) -> Iterator[None]:
+def _record_stage(stage: str, backend: str, location: str | None) -> Generator[None]:
     work = current_work.get()
     if work is None or not work.portfolio:
         yield

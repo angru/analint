@@ -149,12 +149,12 @@ def test_mcp_transport_returns_defects_without_protocol_errors(entry):
         ):
             await session.initialize()
             checked = await session.call_tool("check", {"path": str(entry)})
-            assert not checked.isError
+            assert not checked.is_error
             report = json.loads(checked.content[0].text)
             assert report["verdict"] == "FAIL"
             assert report["scenarios"][0]["findings"][0]["code"] == "transition.field_constraint"
             explored = await session.call_tool("explore", {"path": str(entry)})
-            assert not explored.isError
+            assert not explored.is_error
             artifact = json.loads(explored.content[0].text)
             assert artifact["findings"][0]["code"] == "transition.field_constraint"
             assert "[after: start → pay]" in artifact["findings"][0]["message"]

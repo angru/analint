@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `impact` reports edits to module-level `for` and `while` loops in
+  `loop_review`, with line numbers from both revisions. The comparison
+  reads Python source without importing either revision.
+
 ### Fixed
 
 - Shared example hints now follow literal arithmetic such as `22 * 60`,

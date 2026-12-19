@@ -38,7 +38,11 @@ Use `show query` or `show queries` for query ids.
 
 For every behavior change:
 
-1. Inspect the relevant object with `show`.
+1. Inspect the relevant object with `show`. Before editing, save the loaded
+   inventory with the project's snapshot command when available. Otherwise,
+   save `analint show -p PATH` as JSON outside the spec. For generated cases,
+   also save the relevant `show scenario ID` and `show flow ID` reports.
+   Load only trusted checkouts. Keep the original baseline across retries.
 2. Inspect static references before editing.
 
 ```bash
@@ -116,13 +120,21 @@ analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
 analint check PATH --format json
 ```
 
+Compare the loaded inventory again using the same entry and analint version.
+List added and removed IDs by kind for actions, scenarios, flows, queries
+and invariants. Equal totals can hide replacements. Inspect `loop_review`
+when present. Its `before` and `after` lines locate edits to module-level
+loops outside the declaration graph. An empty impact report cannot establish
+membership. Compare generated scenarios by `given`, `action`, `then` and
+`expected`, and flows by `given` and `steps`. Flag previously distinct
+examples that now match even if both IDs survive. Explain intended changes
+and restore lost coverage. Matching descriptions alone do not prove equivalence.
+
 From 0.10.0, inspect `model.shared_example_boundary` and
 `model.shared_example_constant` in full JSON. A check using the rule's own
 constant can keep passing when the rule changes. Include a fixed input and
 expected result from the source requirement.
 For schedules, check both sides of each cutoff and supply explicit weekdays.
-If a table generates example IDs from a shared value, compare `show` inventories
-before and after a change. The number of examples can stay the same while IDs move.
 
 When supported, use `--explain-invariants` to inspect missing inputs on
 selected scenarios or flows. Compact v2 reports contain `selection.counts`.
@@ -245,6 +257,7 @@ Summarize:
 
 - what model behavior changed;
 - which declaration changed, where it is used and which paths were checked;
+- added or removed IDs and any previously distinct examples that now match;
 - the final `check` verdict;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.

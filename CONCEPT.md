@@ -87,6 +87,13 @@ Event совпадают со словарём Эванса почти досл�
 Top-level API уже широк (48 экспортов), поэтому минимализм оценивается не
 числом имён, а semantic density и разделением core/advanced surface.
 
+## Scope: the business model, not its implementation
+
+analint's main job is to check that a business model is correct and to keep it
+correct as it changes. A spec does not know about services. A link to the
+implementation is optional, lives on the service side and can be built outside
+analint from its existing output. It is deferred (research/38).
+
 ## Дальше
 
 Current state, phases and priorities live in `ROADMAP.md`; decision history lives

@@ -57,9 +57,12 @@ its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
 
 ## Longer-term work
 
-- **Semantic diff and implementation links.** Revisit model-level diffs
-  and links from specs to implementation when a consumer needs them.
+- **Semantic diff.** Revisit model-level diffs when a consumer needs them.
   [Engine realignment](research/17-engine-audit-and-realignment.md)
+- **Implementation links.** Deferred, with no analint change planned. Specs do not
+  name services. Links would live in service repositories and be maintained by an
+  agent job outside analint.
+  [Direction and evidence](research/38-linking-specs-to-implementations.md)
 - **DSL expressiveness.** Derived fields, lifecycle transition guards and
   domain-specific aliases remain demand-driven. Add primitives when the
   verifier can check their semantics.

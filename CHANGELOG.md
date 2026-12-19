@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `refs --actions NAME` and MCP `refs(actions=true)` follow a source declaration
+  through intermediate bindings to registered actions, families and their
+  scenario and flow IDs. Group paths are marked for review.
+
+### Fixed
+
+- Sliced checks keep flag transitions when a re-enabler can encounter a third
+  value in a root or a write. They also retain transitions that can expose an
+  evaluation error in a short-circuited guard.
+
 ## [0.13.0] — 2026-12-19
 
 ### Added

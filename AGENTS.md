@@ -631,6 +631,8 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    flows using related actions from those asserting the value. Locate existing
    definitions with `analint refs --source NAME -p <spec>`. Use
    `analint refs CONSUMER --to RULE -p <spec>` to inspect one source path.
+   Use `analint refs --actions NAME -p <spec>` on a trusted model for paths to
+   registered actions and their examples. Check group members individually.
    Check the source locations before introducing another implementation.
 3. **Test the hypothesis** — write the new invariant/scenario into a standalone
    file and run `analint check <spec> --what-if <file>`; iterate until the

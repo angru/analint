@@ -686,6 +686,7 @@ analint refs TARGET -p PATH       # model references or named Python declaration
   analint refs Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
   analint refs checkout -p .         # reads, writes, emissions, scenarios and flows
 
+analint refs --actions NAME -p PATH # load the model and trace a rule to actions and examples
 analint refs --source NAME -p PATH # definition, dependencies and use sites without loading the model
 analint refs NAME --to RULE -p PATH # one source path from consumer to dependency
 analint impact --base main -p PATH # compare source and review lost shared references (JSON)

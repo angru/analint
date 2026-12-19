@@ -816,6 +816,30 @@ can include declarations omitted from the model. Check membership with
 `show` and verify behavior with `check`. A generated action id may have
 no matching Python name. Start from the declaration that builds the family.
 
+### Trace a rule to registered actions and examples
+
+```bash
+analint refs --actions board_is_active -p examples/taskboard
+```
+
+`--actions` loads the trusted specification. It cannot be combined with
+`--source` or `--to`. In MCP use `actions=true`. The response
+(`analint.action_refs/v1`) lists registered actions and action families
+reachable from the named Python declaration along reverse source references.
+Each `chain` runs from the rule to a consumer along one shortest path.
+The final Python binding can have a different name from the model `id`.
+
+A `direct` binding names the action itself. A `group` binding reaches a
+top-level list, tuple or dictionary containing an otherwise unnamed action.
+Check the relevant member, since other members may use different rules.
+Dynamic bindings and re-exports may have no static path.
+
+`scenarios` and `flows` are IDs of examples using that action, including
+expected refusals and all admitted variants of a family. Inspect individual
+bindings with `refs ACTION_ID`. A reference alone cannot show whether a
+particular guard is exercised. Check fixed examples around the boundary for
+each path and verify them with `check --only`.
+
 ## trace
 
 ```bash

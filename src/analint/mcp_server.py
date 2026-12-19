@@ -148,12 +148,18 @@ def show_spec(path: str = ".", kind: str | None = None, name: str | None = None)
 
 
 @isolated_request
-def refs_target(target: str, path: str = ".", source: bool = False, to: str | None = None) -> dict:
+def refs_target(
+    target: str, path: str = ".", source: bool = False, to: str | None = None, actions: bool = False
+) -> dict:
     if source or to is not None:
+        if actions:
+            return {"error": "actions loads the model and cannot be used with source or to"}
         return source_refs(Path(path), target, to)
-    spec, _, load_errors = build_spec(Path(path))
+    spec, modules, load_errors = build_spec(Path(path))
     if spec is None:
         return _no_spec(load_errors)
+    if actions:
+        return source_refs(Path(path), target, model=(spec, modules))
     return q.refs(spec, target, source_path=Path(path))
 
 
@@ -306,18 +312,25 @@ def build_server() -> Any:
         return show_spec(path, kind, name)
 
     @mcp.tool()
-    def refs(target: str, path: str = ".", source: bool = False, to: str | None = None) -> dict:
+    def refs(
+        target: str,
+        path: str = ".",
+        source: bool = False,
+        to: str | None = None,
+        actions: bool = False,
+    ) -> dict:
         """List model references or locate a Python declaration and its uses.
 
         Accepts Entity.field, Event.field, entity/event names and exact action
         or family ids. Plain names fall back to source declarations. Use
         source=true for Python names or file.py:name without loading the model.
         Use the `to` argument to follow dependencies from target to a declaration.
+        Use actions=true to load the model and trace a rule to registered actions and examples.
         Field reports distinguish related scenarios and flows
         from assertions that reference the field. Action and family reports separate
         invocations, expected_refusals and enabled_checks. Use check for verification.
         """
-        return refs_target(target, path, source, to)
+        return refs_target(target, path, source, to, actions)
 
     return mcp
 

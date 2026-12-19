@@ -138,3 +138,81 @@ def test_unregistered_source_declaration_is_not_a_model_action(tmp_path):
     )
     assert cli(tmp_path, "omitted")["schema"] == "analint.source_refs/v1"
     assert "error" in cli(tmp_path, "omitted.bad_field", code=1)
+
+
+def test_actions_follow_shared_rule_into_loaded_families_and_examples(tmp_path):
+    package = tmp_path / "ledger"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "rules.py").write_text(
+        "from analint import Entity\n"
+        "class Box(Entity):\n    count: int = 0\n"
+        "CAP = 5\n"
+        "def fits():\n    return Box.count < CAP\n"
+    )
+    (package / "spec.py").write_text(
+        "from analint import Action, Expect, Flow, Param, Refused, Scenario, Spec\n"
+        "from .rules import fits as allowed, Box\n"
+        "guards = [allowed()]\n"
+        "unused = Action(id='not_in_spec', pre=guards)\n"
+        "size = Param('size', 1, 2)\n"
+        "send = Action(id='deliver', params=[size], pre=guards)\n"
+        "alias = send\n"
+        "other = Action(id='other')\n"
+        "ready = Scenario(id='ready', action=send.bind(size=1), given=[Box()])\n"
+        "full = Scenario(id='full', action=send.bind(size=2), given=[Box(count=5)], expected=Expect.FAIL)\n"
+        "reject = Flow(id='reject', given=[Box(count=5)], steps=[Refused(send.bind(size=2)), Refused(send.bind(size=1))])\n"
+        "spec = Spec(id='s', name='S', actions=[alias, other], scenarios=[ready,full], flows=[reject])\n"
+    )
+    result = cli(package, "--actions", "CAP")
+    assert result == refs_target("CAP", str(package), actions=True)
+    assert result["schema"] == "analint.action_refs/v1"
+    assert result["actions"] == [
+        {
+            "id": "deliver",
+            "kind": "action_family",
+            "binding": "direct",
+            "chain": [
+                {"id": "ledger/rules.py:CAP", "line": 4},
+                {"id": "ledger/rules.py:fits", "line": 5},
+                {"id": "ledger/spec.py:guards", "line": 3},
+                {"id": "ledger/spec.py:send", "line": 6},
+            ],
+            "scenarios": ["ready", "full"],
+            "flows": ["reject"],
+        }
+    ]
+    assert cli(package, "--actions", "ledger/rules.py:CAP")["actions"] == result["actions"]
+    assert cli(package, "--actions", "unused")["actions"] == []
+    assert "error" in cli(package, "--actions", "unknown", code=1)
+
+
+def test_actions_distinguish_generated_groups_from_named_siblings(tmp_path):
+    (tmp_path / "spec.py").write_text(
+        "from analint import Action, Entity, Spec\n"
+        "class Box(Entity):\n    n: int = 0\n"
+        "CAP = 5\n"
+        "guard = Box.n < CAP\n"
+        "other = Action(id='unrelated')\n"
+        "def make(i):\n    return Action(id=f'a{i}', pre=[guard])\n"
+        "group = {i: make(i) for i in range(2)}\n"
+        "all_actions = [other, *group.values()]\n"
+        "spec = Spec(id='s', name='S', actions=all_actions)\n"
+    )
+    actions = cli(tmp_path, "CAP", "--actions")["actions"]
+    assert [a["id"] for a in actions] == ["a0", "a1"]
+    for row in actions:
+        assert row["binding"] == "group"
+        assert row["scenarios"] == row["flows"] == []
+        assert row["chain"][-1]["id"] == "spec.py:group"
+
+
+def test_actions_never_load_in_static_mode(book):
+    for option in (["--source"], ["--to", "LIMIT"]):
+        result = CliRunner().invoke(
+            app, ["refs", "threshold", "--actions", *option, "-p", str(book)]
+        )
+        assert result.exit_code == 2
+    assert "error" in refs_target("threshold", str(book), source=True, actions=True)
+    assert "error" in refs_target("threshold", str(book), to="LIMIT", actions=True)
+    assert cli(book, "--actions", "threshold", code=3)["error"] == "no spec found"

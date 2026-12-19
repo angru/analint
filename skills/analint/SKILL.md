@@ -65,11 +65,18 @@ binding for the action or a named condition in its source. If
 ```bash
 analint refs --source NAME -p PATH
 analint refs CONSUMER --to DEPENDENCY -p PATH
+analint refs --actions NAME -p PATH
 ```
 
 - In `analint.source_refs/v1`, follow `reads` to the shared calculation,
   then inspect `used_by` for other consumers. Open the reported lines.
   Copy a qualified `id` from `candidates` when names collide.
+- If available, use `--actions` on a trusted spec to follow a rule through
+  intermediate declarations to registered actions and families. This loads
+  the model. Check each `group` member individually. Read the listed scenario
+  and flow IDs and confirm fixed examples exercise each relevant boundary.
+  Where practical, remove the guard on just one path in a disposable copy
+  and verify that the intended example fails. Repeat for each independent path.
 - Compare each relevant path, including any that could bypass the rule.
   An empty `chain` means no static path was found. Check generated actions
   and re-exports in the source. Confirm model membership with `show`.

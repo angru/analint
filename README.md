@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.12.0**. See how `refs` locates
+The checkout targets **0.13.0**. See how `refs` locates
 [shared rules in Python source](https://angru.github.io/analint/cli/#find-a-shared-rule-in-python-source)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0120).
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0130).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -746,7 +746,9 @@ analint-mcp        # stdio MCP server: check, show, refs, impact, explore, trace
 
 The six tools share their core with the CLI. Use [`refs`](docs/cli.md#refs) to
 find readers, writers and assertions in the current model. Use `impact` to
-compare source references with a Git base. Run `check` to verify the model.
+compare source references with a Git base. Inspect `loop_review` for changes
+to module-level loops. Compare loaded IDs and generated examples before and
+after editing, then run `check` to verify the model.
 
 `trace` accepts query and invariant ids. Its `analint.trace/v1` result identifies
 the target with `query` or `invariant`, then reports the root, action steps with
@@ -826,7 +828,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.12.0**. The engine and CLI have regression and backend
+This checkout targets **0.13.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

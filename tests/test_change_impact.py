@@ -430,3 +430,43 @@ def test_fields_moved_to_separate_helpers_still_account_for_the_original_read(sp
     report = impact("HEAD", spec)
     assert len(report["lost_references"]) == 1
     assert report["review"] == []
+
+
+def test_changed_top_level_loop_is_visible_without_loading_examples(spec):
+    actions = spec / "actions.py"
+    source = (
+        "cases = []\n"
+        "for side, sell in [('buy', False), ('sell', True)]:\n"
+        "    cases.append(example(side, sell))\n"
+    )
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "generated examples", "--no-gpg-sign")
+    actions.write_text("\n" + source.replace("'sell', True", "'sell', False"))
+    report = _cli(spec)
+    assert report["changed"] == report["added"] == report["removed"] == []
+    assert report["loop_review"] == [{"path": "book/actions.py", "before": [2], "after": [3]}]
+    assert not (spec / "executed").exists()
+
+
+def test_loop_review_isolates_insertions_and_deletions(spec):
+    actions = spec / "actions.py"
+    actions.write_text("while ready:\n    add()\nfor x in items: emit(x)\n")
+    _git(spec, "commit", "-am", "two loops", "--no-gpg-sign")
+    actions.write_text("for x in items:\n    emit(x)  # moved\nwhile ready: remove()\n")
+    assert impact("HEAD", spec)["loop_review"] == [
+        {"path": "book/actions.py", "before": [1], "after": []},
+        {"path": "book/actions.py", "before": [], "after": [3]},
+    ]
+
+
+def test_loop_review_ignores_formatting_and_loops_already_in_declarations(spec):
+    actions = spec / "actions.py"
+    source = "for x in items: add(x)\ndef run():\n    while ready: send()\n"
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "loops", "--no-gpg-sign")
+    actions.write_text(
+        "\n# comment\n" + source.replace("add(x)", "add( x )").replace("send", "log")
+    )
+    report = impact("HEAD", spec)
+    assert report["changed"] == ["book/actions.py:run"]
+    assert report["loop_review"] == []

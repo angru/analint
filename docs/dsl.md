@@ -5,6 +5,15 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.13.0
+
+Existing specifications and route locks work unchanged. The
+[`impact` report](cli.md#impact) adds `loop_review` for changes to
+module-level loops. Clients that validate a closed list of report fields
+should allow the new field. Review generated cases against the saved
+inventory from before the edit. Shared example hints cover more expressions
+and remain informational under `--strict`.
+
 ## Migrating to 0.12.0
 
 Existing declarations and route locks work unchanged. On POSIX, use the

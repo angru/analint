@@ -88,19 +88,26 @@ def _index(modules: list[ModuleType], root: Path) -> dict[Symbol, _Binding]:
     return result
 
 
+def _literal_number(node: ast.AST) -> bool:
+    """Include arithmetic such as 22 * 60 without evaluating source or folding named inputs."""
+    unary = (ast.UnaryOp, ast.UAdd, ast.USub)
+    binary = (ast.BinOp, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv)
+    return all(
+        isinstance(part, (unary, binary))
+        or (isinstance(part, ast.Constant) and type(part.value) in (int, float))
+        for part in ast.walk(node)
+    )
+
+
 def _constant(index: dict[Symbol, _Binding], key: Symbol) -> Symbol | None:
-    """Resolve plain aliases to numeric literals, ignoring booleans and model expressions."""
+    """Resolve plain aliases to numeric constants, ignoring booleans and model expressions."""
     seen = set()
     while key in index and key not in seen:
         binding = index[key]
         if type(binding.value) not in (int, float):
             break
         node = binding.node
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            node = node.operand
-            if not isinstance(node, ast.Constant):
-                break
-        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        if _literal_number(node):
             return key
         target = binding.source.ref(node)
         if target is None:
@@ -127,7 +134,7 @@ def _references(source: _Source, node: ast.AST) -> Iterator[tuple[Symbol, ast.ex
 
 
 def _rule_operands(node: ast.AST) -> Iterator[ast.expr]:
-    """Ordered limits and direct values assigned by effects."""
+    """Numeric comparisons and direct values assigned by effects."""
     for term in ast.walk(node):
         if isinstance(term, ast.Compare):
             left = term.left
@@ -135,6 +142,13 @@ def _rule_operands(node: ast.AST) -> Iterator[ast.expr]:
                 if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
                     yield left
                     yield right
+                elif isinstance(op, (ast.Eq, ast.NotEq)):
+                    # Match field selectors such as Calendar.day == FRIDAY.
+                    # Bare parameter comparisons often select a domain member.
+                    if isinstance(left, ast.Attribute):
+                        yield right
+                    if isinstance(right, ast.Attribute):
+                        yield left
                 left = right
         if (
             isinstance(term, ast.Call)
@@ -154,14 +168,13 @@ def _limits(index: dict[Symbol, _Binding], binding: _Binding) -> dict[Symbol, Si
         current = todo.pop()
         source, node = current.source, current.node
         if isinstance(node, ast.Call) and isinstance(current.value, Action):
-            node = ast.List(
-                elts=[
-                    kw.value
-                    for kw in node.keywords
-                    if kw.arg in {"pre", "post", "ensures", "where", "effect"}
-                ],
-                ctx=ast.Load(),
-            )
+            # Action helpers can take a predicate or effect expression positionally.
+            parts = [
+                kw.value
+                for kw in node.keywords
+                if kw.arg in {"pre", "post", "ensures", "where", "effect"}
+            ]
+            node = ast.List(elts=[*node.args, *parts], ctx=ast.Load())
         operands = set(_rule_operands(node))
         for sym, ref in _references(source, node):
             dep = index.get(sym)

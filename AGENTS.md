@@ -623,8 +623,9 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
 
 ## Working on a spec as an agent (the intended loop)
 
-1. **Orient** — `analint show -p <spec>` for the model overview; `show action <id>`
-   for details. This replaces grepping the spec files.
+1. **Orient** — save `analint show -p <spec>` for the model overview and
+   the `show scenario` and `show flow` details for generated cases. Inspect
+   individual actions with `show action <id>`.
 2. **Inspect references** — run `analint refs Card.status -p <spec>` to find
    readers, writers, constraints and assertions. Distinguish scenarios and
    flows using related actions from those asserting the value. Locate existing
@@ -634,8 +635,11 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
 3. **Test the hypothesis** — write the new invariant/scenario into a standalone
    file and run `analint check <spec> --what-if <file>`; iterate until the
    outcome matches the intent.
-4. **Apply** — move the change into the spec files, run `analint check <spec>`,
-   fix findings, commit.
+4. **Apply** — move the change into the spec files and run `analint check <spec>`.
+   Compare the loaded IDs per kind with the saved overview. Review `impact`
+   including `loop_review` and check for formerly different cases with matching
+   inputs, actions and expectations. Explain additions, removals and matches.
+   Fix findings and commit.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.

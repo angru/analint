@@ -626,11 +626,17 @@ This priority is a heuristic. A single shared sample can still hide a change,
 and an independent check can protect a paired boundary. Selecting only one
 side of a pair may change its code. Use both codes to find all references.
 
-The scan looks for module-level numeric literals used directly in ordered
-comparisons or as values of Set, Add and Subtract, including in named
-predicates and helpers. It follows common fixture declarations and literal
-tables in scenarios and flows. It can miss dynamic Python, computed constants
-and indirect references. An in-memory Spec has no source scan.
+The scan follows module-level numbers, including arithmetic on literals such
+as `CUTOFF = 22 * 60`. It matches references to the same declaration in ordered
+comparisons, field comparisons like `Calendar.day == FRIDAY` or
+`Calendar.day != FRIDAY`, and values of Set, Add and Subtract. Comparing two
+bare names for equality, such as a parameter and a domain member, does not
+trigger a hint.
+
+Named predicates, positional expressions passed to action helpers, common
+fixtures and literal example tables are supported. Dynamic Python, function
+results and indirect references can still be missed. An in-memory Spec has
+no source scan.
 
 ## show
 
@@ -975,7 +981,21 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
+| `loop_review` | Module-level `for` or `while` loops changed outside the declaration graph. Review the generated checks and rules in `path`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
+
+Each `loop_review` item gives the repository-relative `path` and lists of
+starting lines in `before` and `after`. An empty `before` indicates an insertion.
+An empty `after` indicates a removal. The comparison uses the syntax of the
+loops in source order. Comments, formatting and line shifts alone produce
+no hint. Loops inside functions or classes belong to those declarations.
+Changing only a value read by an unchanged loop can still change its output.
+
+For example, dropping a direction from a loop over buy and sell cases can
+leave `changed` empty. Compare the IDs from `analint show -p PATH` saved before
+editing with a fresh overview afterwards. Even with identical IDs, inspect
+the inputs, actions and expectations of generated scenarios and flows.
+Run `show` only on trusted specifications. It imports the current entry.
 
 A refactor can move a reference into a new helper or an existing chain of
 helpers. When new references account for the original reads, the edge stays in

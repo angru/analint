@@ -44,7 +44,7 @@ def source_refs(path: Path, target: str, to: str | None = None) -> dict:
             raise ValueError(f"Expected a Python spec entry, got {entry}")
         root, _ = _package_context(entry)
         relative = entry.relative_to(root)
-        definitions = _snapshot(root, relative, None)
+        definitions = _snapshot(root, relative, None).definitions
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {**report, "error": str(exc)}
 

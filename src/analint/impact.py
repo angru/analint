@@ -8,6 +8,7 @@ import subprocess
 from collections import defaultdict, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from analint.loader.python_loader import LoadError, resolve_entry
@@ -165,7 +166,13 @@ def _reads(
     return refs, attributes
 
 
-def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definition]:
+@dataclass
+class _Snapshot:
+    definitions: dict[str, _Definition] = field(default_factory=dict)
+    loops: dict[str, list[ast.For | ast.While]] = field(default_factory=dict)
+
+
+def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
     """Follow explicit local source imports below the spec entry."""
     directory = entry.parent
     blobs = {}
@@ -217,7 +224,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
 
     pending = [entry]
     seen = set()
-    definitions = {}
+    snapshot = _Snapshot()
+    definitions = snapshot.definitions
     while pending:
         module = pending.pop()
         if module in seen:
@@ -275,6 +283,9 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
                 else:
                     raise ValueError(f"Missing module {item.name} in {module}:{node.lineno}")
         for node in tree.body:
+            if isinstance(node, (ast.For, ast.While)):
+                snapshot.loops.setdefault(str(module), []).append(node)
+                continue
             for name in _declared_names(node):
                 key = f"{module}:{name}"
                 if key in definitions:
@@ -286,7 +297,29 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> dict[str, _Definit
 
     for declaration in definitions.values():
         declaration.reads.intersection_update(definitions)
-    return definitions
+    return snapshot
+
+
+def _loop_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    """Locate edits outside the declaration graph without executing the loops."""
+    review = []
+    for path in sorted(before.loops.keys() | after.loops.keys()):
+        old = before.loops.get(path, [])
+        new = after.loops.get(path, [])
+        # Match syntax, not positions. Inserting a loop must not flag later loops.
+        matcher = SequenceMatcher(
+            None, [ast.dump(n) for n in old], [ast.dump(n) for n in new], autojunk=False
+        )
+        for tag, i, j, k, end in matcher.get_opcodes():
+            if tag != "equal":
+                review.append(
+                    {
+                        "path": path,
+                        "before": [n.lineno for n in old[i:j]],
+                        "after": [n.lineno for n in new[k:end]],
+                    }
+                )
+    return review
 
 
 def _comparison_review(
@@ -433,9 +466,11 @@ def impact(base: str, path: Path) -> dict:
         "entry": str(relative),
         "limitations": [
             *SOURCE_LIMITATIONS,
+            "Changed top-level loops require review. Compare loaded checks and examples.",
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Review candidates do not prove a behavior change.",
         ],
-        **_changes(before, after),
+        "loop_review": _loop_review(before, after),
+        **_changes(before.definitions, after.definitions),
     }

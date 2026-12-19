@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.12.0** adds optional time limits and partial reports for `check` on POSIX.
-It also reuses complete proofs for change rules and action coverage.
-[PyPI](https://pypi.org/project/analint/0.12.0/) · [Changelog](CHANGELOG.md)
+**0.13.0** highlights changes to module-level loops in `impact` and finds
+more examples that depend on the constants they should independently test.
+[PyPI](https://pypi.org/project/analint/0.13.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

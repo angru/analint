@@ -21,6 +21,8 @@ from analint.validator.run_budget import run_bounded
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
+    from types import ModuleType
+
     from analint.reporter.exploration_artifact import ExplorationArtifact
 
 # Exit codes (stable interface for agents and CI):
@@ -425,7 +427,7 @@ def show(
     ),
 ) -> None:
     """Inspect the model: overview, or details of one object. Output is JSON."""
-    spec = _load_spec_or_exit(path)
+    spec, _ = _load_model_or_exit(path)
     payload = q.show(spec, kind, name)
     if "error" in payload:
         _emit_error(payload)
@@ -438,6 +440,9 @@ def refs(
     path: Path = typer.Option(
         Path("."), "--path", "-p", help="Directory with spec.py, or a spec file"
     ),
+    actions: bool = typer.Option(
+        False, "--actions", help="Load the model and trace a source rule to actions and examples."
+    ),
     source: bool = typer.Option(
         False, "--source", help="Inspect Python declarations without loading the model."
     ),
@@ -446,21 +451,30 @@ def refs(
     ),
 ) -> None:
     """List model references or locate a Python declaration and its uses (JSON)."""
+    if actions and (source or to is not None):
+        raise typer.BadParameter(
+            "--actions loads the model and cannot be used with --source or --to"
+        )
     if source or to is not None:
         payload = source_refs(path, target, to)
     else:
-        payload = q.refs(_load_spec_or_exit(path), target, source_path=path)
+        spec, modules = _load_model_or_exit(path)
+        payload = (
+            source_refs(path, target, model=(spec, modules))
+            if actions
+            else q.refs(spec, target, source_path=path)
+        )
     if "error" in payload:
         _emit_error(payload)
     _emit(payload)
 
 
-def _load_spec_or_exit(path: Path) -> Spec:
-    spec, _, load_errors = build_spec(path)
+def _load_model_or_exit(path: Path) -> tuple[Spec, list[ModuleType]]:
+    spec, modules, load_errors = build_spec(path)
     if spec is None:
         _emit({"error": "no spec found", "load_errors": [str(e) for e in load_errors]})
         raise typer.Exit(3)
-    return spec
+    return spec, modules
 
 
 def _emit(payload: dict) -> None:

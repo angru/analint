@@ -6,6 +6,7 @@ import pytest
 
 from analint import Action, Add, And, DeadActions, Entity, Field, Not, Set, Spec
 from analint.validator.engine import validate_spec
+from analint.validator.explorer import build_canonical_initials
 from analint.validator.slicing import SliceAnalysis
 
 
@@ -58,9 +59,10 @@ def test_action_slice_retains_enabling_writer_without_disabling_property_optimiz
     assert {a.id for a in piece.actions} == {starts.id, ends.id}
     # The guard of trade already holds when the flag is on: its property slice
     # can still omit the writer that only disables it.
-    trade_slice = analysis.action_slice(trade)
+    roots, _ = build_canonical_initials(spec)
+    trade_slice = analysis.action_slice(trade, roots)
     assert starts.id not in {a.id for a in trade_slice.actions}
-    property_slice = analysis.predicate_slice(trade.effect[0].field == 3)
+    property_slice = analysis.predicate_slice(trade.effect[0].field == 3, initials=roots)
     assert starts.id not in {a.id for a in property_slice.actions}
 
 

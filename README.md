@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.13.0**. See how `refs` locates
-[shared rules in Python source](https://angru.github.io/analint/cli/#find-a-shared-rule-in-python-source)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0130).
+The checkout targets **0.14.0**. See how `refs --actions` traces
+[shared rules to actions and examples](https://angru.github.io/analint/cli/#trace-a-rule-to-registered-actions-and-examples)
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0140).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -686,6 +686,7 @@ analint refs TARGET -p PATH       # model references or named Python declaration
   analint refs Wallet.balance -p .   # who reads/writes the field, invariants, lifecycles
   analint refs checkout -p .         # reads, writes, emissions, scenarios and flows
 
+analint refs --actions NAME -p PATH # load the model and trace a rule to actions and examples
 analint refs --source NAME -p PATH # definition, dependencies and use sites without loading the model
 analint refs NAME --to RULE -p PATH # one source path from consumer to dependency
 analint impact --base main -p PATH # compare source and review lost shared references (JSON)
@@ -828,7 +829,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.13.0**. The engine and CLI have regression and backend
+This checkout targets **0.14.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

@@ -1800,7 +1800,7 @@ class ExplorationStorage(dict):
         piece = analysis.query_slice(query, initials)
         wanted.add(None if piece.vars is None else piece.key)
         if isinstance(query, NoDeadEnd) and query.where is None:
-            lock_free = analysis.predicate_slice(query.goal)
+            lock_free = analysis.predicate_slice(query.goal, initials=initials)
             candidate = analysis.recoverability_slice(query.goal, piece, initials, free=lock_free)
             if candidate is not None:
                 wanted.add(candidate[0].key)

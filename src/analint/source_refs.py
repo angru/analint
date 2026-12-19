@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import defaultdict, deque
 from pathlib import Path
+from types import ModuleType
+from typing import TypedDict
 
 from analint.impact import SOURCE_LIMITATIONS, _Definition, _snapshot
 from analint.loader.python_loader import LoadError, _package_context, resolve_entry
+from analint.models.flow import step_action
+from analint.models.root import Spec
 
 
 def _chain(definitions: dict[str, _Definition], start: str, end: str) -> list[str]:
@@ -27,7 +31,101 @@ def _chain(definitions: dict[str, _Definition], start: str, end: str) -> list[st
     return []
 
 
-def source_refs(path: Path, target: str, to: str | None = None) -> dict:
+class _ActionPath(TypedDict):
+    id: str
+    kind: str
+    binding: str
+    chain: list[dict]
+    scenarios: list[str]
+    flows: list[str]
+
+
+def _action_paths(
+    root: Path, definitions: dict[str, _Definition], key: str, spec: Spec, modules: list[ModuleType]
+) -> list[_ActionPath]:
+    """One shortest path per registered declaration, including action families."""
+    declared = {id(action): action for action in spec._declared_actions}
+    bindings = {}
+    groups = {}
+    for module in modules:
+        filename = vars(module).get("__file__")
+        if not filename:
+            continue
+        path = Path(filename).resolve()
+        if not path.is_relative_to(root):
+            continue
+        for name, value in vars(module).items():
+            binding = f"{path.relative_to(root)}:{name}"
+            if binding not in definitions:
+                continue
+            if id(value) in declared:
+                bindings[binding] = [declared[id(value)]]
+            elif type(value) in (dict, list, tuple):
+                members = value.values() if type(value) is dict else value
+                groups[binding] = [a for a in members if id(a) in declared]
+
+    # A collection may assemble unrelated declarations. Use it as evidence
+    # only for actions without their own binding, and label that weaker link.
+    named = {id(items[0]) for items in bindings.values()}
+    for name, items in groups.items():
+        bindings[name] = [a for a in items if id(a) not in named]
+
+    # Reverse the read graph once. An alias cannot register a second action.
+    users = defaultdict(list)
+    for name in sorted(definitions):
+        for dependency in definitions[name].reads:
+            users[dependency].append(name)
+    pending = deque([key])
+    via = {key: key}
+    found: dict[int, _ActionPath] = {}
+    while pending:
+        name = pending.popleft()
+        for action in bindings.get(name, ()):
+            if id(action) in found:
+                continue
+            chain = [name]
+            while chain[-1] != key:
+                chain.append(via[chain[-1]])
+            found[id(action)] = {
+                "id": action.id,
+                "kind": "action_family" if action.params else "action",
+                "binding": "group" if name in groups else "direct",
+                "chain": [{"id": n, "line": definitions[n].line} for n in reversed(chain)],
+                "scenarios": [],
+                "flows": [],
+            }
+        for user in users[name]:
+            if user not in via:
+                via[user] = name
+                pending.append(user)
+
+    # Join bound steps by object identity, exactly as model refs does.
+    families = {a.id: a for a in spec._declared_actions if a.params}
+    by_action = {}
+    for action in spec.actions:
+        declaration = families.get(action.family, action)
+        if id(declaration) in found:
+            by_action[id(action)] = found[id(declaration)]
+    for scenario in spec.scenarios:
+        if (row := by_action.get(id(scenario.action))) is not None:
+            row["scenarios"].append(scenario.id)
+    for flow in spec.flows:
+        seen = set()
+        for step in flow.steps:
+            row = by_action.get(id(step_action(step)))
+            if row is not None and id(row) not in seen:
+                row["flows"].append(flow.id)
+                seen.add(id(row))
+    return sorted(found.values(), key=lambda row: row["id"])
+
+
+def source_refs(
+    path: Path,
+    target: str,
+    to: str | None = None,
+    *,
+    model: tuple[Spec, list[ModuleType]] | None = None,
+) -> dict:
     """Resolve names only among declarations reachable from the entry's local imports."""
     report = {
         "schema": "analint.source_refs/v1",
@@ -35,9 +133,18 @@ def source_refs(path: Path, target: str, to: str | None = None) -> dict:
         "target": target,
         "limitations": [
             *SOURCE_LIMITATIONS,
-            "Source references do not establish which checks execute a rule.",
+            "Source references do not establish which checks execute a rule. "
+            "Use refs --actions on a trusted spec to find actions and examples.",
         ],
     }
+    if model is not None:
+        report.update(schema="analint.action_refs/v1", scope="registered_actions")
+        report["limitations"] = [
+            "Only statically linked top-level declarations bound to registered actions or families.",
+            "Group paths reach a collection, not necessarily every member.",
+            "Dynamic bindings and re-exports may be missing.",
+            "Listed scenarios and flows invoke the action or expect refusal. They do not prove rule coverage.",
+        ]
     try:
         entry = resolve_entry(path)
         if entry.suffix != ".py" or ".venv" in entry.parts:
@@ -69,6 +176,13 @@ def source_refs(path: Path, target: str, to: str | None = None) -> dict:
     if to is not None:
         chain = _chain(definitions, key, resolved[1])
         return {**report, "to": to, "chain": [location(k) for k in chain]}
+
+    if model is not None:
+        return {
+            **report,
+            "definition": location(key),
+            "actions": _action_paths(root, definitions, key, *model),
+        }
 
     definition = definitions[key]
     return {

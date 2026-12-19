@@ -17,10 +17,10 @@ TUTORIAL = ROOT / "docs" / "getting-started.md"
 runner = CliRunner()
 
 
-def _code_block(title: str) -> str:
+def _code_block(title: str, page: Path = TUTORIAL) -> str:
     blocks = re.findall(
         rf'^```python title="{re.escape(title)}"\n(.*?)^```$',
-        TUTORIAL.read_text(),
+        page.read_text(),
         flags=re.MULTILINE | re.DOTALL,
     )
     assert len(blocks) == 1, f"expected one complete {title} block in the tutorial"
@@ -131,3 +131,43 @@ def test_gallery_covers_example_intent_manifest():
         assert row.rstrip().endswith(f"{intent['verdict']} |") or (
             intent["broken"] and row.rstrip().endswith("**FAIL, deliberate** |")
         ), row
+
+
+def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
+    source = _code_block("spec.py", ROOT / "docs" / "reviewing-specs.md")
+
+    def check(case, code, failed, count=7):
+        # The in-process loader caches imports. Isolate each version as a CLI run would.
+        directory = tmp_path / case
+        directory.mkdir()
+        (directory / "spec.py").write_text(code)
+        report = _json("check", str(directory), "--strict", exit_code=int(bool(failed)))
+        assert not report["load_errors"]
+        assert len(report["scenarios"]) == count
+        assert {s["id"] for s in report["scenarios"] if not s["passed"]} == failed
+
+    check("original", source, set())
+    result = runner.invoke(app, ["refs", "--actions", "CAPACITY", "-p", str(tmp_path / "original")])
+    assert result.exit_code == 0, result.output
+    assert {row["id"] for row in json.loads(result.output)["actions"]} == {"desk_sale", "web_sale"}
+    higher = source.replace("CAPACITY = 3", "CAPACITY = 4")
+    check("higher", higher, {"desk_full", "web_full"})
+    moving = higher.replace('("full", 2,', '("full", CAPACITY - 1,')
+    assert moving != higher
+    check("moving", moving, set())
+    missing_guard = source.replace("[Seats.desk_open, free_seat]", "[Seats.desk_open]")
+    check("missing", missing_guard, {"desk_full"})
+    check(
+        "blocked",
+        source.replace("[Seats.held > 0]", "[Seats.held > 0, free_seat]"),
+        {"convert_full"},
+    )
+    masked = missing_guard.replace('("full", 2, True,', '("full", 2, False,')
+    check("masked", masked, set())
+    bypass = source.replace("pre=[free_seat]", "pre=[]")
+    check("bypass", bypass, {"web_full"})
+    untested = bypass.replace(
+        "scenarios=[*sales, convert_full]",
+        'scenarios=[s for s in sales if s.id != "web_full"] + [convert_full]',
+    )
+    check("untested", untested, set(), count=6)

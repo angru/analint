@@ -36,6 +36,7 @@ and read its counterexample.
 | Look up a declaration or semantic rule | [DSL reference](dsl.md) |
 | Run checks, inspect a model or read JSON | [CLI reference](cli.md) |
 | Give a coding agent the workflow or connect MCP | [For AI agents](agents.md) |
+| Check whether a passing spec captures the requirement | [Reviewing a specification](reviewing-specs.md) |
 | Learn from a larger working model | [Examples gallery](examples.md) |
 
 ## What the checker establishes

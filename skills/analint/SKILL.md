@@ -11,6 +11,9 @@ valid from reading Python alone.
 Check the installed command's help for available options. A copied skill
 and the project's pinned CLI can be at different revisions.
 
+When authoring or reviewing a spec, use the [review guide](https://angru.github.io/analint/reviewing-specs/)
+to check whether a passing example could succeed for the wrong reason.
+
 ## Start by orienting
 
 1. Run `analint --version`. If unavailable, report that `analint` must be

@@ -446,7 +446,8 @@ def test_disable_only_writer_stays_out_of_the_other_process_slice():
     spec.invariants = [Invariant(a_x <= 2, id="x_bounded")]
     analysis = SliceAnalysis(spec)
     assert len(analysis.flags) == 1  # the code
-    piece = analysis.invariant_slice(spec.invariants[0])
+    roots, _ = build_canonical_initials(spec)
+    piece = analysis.invariant_slice(spec.invariants[0], roots)
     assert sorted(a.id for a in piece.actions) == ["a_spend", "issue"]
     assert _sliced_vs_whole(spec, query=Reachable(a_x == 2, id="x_reaches_2")) == ("PASS", "PASS")
 
@@ -481,9 +482,10 @@ def test_an_invariant_reading_a_flag_keeps_its_own_disablers_without_coupling_qu
     spec.invariants = [Invariant(Implies(a.x == 2, Not(session.code)), id="j")]
     analysis = SliceAnalysis(spec)
     assert len(analysis.flags) == 1  # an invariant may read it
-    query_piece = analysis.predicate_slice(a.x == 1)
+    roots, _ = build_canonical_initials(spec)
+    query_piece = analysis.predicate_slice(a.x == 1, initials=roots)
     assert "b_spend" not in {act.id for act in query_piece.actions}
-    inv_piece = analysis.invariant_slice(spec.invariants[0])
+    inv_piece = analysis.invariant_slice(spec.invariants[0], roots)
     assert "b_spend" in {act.id for act in inv_piece.actions}
 
 
@@ -598,7 +600,7 @@ def test_no_dead_end_reversible_disablers(monkeypatch, mode, status, finding, tr
     decided = {}
     if reduced_pass:
         # Seed the same graph a property without lock dependencies would use.
-        free = analysis.predicate_slice(query.goal)
+        free = analysis.predicate_slice(query.goal, initials=roots)
         shared, _ = explore_slice(analysis, free, roots, spec.max_states, {})
     actual = run_query(query, spec, {}, analysis=analysis, explorations=decided)
     reference = SliceAnalysis(spec)

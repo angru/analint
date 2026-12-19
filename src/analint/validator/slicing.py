@@ -319,11 +319,11 @@ def _scalar_guard(pred: Predicate) -> bool:
     )
 
 
-def _mode_guard_reads(pred: Predicate, var: Var, reads: set[Var]) -> bool:
+def _guard_reads(pred: Predicate, var: Var, reads: set[Var]) -> bool:
     # A positive conjunction can stop earlier when restricted. Only its
     # mode-dependent terms need to be total to preserve an accepted transition.
     if isinstance(pred, _And):
-        return all(_mode_guard_reads(term, var, reads) for term in pred.exprs)
+        return all(_guard_reads(term, var, reads) for term in pred.exprs)
     term_reads: set[Var] = set()
     _pred_vars(pred, term_reads)
     if var not in term_reads:
@@ -359,7 +359,7 @@ def _neutral_mode(
     switch_ids = {id(action) for action in writers}
     guards = [pred for action in readers if id(action) not in switch_ids for pred in action.pre]
     reads: set[Var] = set()
-    if not all(_mode_guard_reads(pred, var, reads) for pred in guards) or reads & unsafe_inputs:
+    if not all(_guard_reads(pred, var, reads) for pred in guards) or reads & unsafe_inputs:
         return None
     # Reverse the disable-only polarity: every mode comparison is at its
     # most permissive at the neutral member, under its surrounding connectives.
@@ -371,9 +371,23 @@ def _neutral_mode(
     return _NeutralMode(members, reads) if members else None
 
 
+@dataclass(frozen=True)
+class _Flag:
+    off: Any
+    guard_reads: set[Var]
+    needs_binary: bool
+
+    def safe_at(self, var: Var, root: dict) -> bool:
+        if self.needs_binary and not isinstance(_value(root, var), bool):
+            return False
+        return all(
+            read[0] in root and _plain_scalar(_value(root, read)) for read in self.guard_reads
+        )
+
+
 def _restriction_fields(
     spec: Spec, writers: dict[Var, list[Action]]
-) -> tuple[dict[Var, Any], dict[Var, _NeutralMode]]:
+) -> tuple[dict[Var, _Flag], dict[Var, _NeutralMode]]:
     """Fields that some writers only ever switch *off* — to a constant value
     that can only disable what reads it (a spent one-time code, a closed
     profile), plus enum modes that can stay at the neutral value of a root.
@@ -423,7 +437,7 @@ def _restriction_fields(
         for var in reads & candidates:
             readers.setdefault(var, []).append(action)
 
-    flags: dict[Var, Any] = {}
+    flags: dict[Var, _Flag] = {}
     modes: dict[Var, _NeutralMode] = {}
     unsafe_inputs = nonconstant | {
         var for var, values in writes.items() if not all(map(_plain_scalar, values))
@@ -440,28 +454,37 @@ def _restriction_fields(
         for off in sorted(set(values), key=repr):
             if is_lifecycle and set(values) != {off}:
                 continue
-            if _flag_reads_are_safe(readers.get(var, ()), var, off):
-                flags[var] = off
+            flag = _restriction_flag(readers.get(var, ()), var, off, values)
+            if flag is not None and not flag.guard_reads & unsafe_inputs:
+                flags[var] = flag
                 break
     return flags, modes
 
 
-def _flag_reads_are_safe(actions: Iterable[Action], var: Var, off: Any) -> bool:
+def _restriction_flag(
+    actions: Iterable[Action], var: Var, off: Any, values: list[Any]
+) -> _Flag | None:
+    reads: set[Var] = set()
+    needs_binary = False
     for action in actions:
+        # Preserving truth alone is insufficient: disabling a flag may expose
+        # an error in a short-circuited branch of an otherwise monotone guard.
+        if not all(_guard_reads(pred, var, reads) for pred in action.pre):
+            return None
         if all(_antitone(pred, var, off) for pred in action.pre):
             continue
-        # a two-valued flag may be switched back on by an action doing only
-        # that: from a state where the full model has it off, it is a stutter
-        enabler = (
-            isinstance(off, bool)
+        # Re-enabling is a stutter only for a genuinely binary flag. Check
+        # every write here and each concrete initial value at slice selection.
+        if not (
+            all(isinstance(value, bool) for value in values)
             and len(action.effect) == 1
             and isinstance(action.effect[0], Set)
             and (_target_key(action.effect[0]), action.effect[0].field.field_name) == var
             and action.effect[0].value is (not off)
-        )
-        if not enabler:
-            return False
-    return True
+        ):
+            return None
+        needs_binary = True
+    return _Flag(off, reads, needs_binary)
 
 
 def _flag_guard_is_safe(pred: Any, var: Var, contexts: list[dict]) -> bool:
@@ -581,13 +604,13 @@ class SliceAnalysis:
         self.covered: dict[
             tuple, tuple[dict, list[dict]]
         ] = {}  # (roots, budget, action identities)
-        self._action_slices: dict[int, Slice] = {}
+        self._action_slices: dict[tuple[int, frozenset[Var]], Slice] = {}
         self.sliceable = True
         self.action_vars: dict[int, set[Var]] = {}
         self.lock_vars: dict[int, set[Var]] = {}
         self.writers: dict[Var, list[Action]] = {}
         self.inv_vars: dict[int, set[Var]] = {}
-        self.flags: dict[Var, bool] = {}
+        self.flags: dict[Var, _Flag] = {}
         self.disablers: dict[Var, set[int]] = {}
         self.neutral_modes: dict[Var, _NeutralMode] = {}
         try:
@@ -627,9 +650,9 @@ class SliceAnalysis:
                     for e in action.effect
                     if isinstance(e, Set)
                     and (_target_key(e), e.field.field_name) == var
-                    and e.value == off
+                    and e.value == flag.off
                 }
-                for var, off in self.flags.items()
+                for var, flag in self.flags.items()
             }
         except _Unsliceable:
             self.sliceable = False
@@ -642,12 +665,21 @@ class SliceAnalysis:
         reasons = self.reasons[id(prop)] = SliceReasons()
         return reasons
 
+    def _required_flags(self, initials: list[dict] | None) -> frozenset[Var]:
+        """Retain writers unless the reduction holds for every actual root."""
+        return frozenset(
+            var
+            for var, flag in self.flags.items()
+            if not initials or not all(flag.safe_at(var, root) for root in initials)
+        )
+
     def predicate_slice(
         self,
         *predicates: Any,
         locks: bool = False,
         reasons: SliceReasons | None = None,
-        safety_roots: list[dict] | None = None,
+        initials: list[dict] | None = None,
+        reduce_modes: bool = False,
     ) -> Slice:
         if not self.sliceable:
             return self.whole
@@ -659,9 +691,14 @@ class SliceAnalysis:
             return self.whole
         # a flag the property itself reads keeps every writer: switching it
         # off is then an observable change, not just a disabled guard
-        keep = frozenset(seed & self.flags.keys())
+        keep = self._required_flags(initials) | (seed & self.flags.keys())
         return self._close(
-            seed, (), locks=locks, keep=keep, reasons=reasons, safety_roots=safety_roots
+            seed,
+            (),
+            locks=locks,
+            keep=keep,
+            reasons=reasons,
+            safety_roots=initials if reduce_modes else None,
         )
 
     def query_slice(
@@ -677,10 +714,12 @@ class SliceAnalysis:
         if isinstance(query, NoDeadEnd):
             preds = (query.goal,) if query.where is None else (query.goal, query.where)
             return self.predicate_slice(*preds, locks=True, reasons=reasons)
-        safety_roots = (
-            initials if reduce_modes and isinstance(query, (Unreachable, AlwaysHolds)) else None
+        piece = self.predicate_slice(
+            query.predicate,
+            reasons=reasons,
+            initials=initials,
+            reduce_modes=reduce_modes and isinstance(query, (Unreachable, AlwaysHolds)),
         )
-        piece = self.predicate_slice(query.predicate, reasons=reasons, safety_roots=safety_roots)
         if isinstance(query, Reachable) and self._varying_omitted_locks(piece, initials):
             return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
         return piece
@@ -711,7 +750,7 @@ class SliceAnalysis:
         if not self.sliceable:
             return self.whole
         seed = set(self.inv_vars[id(inv)])
-        keep = frozenset(seed & self.flags.keys())  # the invariant reads them
+        keep = self._required_flags(initials) | (seed & self.flags.keys())
         # no invariant inside: invariants over the same variables share one
         # exploration, and each invariant is checked over its states
         return self._close(seed, (), keep=keep, reasons=reasons, safety_roots=initials)
@@ -725,7 +764,8 @@ class SliceAnalysis:
         if not self.sliceable:
             return self.whole
         key = id(action)
-        piece = self._action_slices.get(key)
+        required = self._required_flags(initials)
+        piece = self._action_slices.get((key, required))
         if piece is None:
             seed = set(self.action_vars[key])
             # A flag's enabler can need the off state before it can fire.
@@ -734,11 +774,11 @@ class SliceAnalysis:
             # ordinary consumers retain the disable-only optimization.
             keep = frozenset(
                 var
-                for var, off in self.flags.items()
-                if var in seed and any(not _antitone(pred, var, off) for pred in action.pre)
+                for var, flag in self.flags.items()
+                if var in seed and any(not _antitone(pred, var, flag.off) for pred in action.pre)
             )
-            piece = self._close(seed, (action,), keep=keep)
-            self._action_slices[key] = piece
+            piece = self._close(seed, (action,), keep=keep | required)
+            self._action_slices[key, required] = piece
         if initials is not None and self._varying_omitted_locks(piece, initials):
             return self._close(self.action_vars[key] | self.lock_vars[key], (action,), locks=True)
         return piece
@@ -772,11 +812,11 @@ class SliceAnalysis:
         if write is None:
             return None
         var, value = write
-        off = self.flags[var]
+        off = self.flags[var].off
         if value is off or not all(_value(ctx, var) is off for ctx in initials):
             return None
         narrow = self._close({var}, (action,))
-        wide = self.action_slice(action)
+        wide = self.action_slice(action, initials)
         return (
             narrow
             if narrow.key != wide.key and not self._varying_omitted_locks(narrow, initials)
@@ -796,7 +836,8 @@ class SliceAnalysis:
         effect = action.effect[0]
         var = (_target_key(effect), effect.field.field_name)
         if (
-            isinstance(self.flags.get(var), bool)
+            var in self.flags
+            and isinstance(self.flags[var].off, bool)
             and isinstance(effect.value, bool)
             and self.action_vars[id(action)] == {var}
         ):
@@ -819,7 +860,7 @@ class SliceAnalysis:
         and the goal cannot observe the restoration.
         """
         if free is None:
-            free = self.predicate_slice(goal)
+            free = self.predicate_slice(goal, initials=initials)
         if free.vars is None or free.vars != full.vars:
             return None
         kept = {id(action) for action in free.actions}
@@ -830,7 +871,7 @@ class SliceAnalysis:
             if write is None:
                 return None
             var, value = write
-            if value is not self.flags[var]:
+            if value is not self.flags[var].off:
                 return None
             flags.add(var)
         if not flags or not all(self._can_restore(var, free, initials) for var in flags):
@@ -845,7 +886,7 @@ class SliceAnalysis:
             or not all(isinstance(_value(ctx, var), bool) for ctx in initials)
         ):
             return False
-        off = self.flags[var]
+        off = self.flags[var].off
         contexts = []
         for value in (off, not off):
             entity = copy(initials[0][key])

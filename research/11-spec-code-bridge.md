@@ -1,5 +1,8 @@
 # Мост спека↔код: пересмотр (якоря отклонены)
 
+> **Update (2026-12-19):** Specs do not name services, so the `Service(implements=[...])` layer is not planned.
+> See [research/38](38-linking-specs-to-implementations.md).
+
 Статус: ревизия решения из research/08 §6.1 и ROADMAP v1.1 по итогам
 обсуждения. Якоря `@implements("action-id")` в коде сервисов — **отклонены**.
 

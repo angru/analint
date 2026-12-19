@@ -105,3 +105,6 @@ executable traces и реальные внешние модели.
   It complements rather than replaces the versioned CLI/MCP contracts; plugins
   are deferred until marketplace distribution or automatic MCP configuration
   has a concrete consumer.
+- Linking specs to services (research/38) is deferred. The spec stays free of service
+  names; links would live in service repositories and be kept current by an agent job
+  outside analint.

@@ -97,3 +97,32 @@ def test_disabling_flag_exposes_error_in_short_circuit_guard(connective, fast):
             f.code == "transition.evaluation_error" and f.location == "action:faulty"
             for f in result.exploration_findings
         )
+
+
+def test_binary_root_with_nonbinary_intermediate_value():
+    class Gate(Entity):
+        flag: bool | int = False
+        started: bool = False
+        done: bool = False
+
+    off = False
+    spec = Spec(
+        id="g",
+        name="Gate",
+        actions=[
+            Action(id="start", effect=[Set(Gate.flag, 2), Set(Gate.started, True)]),
+            Action(id="reset", effect=[Set(Gate.flag, off)]),
+            Action(
+                id="enable", pre=[Gate.flag == off, Gate.started], effect=[Set(Gate.flag, True)]
+            ),
+            Action(
+                id="finish",
+                pre=[Gate.flag == (not off), Gate.started],
+                effect=[Set(Gate.done, True)],
+            ),
+        ],
+        queries=[Reachable(Gate.done, id="can")],
+    )
+    for options in ({"sliced": False}, {"fast": False}, {"fast": True}):
+        (result,) = validate_spec(spec, **options).query_results
+        assert result.trace == ["start", "reset", "enable", "finish"]

@@ -120,6 +120,9 @@ From 0.10.0, inspect `model.shared_example_boundary` and
 `model.shared_example_constant` in full JSON. A check using the rule's own
 constant can keep passing when the rule changes. Include a fixed input and
 expected result from the source requirement.
+For schedules, check both sides of each cutoff and supply explicit weekdays.
+If a table generates example IDs from a shared value, compare `show` inventories
+before and after a change. The number of examples can stay the same while IDs move.
 
 When supported, use `--explain-invariants` to inspect missing inputs on
 selected scenarios or flows. Compact v2 reports contain `selection.counts`.

@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Shared example hints now follow literal arithmetic such as `22 * 60`,
+  field equality and inequality checks, and positional expressions supplied
+  to action helpers. The findings remain informational under `--strict`.
+
 ## [0.12.0] — 2026-12-19
 
 ### Added

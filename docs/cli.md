@@ -626,11 +626,17 @@ This priority is a heuristic. A single shared sample can still hide a change,
 and an independent check can protect a paired boundary. Selecting only one
 side of a pair may change its code. Use both codes to find all references.
 
-The scan looks for module-level numeric literals used directly in ordered
-comparisons or as values of Set, Add and Subtract, including in named
-predicates and helpers. It follows common fixture declarations and literal
-tables in scenarios and flows. It can miss dynamic Python, computed constants
-and indirect references. An in-memory Spec has no source scan.
+The scan follows module-level numbers, including arithmetic on literals such
+as `CUTOFF = 22 * 60`. It matches references to the same declaration in ordered
+comparisons, field comparisons like `Calendar.day == FRIDAY` or
+`Calendar.day != FRIDAY`, and values of Set, Add and Subtract. Comparing two
+bare names for equality, such as a parameter and a domain member, does not
+trigger a hint.
+
+Named predicates, positional expressions passed to action helpers, common
+fixtures and literal example tables are supported. Dynamic Python, function
+results and indirect references can still be missed. An in-memory Spec has
+no source scan.
 
 ## show
 

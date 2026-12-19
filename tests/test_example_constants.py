@@ -270,3 +270,70 @@ spec = Spec(id="sample",name="Sample",entities=[Account],actions=[archive],scena
     assert scoped.exit_code == 0
     assert "MINIMUM" in scoped.output and "MAXIMUM" in scoped.output
     assert "REVIEW" not in scoped.output
+
+
+def test_literal_arithmetic_pairs_with_neighbor_without_folding_another_binding(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+CUTOFF = 22 * 60
+OTHER = 1320
+BEFORE = CUTOFF - 1
+at_limit = Account.age >= CUTOFF
+review = Action(effect=[Set(Account.age, 1)], pre=[at_limit])
+due = Scenario(action=review, given=[Account(age=CUTOFF)])
+early = Scenario(action=review, given=[Account(age=BEFORE)], expected=Expect.FAIL)
+fixed = Scenario(action=review, given=[Account(age=OTHER)])
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[review],scenarios=[due,early,fixed])
+"""
+    )
+    [pair] = _hints(path)
+    assert pair["code"] == Code.SHARED_EXAMPLE_BOUNDARY
+    assert pair["message"].startswith("CUTOFF is shared by due and review")
+    assert "-1 in early" in pair["message"]
+    assert _hints(path, scenario_ids=["fixed"]) == []
+
+
+def test_field_equality_in_a_positional_action_expression_tracks_table_rows(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+from analint import If
+
+def record(amount):
+    return Action(effect=[Set(Account.age, amount)])
+
+special = LIMIT == Account.age
+amount = If(special, 10, 5)
+review = record(amount)
+samples = [
+    Scenario(id=label, action=review, given=[Account(age=age)], then=[Account.age == result])
+    for label, age, result in [("moving", LIMIT, 10), ("fixed", 3, 10)]
+]
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[review],scenarios=samples)
+"""
+    )
+    [hint] = _hints(path)
+    assert hint["code"] == Code.SHARED_EXAMPLE_CONSTANT
+    assert hint["message"].startswith("LIMIT is shared by moving and review")
+    assert _hints(path, scenario_ids=["fixed"]) == []
+
+
+def test_field_comparisons_ignore_bare_parameter_choices_and_metadata(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+choice = Param("choice", LIMIT, 7)
+review = Action(params=[choice], pre=[choice == LIMIT], explore_pre=[Account.age == LIMIT])
+selected = Scenario(action=review.bind(choice=LIMIT), given=[Account(age=LIMIT)])
+other = Action(pre=[Account.age != LIMIT])
+denied = Scenario(action=other, given=[Account(age=LIMIT)], expected=Expect.FAIL)
+spec = Spec(id="sample",name="Sample",entities=[Account],actions=[review,other],scenarios=[selected,denied])
+"""
+    )
+    assert _hints(path, scenario_ids=["selected"]) == []
+    [hint] = _hints(path)
+    assert hint["message"].startswith("LIMIT is shared by denied and other")

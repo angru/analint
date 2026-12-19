@@ -165,7 +165,7 @@ def test_mcp_matches_cli(spec):
     from analint.mcp_server import build_server
 
     response = asyncio.run(build_server().call_tool("impact", {"base": "main", "path": str(spec)}))
-    assert json.loads(response[0].text) == _cli(spec)
+    assert json.loads(response.content[0].text) == _cli(spec)
 
 
 def test_standalone_entry_and_bad_historical_source(tmp_path):

@@ -98,7 +98,7 @@ def test_long_lived_stdio_session_observes_edits(tmp_path, packaged):
 
             async def call(tool_name, **kwargs):
                 response = await session.call_tool(tool_name, {"path": str(entry), **kwargs})
-                assert not response.isError, response
+                assert not response.is_error, response
                 return json.loads(response.content[0].text)
 
             assert (await call("check"))["verdict"] == "PASS"

@@ -360,9 +360,13 @@ def _has_boolean_value(model: _Model, operand: Any, seen: set | None = None) -> 
                     value = effect.value if isinstance(effect, Set) else effect.amount
                     if _has_boolean_value(model, value, seen):
                         return True
-                elif isinstance(effect, Create) and effect.target == key and name in effect.fields:
-                    if _has_boolean_value(model, effect.fields[name], seen):
-                        return True
+                elif (
+                    isinstance(effect, Create)
+                    and effect.target == key
+                    and name in effect.fields
+                    and _has_boolean_value(model, effect.fields[name], seen)
+                ):
+                    return True
     return False
 
 

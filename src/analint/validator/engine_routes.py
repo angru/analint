@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import tomllib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,7 +34,7 @@ stock_deadline: ContextVar[float | None] = ContextVar("stock_deadline", default=
 
 
 @contextmanager
-def stock_time_limit(route: Route | None, *, elapsed_ms: float = 0.0) -> Iterator[None]:
+def stock_time_limit(route: Route | None, *, elapsed_ms: float = 0.0) -> Generator[None]:
     seconds = route.stock_seconds if route is not None else None
     if seconds is None:
         yield

@@ -74,7 +74,7 @@ ARITHMETIC = {
     _MulExpr: _multiply,
     _FloorDivExpr: floor_divide,
 }
-COMPARE = {
+COMPARE: dict[type, Callable[[Any, Any], Any]] = {
     _Eq: operator.eq,
     _Ne: operator.ne,
     _Gt: operator.gt,

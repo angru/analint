@@ -124,7 +124,7 @@ async def check_mcp(tutorial: Path, identity: Path, hypothesis: Path) -> None:
 
         async def call(name: str, arguments: dict) -> dict:
             result = await session.call_tool(name, arguments)
-            require(not result.isError, f"MCP {name} failed: {result}")
+            require(not result.is_error, f"MCP {name} failed: {result}")
             return json.loads(result.content[0].text)
 
         for extra, expected in [

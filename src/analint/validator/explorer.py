@@ -778,6 +778,7 @@ def explore(
     """BFS from ``initial_ctxs``. ``root_numbers`` keeps the 1-based labels of a
     subset of a larger root set (slices). A pure function of its arguments, so
     an exploration store may memoise it."""
+    options: dict[str, Any] = {} if projection is None else {"projection": projection}
     if _STORE is not None:
         # The disk format always contains the complete edge stream.
         exp = _STORE.explore(
@@ -786,7 +787,7 @@ def explore(
             initial_ctxs,
             max_states,
             root_numbers,
-            **({"projection": projection} if projection is not None else {}),
+            **options,
         )
         if not store_edges:
             exp.discard_edges()
@@ -797,7 +798,7 @@ def explore(
         max_states,
         root_numbers,
         store_edges,
-        **({"projection": projection} if projection is not None else {}),
+        **options,
     )
 
 

@@ -121,7 +121,7 @@ def test_mcp_tool_follows_edits_without_executing_the_package(book):
         result = await server.call_tool(
             "refs", {"target": "result", "path": str(book), "to": "LIMIT"}
         )
-        return json.loads(result[0].text)
+        return json.loads(result.content[0].text)
 
     assert asyncio.run(lookup()) == cli(book, "result", "--to", "LIMIT")
     (book / "orders.py").write_text("from .domain import threshold\ncheck = True\n")

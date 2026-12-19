@@ -1,6 +1,6 @@
 """Identity-based preparation shared by the phases of one model check."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
@@ -12,7 +12,7 @@ class ModelMemo:
         self.entries: dict[Callable, dict[int | tuple[int, ...], tuple[tuple, Any]]] = {}
 
     @contextmanager
-    def activate(self) -> Iterator[None]:
+    def activate(self) -> Generator[None]:
         token = _active.set(self)
         try:
             yield

@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-19
+
 ### Added
 
 - `refs --actions NAME` and MCP `refs(actions=true)` follow a source declaration

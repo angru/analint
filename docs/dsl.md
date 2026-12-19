@@ -5,6 +5,15 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.14.0
+
+No DSL changes are required. Rerun checks that use flags, especially when
+a flag can take a third value or a guard can short-circuit an expression.
+Slicing now preserves more transitions in these cases. Check changed
+verdicts against `check --no-fast --no-slice` on a small model.
+Use [`refs --actions`](cli.md#trace-a-rule-to-registered-actions-and-examples)
+on a trusted specification to find the actions and examples linked to a rule.
+
 ## Migrating to 0.13.0
 
 Existing specifications and route locks work unchanged. The

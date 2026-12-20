@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-20
+
 ### Added
 
 - Passing invariants and queries now show which actions in their slice never

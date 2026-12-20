@@ -53,9 +53,9 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.14.1**. See how `refs --actions` traces
+The checkout targets **0.15.0**. See how `refs --actions` traces
 [shared rules to actions and examples](https://angru.github.io/analint/cli/#trace-a-rule-to-registered-actions-and-examples)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0141).
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0150).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -829,7 +829,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.14.1**. The engine and CLI have regression and backend
+This checkout targets **0.15.0**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

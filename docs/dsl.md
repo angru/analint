@@ -5,6 +5,17 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.15.0
+
+Existing specifications and engine locks work unchanged. JSON consumers
+should accept an optional [`never_fired` field](cli.md#actions-that-never-fired)
+on passing invariants and queries. The field groups action IDs by starting
+states. It leaves the verdict and `--strict` behavior unchanged.
+
+`refs` and `impact` can now show additional dependencies through simple
+module-level `for` loops. Refresh any saved source reports and the
+[agent skill](agents.md#agent-skill-recommended) used for review.
+
 ## Migrating to 0.14.1
 
 Existing specifications and route locks work unchanged. Check the

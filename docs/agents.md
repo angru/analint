@@ -64,6 +64,37 @@ For an external observation, document who supplied it, what it covers and
 when it was taken. Test whether a later action makes the observation stale.
 An empty list of writers alone cannot establish that an input is external.
 
+## Review each changed action
+
+Write a multi-step flow for each changed action, even after a full PASS.
+Start one step earlier. Try closing, archiving or cancelling the surrounding
+object in between. Exercise the changed action and check whether the client
+can still exit. Keep the normal path too.
+
+Report a broken invariant with its trace **before editing the invariant**.
+If the requested behavior replaces the rule, confirm the replacement with
+the owner unless it was explicitly authorized. For example, allowing late
+refunds could produce this report:
+
+> With the supplied error flag set, `send → close → refund` leaves 10 in a
+> closed account. This violates `closed_is_empty`. The original check passed
+> with the flag off. Should refunds reopen the account or be refused?
+> Weakened checks — none.
+
+### Finish with evidence
+
+Use `analint impact --base main` and the source diff as a checklist. Report
+the tested flows, verdict and any unresolved conflicts. List every weakened
+or removed invariant, query, `ensures` or expected result, including any
+tightening of `explore_pre` or `explore_states` that narrows the search.
+Give the old rule, the new rule and the reason for each change. Explicitly
+say when none were weakened. For example, after an approved exception:
+
+> Weakened check — `closed_is_empty` previously required zero balance on
+> every closed account. It now exempts accounts awaiting refund settlement
+> because the owner approved that exception. The original trace still
+> reaches a positive balance.
+
 ## MCP server (optional)
 
 For clients that prefer typed tool discovery over a shell, the same core is

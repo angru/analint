@@ -124,6 +124,11 @@ by the entry. Reuse those loaded objects rather than recreating their classes.
    but unlisted object is not part of the model: `check` reports it as a
    `defined in the spec modules but is not part of the model` warning, and it
    silently changes nothing.
+   For **each changed action**, write a multi-step flow. Start before it,
+   try closing, archiving or cancelling the surrounding object in between,
+   then test the action and a way out. A full PASS can miss the whole path.
+   Report a broken invariant with its trace **before editing it**. Confirm
+   the replacement rule with the owner unless already explicitly approved.
 5. Review source changes against a local Git revision when available.
    Inspect lost references alongside unchanged consumers. Independent copies
    may have no shared reference. Keep boundary examples independent of the
@@ -273,6 +278,9 @@ Summarize:
 - what model behavior changed;
 - which declaration changed, where it is used and which paths were checked;
 - added or removed IDs and any previously distinct examples that now match;
+- every weakened or removed check (invariant, query, `ensures`, expected
+  result, tighter `explore_pre` or `explore_states`). Use `impact --base`
+  and the diff to give the old rule, new rule and reason, or say “None”;
 - the final `check` verdict;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.

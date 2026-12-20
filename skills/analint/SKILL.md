@@ -58,6 +58,11 @@ For action reports with `enabled_checks`, distinguish availability probes from
 `invocations` and `expected_refusals`. Check `impact.comparison_review` when
 available for one-sided edits to similar preconditions. Review each hint in context.
 
+Trace each proposed input to its origin. If an earlier action establishes
+the same fact for the same object and period, read its state and test both
+success and refusal in flows. For an external snapshot, document its cutoff
+and check which later actions can invalidate it.
+
 Before adding a rule, find its existing definition. Start with the Python
 binding for the action or a named condition in its source. If
 `analint refs --help` lists `--source`, use the source graph.

@@ -45,6 +45,22 @@ pip install analint        # or: uv add analint
 Then drive it in plain language — *"use analint to check this spec before
 editing"* — and the skill supplies the workflow.
 
+## Trace the origin of each input
+
+Before adding a flag to `given`, ask which action can establish or invalidate
+that fact. Use `analint refs Entity.field -p PATH` to find writers and readers.
+Check that they refer to the same object and time period.
+
+For example, if dispatch requires payment, read the order's payment status.
+A separate `payment_confirmed=True` in the shipping fixture can let dispatch
+succeed after payment fails. Exercise both paths in a `Flow` from an unpaid
+order. A successful payment should allow dispatch. A refused payment should
+leave dispatch unavailable when all other requirements are met.
+
+For an external observation, document who supplied it, what it covers and
+when it was taken. Test whether a later action makes the observation stale.
+An empty list of writers alone cannot establish that an input is external.
+
 ## MCP server (optional)
 
 For clients that prefer typed tool discovery over a shell, the same core is

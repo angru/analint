@@ -18,7 +18,7 @@ from pathlib import Path
 from types import ModuleType
 
 from analint.models.action import Action
-from analint.models.entity import Entity
+from analint.models.entity import Entity, Field, FieldDescriptor
 from analint.models.flow import Flow, step_action
 from analint.models.scenario import Scenario
 from analint.reporter.base import Code, Finding, Severity
@@ -51,7 +51,11 @@ class _Binding:
     value: object
 
 
-def _index(modules: list[ModuleType], root: Path) -> dict[Symbol, _Binding]:
+type Defaults = dict[tuple[Symbol, str], tuple[Symbol, Site]]
+
+
+def _index(modules: list[ModuleType], root: Path) -> tuple[dict[Symbol, _Binding], Defaults]:
+    classes = []
     result = {}
     for module in modules:
         filename = vars(module).get("__file__")
@@ -79,13 +83,53 @@ def _index(modules: list[ModuleType], root: Path) -> dict[Symbol, _Binding]:
                     pass
                 case ast.AnnAssign(target=ast.Name(id=name), value=value) if value:
                     pass
+                case ast.ClassDef(name=name):
+                    source.imports.pop(name, None)
+                    cls = vars(module).get(name)
+                    if isinstance(cls, type) and issubclass(cls, Entity):
+                        classes.append((source, stmt, cls))
+                    continue
                 case ast.FunctionDef(name=name):
                     value = stmt
                 case _:
                     continue
             source.imports.pop(name, None)
             result[module.__name__, name] = _Binding(name, source, value, vars(module).get(name))
-    return result
+    defaults: Defaults = {}
+    for source, declaration, cls in classes:
+        entity = source.module.__name__, declaration.name
+        for name, expr in _field_defaults(source, declaration, cls):
+            if (key := source.ref(expr)) and (symbol := _constant(result, key)):
+                defaults[entity, name] = symbol, (source.path, expr.lineno)
+    return result, defaults
+
+
+def _field_defaults(
+    source: _Source, declaration: ast.ClassDef, cls: type
+) -> Iterator[tuple[str, ast.expr]]:
+    """Read annotated defaults without guessing what a custom field factory does."""
+    for field in declaration.body:
+        if not isinstance(field, ast.AnnAssign) or not isinstance(field.target, ast.Name):
+            continue
+        name, expr = field.target.id, field.value
+        desc = vars(cls).get(name)
+        if not isinstance(desc, FieldDescriptor) or type(desc.default) not in (int, float):
+            continue
+        if isinstance(expr, ast.Call):
+            if (
+                not isinstance(expr.func, ast.Name)
+                or vars(source.module).get(expr.func.id) is not Field
+            ):
+                continue
+            expr = (
+                expr.args[0]
+                if expr.args
+                else next((k.value for k in expr.keywords if k.arg == "default"), None)
+            )
+        if isinstance(expr, ast.Name) and expr.id in vars(cls):
+            continue  # A class-local name can shadow the module constant.
+        if expr:
+            yield name, expr
 
 
 def _literal_number(node: ast.AST) -> bool:
@@ -133,22 +177,22 @@ def _references(source: _Source, node: ast.AST) -> Iterator[tuple[Symbol, ast.ex
             yield symbol, n
 
 
-def _rule_operands(node: ast.AST) -> Iterator[ast.expr]:
+def _rule_operands(node: ast.AST) -> Iterator[tuple[ast.expr, ast.expr | None]]:
     """Numeric comparisons and direct values assigned by effects."""
     for term in ast.walk(node):
         if isinstance(term, ast.Compare):
             left = term.left
             for op, right in zip(term.ops, term.comparators, strict=True):
                 if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
-                    yield left
-                    yield right
+                    yield left, right
+                    yield right, left
                 elif isinstance(op, (ast.Eq, ast.NotEq)):
                     # Match field selectors such as Calendar.day == FRIDAY.
                     # Bare parameter comparisons often select a domain member.
                     if isinstance(left, ast.Attribute):
-                        yield right
+                        yield right, left
                     if isinstance(right, ast.Attribute):
-                        yield left
+                        yield left, right
                 left = right
         if (
             isinstance(term, ast.Call)
@@ -156,10 +200,20 @@ def _rule_operands(node: ast.AST) -> Iterator[ast.expr]:
             and term.func.id in {"Set", "Add", "Subtract"}
             and len(term.args) == 2
         ):
-            yield term.args[1]
+            yield term.args[1], None
 
 
-def _limits(index: dict[Symbol, _Binding], binding: _Binding) -> dict[Symbol, Site]:
+@dataclass(frozen=True, order=True)
+class _Comparison:
+    entity: Symbol
+    field: str
+    threshold: str
+    default_site: Site
+
+
+def _limits(
+    index: dict[Symbol, _Binding], binding: _Binding, defaults: Defaults
+) -> dict[tuple[Symbol, _Comparison | None], Site]:
     """Follow predicates and helper calls used in the action's checks."""
     result = {}
     seen = set()
@@ -172,17 +226,30 @@ def _limits(index: dict[Symbol, _Binding], binding: _Binding) -> dict[Symbol, Si
             parts = [
                 kw.value
                 for kw in node.keywords
-                if kw.arg in {"pre", "post", "ensures", "where", "effect"}
+                if kw.arg in {"pre", "post", "ensures", "where", "effect", "emits"}
             ]
             node = ast.List(elts=[*node.args, *parts], ctx=ast.Load())
-        operands = set(_rule_operands(node))
-        for sym, ref in _references(source, node):
+        operands = dict(_rule_operands(node))
+        references = {ref: sym for sym, ref in _references(source, node)}
+        for ref, other in operands.items():
+            if (
+                isinstance(ref, ast.Attribute)
+                and isinstance(other, ast.Attribute)
+                and (entity := references.get(ref.value))
+                and (entity, ref.attr) in defaults
+                and references.get(other.value) == entity
+                and ref.attr != other.attr
+            ):
+                symbol, site = defaults[entity, ref.attr]
+                comparison = _Comparison(entity, other.attr, ref.attr, site)
+                result.setdefault((symbol, comparison), (source.path, ref.lineno))
+        for ref, sym in references.items():
             dep = index.get(sym)
             if not dep or isinstance(dep.value, (Action, Scenario, Flow)):
                 continue
             if constant := _constant(index, sym):
                 if ref in operands:
-                    result.setdefault(constant, (source.path, ref.lineno))
+                    result.setdefault((constant, None), (source.path, ref.lineno))
             elif sym not in seen:
                 seen.add(sym)
                 todo.append(dep)
@@ -303,6 +370,60 @@ def _inputs(
     return result
 
 
+def _default_samples(
+    index: dict[Symbol, _Binding], source: _Source, node: ast.expr, symbol: Symbol, cmp: _Comparison
+) -> set[Sample]:
+    """Match only the other side of a field comparison in the same given instance."""
+    row = {}
+    if isinstance(node, ast.ListComp):
+        for gen in node.generators:
+            if isinstance(gen.target, ast.Name):
+                row[gen.target.id] = gen.iter
+            elif isinstance(gen.target, ast.Tuple) and isinstance(gen.iter, (ast.List, ast.Tuple)):
+                for key, value in zip(gen.target.elts, gen.iter.elts, strict=False):
+                    if isinstance(key, ast.Name):
+                        row[key.id] = value
+        node = node.elt
+    if not isinstance(node, ast.Call):
+        return set()
+    given = next((kw.value for kw in node.keywords if kw.arg == "given"), None)
+    if given is None:
+        return set()
+
+    def resolve(expr: ast.expr) -> ast.expr:
+        return row.get(expr.id, expr) if isinstance(expr, ast.Name) else expr
+
+    def preserves_default(expr: ast.expr) -> bool:
+        # A conditional **mapping is safe only when both branches omit the
+        # threshold or pass the very same binding. Never execute the condition.
+        if isinstance(expr, ast.IfExp):
+            return preserves_default(expr.body) and preserves_default(expr.orelse)
+        if not isinstance(expr, ast.Dict):
+            return False
+        for key, value in zip(expr.keys, expr.values, strict=True):
+            if not isinstance(key, ast.Constant):
+                return False
+            if key.value == cmp.threshold:
+                ref = source.ref(resolve(value))
+                if not ref or _constant(index, ref) != symbol:
+                    return False
+        return True
+
+    samples: set[Sample] = set()
+    for call in ast.walk(given):
+        if not isinstance(call, ast.Call) or source.ref(call.func) != cmp.entity:
+            continue
+        if any(
+            kw.arg == cmp.threshold or (kw.arg is None and not preserves_default(resolve(kw.value)))
+            for kw in call.keywords
+        ):
+            continue
+        for kw in call.keywords:
+            if kw.arg == cmp.field:
+                samples.update(_inputs(index, source, resolve(kw.value)).get(symbol, set()))
+    return samples
+
+
 def _owners(
     node: ast.expr,
     binding: _Binding,
@@ -346,14 +467,16 @@ def example_findings(
     selected = {id(example) for example in examples}
     if not selected or not modules:
         return []
-    index = _index(modules, root)
+    index, defaults = _index(modules, root)
     rules = {
         b.value.id: b
         for b in index.values()
         if isinstance(b.value, Action) and not b.value.family and isinstance(b.node, ast.Call)
     }
-    limits: dict[Symbol, dict[Symbol, Site]] = {}
-    matches: dict[Symbol, set[tuple[Symbol, str, int, Site, str]]] = defaultdict(set)
+    limits: dict[Symbol, dict[tuple[Symbol, _Comparison | None], Site]] = {}
+    matches: dict[Symbol, set[tuple[Symbol, str, int, Site, str, _Comparison | None]]] = (
+        defaultdict(set)
+    )
     for binding in index.values():
         for node, item in _examples(binding, selected, index):
             inputs = _inputs(index, binding.source, node)
@@ -362,27 +485,34 @@ def example_findings(
             for owner in _owners(node, binding, item, rules, index):
                 key = (owner.source.module.__name__, owner.name)
                 if key not in limits:
-                    limits[key] = _limits(index, owner)
-                for symbol in inputs.keys() & limits[key].keys():
-                    for base, offset, site in inputs[symbol]:
-                        matches[symbol].add((key, base, offset, site, item.id))
+                    limits[key] = _limits(index, owner, defaults)
+                for symbol, comparison in limits[key]:
+                    if symbol not in inputs:
+                        continue
+                    samples = (
+                        inputs[symbol]
+                        if comparison is None
+                        else _default_samples(index, binding.source, node, symbol, comparison)
+                    )
+                    for base, offset, site in samples:
+                        matches[symbol].add((key, base, offset, site, item.id, comparison))
 
     findings = []
     for symbol in sorted(matches):
         # The same constant may guard multiple actions. Only pair samples
         # belonging to the same action family or derived observation.
-        uses = sorted(matches[symbol])
+        uses = sorted(matches[symbol], key=lambda x: (x[:-1], x[-1] is not None, x[-1]))
         anchors = {}
-        for owner, base, offset, site, example in uses:
+        for owner, base, offset, site, example, comparison in uses:
             if base and offset == 0:
-                anchors.setdefault((owner, base), (site, example))
+                anchors.setdefault((owner, base, comparison), (site, example))
         code = Code.SHARED_EXAMPLE_CONSTANT
-        owner, _, _, (path, line), example = uses[0]
+        owner, _, _, (path, line), example, comparison = uses[0]
         advice = "Check for an independent example with a fixed value."
-        for key, base, offset, (other_path, other_line), other in uses:
-            if offset and (key, base) in anchors:
-                owner = key
-                (path, line), example = anchors[key, base]
+        for key, base, offset, (other_path, other_line), other, pair in uses:
+            if offset and (key, base, pair) in anchors:
+                owner, comparison = key, pair
+                (path, line), example = anchors[key, base, pair]
                 code = Code.SHARED_EXAMPLE_BOUNDARY
                 neighbor = other if other != example else "the same example"
                 advice = (
@@ -390,7 +520,14 @@ def example_findings(
                     "moves with it. Check both against fixed values."
                 )
                 break
-        rule_path, rule_line = limits[owner][symbol]
+        rule_path, rule_line = limits[owner][symbol, comparison]
+        if comparison:
+            path_default, line_default = comparison.default_site
+            advice = (
+                f"{comparison.entity[1]}.{comparison.threshold} defaults to {symbol[1]} "
+                f"({path_default}:{line_default}) and is compared with {comparison.field}. "
+                + advice
+            )
         findings.append(
             Finding(
                 Severity.INFO,

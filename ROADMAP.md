@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.14.0** preserves flag transitions that can change reachability or expose
-evaluation errors. `refs --actions` traces rules to registered actions and examples.
-[PyPI](https://pypi.org/project/analint/0.14.0/) · [Changelog](CHANGELOG.md)
+**0.14.1** flags examples that share a numeric threshold with a field default
+and follows comparisons in emitted events. The optional MCP server uses SDK 2.x.
+[PyPI](https://pypi.org/project/analint/0.14.1/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

@@ -7,9 +7,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.14.1] — 2026-12-20
+
+### Added
+
+- Shared example hints now follow comparisons in emitted events and flag
+  samples that use the same named number as the default of the field they
+  are compared against. Both hints remain informational under `--strict`.
+
 ### Changed
 
-- The `mcp` extra now requires mcp 2.x (`mcp>=2,<3`); mcp 1.x is no longer supported.
+- The optional `mcp` extra now requires MCP SDK 2.x (`mcp>=2,<3`). Projects
+  pinned to MCP SDK 1.x need to update their dependency constraints.
+
+### Security
+
+- Updated the locked versions of AnyIO, certifi, cryptography, PyJWT and
+  urllib3 for the MCP and documentation environments.
 
 ## [0.14.0] — 2026-12-19
 

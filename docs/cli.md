@@ -633,6 +633,19 @@ comparisons, field comparisons like `Calendar.day == FRIDAY` or
 bare names for equality, such as a parameter and a domain member, does not
 trigger a hint.
 
+The scan also follows comparisons in `emits` and checks numeric defaults when
+two fields on the same entity are compared. For example, suppose a rule tests
+`Parcel.weight <= Parcel.capacity` and `capacity` defaults to `CAP`. The inputs
+`Parcel(weight=CAP)` and `Parcel(weight=CAP + 1)` move with that default.
+If the requirement specifies a capacity of 12, use `Parcel(weight=12)` and
+`Parcel(weight=13)` to check it. Leave `capacity` unset so the examples exercise
+the default. Check a custom capacity in a separate example.
+
+This default check looks for the constructor in `given`, including literal
+table rows. It skips explicit threshold arguments and unknown `**` mappings.
+It reports a source dependency even if a later step replaces the field before
+the action reads it.
+
 Named predicates, positional expressions passed to action helpers, common
 fixtures and literal example tables are supported. Dynamic Python, function
 results and indirect references can still be missed. An in-memory Spec has

@@ -5,6 +5,16 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.14.1
+
+Existing specifications and route locks work unchanged. Check the
+[shared example hints](cli.md#shared-constants-in-examples) for thresholds
+supplied by field defaults or used in emitted events. These hints leave
+the verdict unchanged, including under `--strict`.
+
+The optional `analint[mcp]` extra requires the Python MCP SDK 2.x. Update
+any 1.x pin before upgrading and refresh your environment's lock file.
+
 ## Migrating to 0.14.0
 
 No DSL changes are required. Rerun checks that use flags, especially when

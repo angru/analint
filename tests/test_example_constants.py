@@ -337,3 +337,122 @@ spec = Spec(id="sample",name="Sample",entities=[Account],actions=[review,other],
     assert _hints(path, scenario_ids=["selected"]) == []
     [hint] = _hints(path)
     assert hint["message"].startswith("LIMIT is shared by denied and other")
+
+
+def test_table_samples_follow_a_field_default_in_an_emitted_decision(tmp_path):
+    pkg = tmp_path / "parcel_cases"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("")
+    (pkg / "rules.py").write_text("""from analint import Action, Entity, Event, Field, If
+
+CAP = 12
+
+class Parcel(Entity):
+    weight: int = 0
+    capacity: int = Field(CAP, ge=0)
+
+class Quote(Event):
+    cost: int
+
+fits = Parcel.weight <= Parcel.capacity
+quote = Quote(cost=If(fits, 1, 2))
+price = Action(emits=[quote])
+""")
+    path = pkg / "spec.py"
+    source = """from analint import Emitted, Flow, Spec
+from .rules import CAP as LIMIT, Parcel, Quote, price
+
+def packed(parcel):
+    return [parcel]
+
+cases = [
+    Flow(id=label, given=packed(Parcel(weight=weight,
+        **({"capacity": cap} if cap != LIMIT else {}))),
+        steps=[price, Emitted(Quote, cost=cost)])
+    for label, weight, cap, cost in [
+        ("at", LIMIT, LIMIT, 1),
+        ("over", LIMIT + 1, LIMIT, 2),
+        ("custom", LIMIT + 1, 20, 1),
+    ]
+]
+spec = Spec(id="sample",name="Sample",actions=[price],flows=cases)
+"""
+    path.write_text(source)
+    [hint] = _hints(pkg)
+    assert hint["code"] == Code.SHARED_EXAMPLE_BOUNDARY
+    assert hint["location"] == "spec.py:12"
+    assert "CAP is shared by at and price (rules.py:12)" in hint["message"]
+    assert "Parcel.capacity defaults to CAP (rules.py:7)" in hint["message"]
+    assert "+1 in over (spec.py:13)" in hint["message"]
+    assert _hints(pkg, checks=["custom"]) == []
+    [one] = _hints(pkg, checks=["over"])
+    assert one["code"] == Code.SHARED_EXAMPLE_CONSTANT
+    path.write_text(source.replace("LIMIT, LIMIT,", "12, LIMIT,").replace("LIMIT + 1,", "13,"))
+    assert _hints(pkg) == []
+
+
+def test_default_match_requires_the_compared_input_and_no_independent_override(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+OTHER = 3
+class Cart(Entity):
+    count: int = 0
+    limit: int = Field(default=LIMIT)
+    note: int = 0
+
+order = Action(pre=[Cart.limit >= Cart.count])
+moving = Scenario(action=order, given=[Cart(count=LIMIT)])
+fixed = Scenario(action=order, given=[Cart(count=OTHER)])
+override = Scenario(action=order, given=[Cart(count=LIMIT, limit=3)])
+unrelated = Scenario(action=order, given=[Cart(count=3, note=LIMIT)])
+expanded = Scenario(action=order, given=[Cart(count=LIMIT, **{"limit": 3})])
+spec = Spec(id="sample",name="Sample",actions=[order],
+            scenarios=[moving,fixed,override,unrelated,expanded])
+"""
+    )
+    [one] = _hints(path)
+    assert "Cart.limit defaults to LIMIT" in one["message"]
+    assert _hints(path, scenario_ids=["fixed", "override", "unrelated", "expanded"]) == []
+
+
+def test_one_default_used_by_different_comparisons_does_not_make_a_pair(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+class Box(Entity):
+    width: int = 0
+    height: int = 0
+    size: int = LIMIT
+
+pack = Action(pre=[Box.width <= Box.size, Box.height <= Box.size])
+wide = Scenario(action=pack, given=[Box(width=LIMIT)])
+tall = Scenario(action=pack, given=[Box(height=LIMIT-1)])
+spec = Spec(id="sample",name="Sample",actions=[pack],scenarios=[wide,tall])
+"""
+    )
+    [one] = _hints(path)
+    assert one["code"] == Code.SHARED_EXAMPLE_CONSTANT
+
+
+def test_field_constraints_and_opaque_factories_are_not_named_defaults(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        HEADER
+        + """
+def bounded(maximum):
+    return Field(3, le=maximum)
+
+class Box(Entity):
+    item: int = 0
+    size: int = bounded(LIMIT)
+    height: int = Field(3, le=LIMIT)
+
+pack = Action(pre=[Box.item <= Box.size, Box.item <= Box.height])
+due = Scenario(action=pack, given=[Box(item=LIMIT)])
+spec = Spec(id="sample",name="Sample",actions=[pack],scenarios=[due])
+"""
+    )
+    assert _hints(path) == []

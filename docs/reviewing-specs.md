@@ -152,6 +152,21 @@ placing holds, model that transition and check the whole journey from the
 intended start. See [initial states](concepts.md#initial-states-and-domains)
 and [search limits](concepts.md#slices-budgets-and-repeated-checks).
 
+## Trace inputs across processes
+
+Suppose another process adds a `has_hold` flag to decide whether a customer
+can confirm a seat. A fixture with `has_hold=True` can stay true even after
+the customer converts the last hold. For the single pool above, start with
+one hold, run `confirm_hold`, check that `Seats.held` fell to zero and require
+`Refused(confirm_hold)` on the next attempt. This tests that the first
+operation consumed the right to confirm.
+
+Use `analint refs Seats.held -p PATH` to find who writes and reads the count.
+Check identity and timing before reusing it. If several customers share
+the pool, a positive total alone cannot establish who owns a hold. If a
+separate system reports holds, document the owner and time of its snapshot.
+Test a later change that could invalidate it, such as a cancellation.
+
 ## Review a larger specification
 
 | Review question | Common mistake | Evidence to collect |

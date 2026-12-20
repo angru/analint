@@ -848,6 +848,12 @@ from `candidates` to disambiguate duplicate names. Line numbers start at 1.
   dependency B, including both endpoints. An empty list means no path in
   the source graph. Missing or ambiguous names return an error (exit 1).
 
+For a module-level `for` loop with a single assignment to an existing name
+and no `else`, references include the iterable and the assigned expression.
+For example, `fee = If(total >= threshold, amount, fee)` inside such a loop
+links `total` to `fee` and its users. More complex loops, mutations and names
+created inside the loop can still lack a path.
+
 The [impact](#impact) import and declaration limits apply. Source results
 can include declarations omitted from the model. Check membership with
 `show` and verify behavior with `check`. A generated action id may have
@@ -1042,7 +1048,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
-| `loop_review` | Module-level `for` or `while` loops changed outside the declaration graph. Review the generated checks and rules in `path`. |
+| `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
 
 Each `loop_review` item gives the repository-relative `path` and lists of

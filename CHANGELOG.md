@@ -15,6 +15,11 @@ All notable changes to this project are documented here. The format is based on
 - The agent guide covers multi-step flows per changed action and reporting
   weakened checks (#245).
 
+### Fixed
+
+- `refs` and `impact` now follow dependencies of a top-level declaration
+  updated by a single assignment in a module-level `for` loop.
+
 ## [0.14.1] — 2026-12-20
 
 ### Added

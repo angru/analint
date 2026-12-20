@@ -216,3 +216,46 @@ def test_actions_never_load_in_static_mode(book):
     assert "error" in refs_target("threshold", str(book), source=True, actions=True)
     assert "error" in refs_target("threshold", str(book), to="LIMIT", actions=True)
     assert cli(book, "--actions", "threshold", code=3)["error"] == "no spec found"
+
+
+def test_action_chain_through_an_accumulated_expression(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        "from analint import Action, Entity, If, Spec\n"
+        "class Cart(Entity):\n"
+        "    items: int = 0\n"
+        "subtotal = Cart.items * 10\n"
+        "schedule = {20: 2, 50: 5}\n"
+        "threshold = 100\n"
+        "fee = 0\n"
+        "for threshold, amount in reversed(schedule.items()):\n"
+        "    fee = If(subtotal >= threshold, amount, fee)\n"
+        "pay = Action(pre=[fee > 0])\n"
+        "spec = Spec(id='shop', name='Shop', entities=[Cart], actions=[pay])\n"
+    )
+    reads = cli(path, "--source", "fee")["reads"]
+    assert reads == [
+        {"id": "spec.py:schedule", "line": 5, "at": [8]},
+        {"id": "spec.py:subtotal", "line": 4, "at": [9]},
+    ]
+    assert cli(path, "--source", "threshold")["used_by"] == []
+    for key in ("subtotal", "schedule"):
+        (action,) = cli(path, "--actions", key)["actions"]
+        assert action["id"] == "pay"
+        assert [node["id"] for node in action["chain"]] == [
+            f"spec.py:{key}",
+            "spec.py:fee",
+            "spec.py:pay",
+        ]
+
+
+def test_loop_does_not_assign_every_read_to_every_name(tmp_path):
+    path = tmp_path / "spec.py"
+    path.write_text(
+        "x = 1\ny = 2\na = b = 0\n"
+        "for i in [1]:\n    a = a + x\n    b = b + y\n"
+        "for j in [1]:\n    new = x\n"
+        "raise RuntimeError('static only')\n"
+    )
+    assert cli(path, "--source", "x")["used_by"] == []
+    assert "error" in cli(path, "--source", "new", code=1)

@@ -166,6 +166,31 @@ def _reads(
     return refs, attributes
 
 
+def _extend_accumulator(
+    loop: ast.For, module: Path, imports: dict[str, str], definitions: dict[str, _Definition]
+) -> None:
+    """Track a single assignment to an existing name without running the loop."""
+    if loop.orelse or len(loop.body) != 1:
+        return
+    match loop.body[0]:
+        case ast.Assign(targets=[ast.Name(id=name)]):
+            pass
+        case _:
+            return
+    definition = definitions.get(f"{module}:{name}")
+    if definition is None or name in _assigned_names(loop.target):
+        return
+    # Reading the entire loop keeps the iterable's dependencies and treats
+    # both the iteration variables and the accumulator itself as local.
+    uses, attributes = _reads(loop, module, imports)
+    definition.body += ast.dump(loop)
+    definition.reads.update(uses)
+    for target, lines in uses.items():
+        definition.uses[target].update(lines)
+    for target, fields in attributes.items():
+        definition.attributes[target].update(fields)
+
+
 @dataclass
 class _Snapshot:
     definitions: dict[str, _Definition] = field(default_factory=dict)
@@ -285,6 +310,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
         for node in tree.body:
             if isinstance(node, (ast.For, ast.While)):
                 snapshot.loops.setdefault(str(module), []).append(node)
+                if isinstance(node, ast.For):
+                    _extend_accumulator(node, module, imports, definitions)
                 continue
             for name in _declared_names(node):
                 key = f"{module}:{name}"
@@ -301,7 +328,7 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
 
 
 def _loop_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    """Locate edits outside the declaration graph without executing the loops."""
+    """Locate loop edits, including those outside the declaration graph."""
     review = []
     for path in sorted(before.loops.keys() | after.loops.keys()):
         old = before.loops.get(path, [])

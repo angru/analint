@@ -470,3 +470,26 @@ def test_loop_review_ignores_formatting_and_loops_already_in_declarations(spec):
     report = impact("HEAD", spec)
     assert report["changed"] == ["book/actions.py:run"]
     assert report["loop_review"] == []
+
+
+def test_changed_accumulator_links_existing_consumers_and_preserves_loop_review(spec):
+    actions = spec / "actions.py"
+    source = (
+        "from .domain import threshold\n"
+        "fee = 0\n"
+        "for rate in (2, 5):\n"
+        "    fee = If(threshold > rate, rate, fee)\n"
+        "stop = Action(pre=fee)\n"
+        "close = Action(pre=threshold)\n"
+    )
+    actions.write_text(source)
+    _git(spec, "commit", "-am", "computed fee", "--no-gpg-sign")
+    actions.write_text(source.replace("threshold > rate", "10 > rate"))
+    report = impact("HEAD", spec)
+    assert report["changed"] == ["book/actions.py:fee"]
+    assert report["lost_references"] == [
+        {"consumer": "book/actions.py:fee", "target": "book/domain.py:threshold"}
+    ]
+    assert {"consumer": "book/actions.py:stop", "via": "book/actions.py:fee"} in report["affected"]
+    assert report["loop_review"] == [{"path": "book/actions.py", "before": [3], "after": [3]}]
+    assert not (spec / "executed").exists()

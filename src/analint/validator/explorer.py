@@ -125,6 +125,17 @@ class Exploration:
     def state_count(self) -> int:
         return len(self.keys) if self._released_count is None else self._released_count
 
+    def report_firings(
+        self, result: InvariantResult | QueryResult, piece: Slice | None = None
+    ) -> None:
+        # Only call for the exact graph represented by this result. A witness,
+        # reduced proof or independent action-coverage run cannot establish absence.
+        if result.status == QueryStatus.PASS and not self.capped and not self.excluded:
+            ids = self.action_ids if piece is None else (a.id for a in piece.actions)
+            missing = sorted(a for a in ids if a not in self.fired)
+            if missing:
+                result.never_fired["canonical"] = missing
+
     def release_graph(self) -> None:
         """Keep the diagnostics and counts needed for report assembly."""
         if self._released_count is not None:
@@ -1440,6 +1451,7 @@ def _run_query(
                 exact_reach = _evaluate(query, qid, exp, spec, multi_root=multi_root)
                 if exact_reach.status == QueryStatus.PASS:
                     explorations[qid] = exp
+                    exp.report_firings(exact_reach)
                     exact_reach.slice = used.summary()
                     return exact_reach
                 break
@@ -1468,6 +1480,7 @@ def _run_query(
         exp, used = explore_slice(analysis, piece, initials, budget, cache)
         explorations[qid] = exp
         result = exact_reach or _evaluate(query, qid, exp, spec, multi_root=multi_root)
+        exp.report_firings(result)
         result.slice = used.summary()
         if recovery is not None:
             recovery.record_exact(
@@ -1488,7 +1501,9 @@ def _run_query(
         return result
     exp = explore_cached(spec, initials, budget, cache)
     explorations[qid] = exp
-    return _evaluate(query, qid, exp, spec, multi_root=multi_root)
+    result = _evaluate(query, qid, exp, spec, multi_root=multi_root)
+    exp.report_firings(result)
+    return result
 
 
 def _evaluate(
@@ -1516,6 +1531,7 @@ def _retain_exact_statistics(
     for used, exp in analysis.explored.get((analysis.roots_key(initials), budget), ()):
         if used.key == piece.key and not exp.capped and not exp.excluded:
             result.states_explored = exp.state_count
+            exp.report_firings(result)
             result.slice = used.summary()
             return
 
@@ -1977,7 +1993,7 @@ def verify_invariants(
                         cache,
                         reuse_superset=own_roots,
                     )
-                    pending.append((inv, exp, used, (perf_counter() - started) * 1000))
+                    pending.append((inv, exp, used, piece, (perf_counter() - started) * 1000))
                     explorations[inv.id] = exp
             except StockTimeout:
                 assert route is not None
@@ -1998,9 +2014,10 @@ def verify_invariants(
                 assert fast_run is not None
                 fast_run.record_route(route)
         # invariants sharing an exploration are checked in one pass over it
-        verdicts = _verify_grouped([(inv, exp) for inv, exp, _, _ in pending])
-        for (inv, exp, used, explore_ms), result in zip(pending, verdicts, strict=True):
+        verdicts = _verify_grouped([(inv, exp) for inv, exp, _, _, _ in pending])
+        for (inv, exp, used, piece, explore_ms), result in zip(pending, verdicts, strict=True):
             result.elapsed_ms = (result.elapsed_ms or 0.0) + explore_ms
+            exp.report_firings(result, piece)
             result.slice = used.summary()
             probe = probes.get(id(inv))
             if probe is not None:
@@ -2039,6 +2056,7 @@ def verify_invariants(
                     with stock_time_limit(route, elapsed_ms=previous_ms - setup_ms):
                         exp, used = explore_slice(analysis, piece, initials, max_states, cache)
                     result = _verify_one_invariant(inv, exp)
+                    exp.report_firings(result)
                     result.slice = used.summary()
                     result.model = probes[id(inv)].report(result, max_states, exact_graph=exp)
                     explorations[inv.id] = exp
@@ -2071,6 +2089,8 @@ def verify_invariants(
     exp = explore_cached(spec, initials, max_states, cache)
     explore_ms = (perf_counter() - started) * 1000
     results = _verify_invariants(targets, exp)
+    for result in results:
+        exp.report_firings(result)
     results[0].elapsed_ms = (results[0].elapsed_ms or 0.0) + explore_ms
     for inv in targets:
         explorations[inv.id] = exp

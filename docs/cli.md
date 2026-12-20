@@ -357,6 +357,30 @@ the decision:
   assessment, even when there was no query-wide exact retry.
 - `null` means the attempts left the check inconclusive.
 
+### Actions that never fired
+
+A passing invariant or query can have a `never_fired` object in JSON, for
+example `{"canonical": ["refund"], "query:after_close": ["send"]}`. Each list
+covers one set of starting states. A flow, scenario or another query that ran
+`refund` leaves the canonical gap intact. The terminal previews one group.
+These notes have no effect on the verdict or `--strict`.
+
+Stock and BDD report actions in the property's slice that never entered from
+any explored state in that group. A shared larger graph does not add unrelated
+actions. Exploration limits still apply. The report skips incomplete graphs,
+excluded transitions and proofs without exact firing evidence. A missing note
+does not guarantee that each input value was tried, or that any action
+succeeded. Use a multi-step flow with the relevant inputs to test the change.
+
+To focus on an action found via `impact --base main` or `refs --actions`:
+
+```bash
+analint check . -f json | jq --arg action refund '
+  (.invariants[], .queries[]) as $check
+  | ($check.never_fired // {}) | to_entries[]
+  | select(.value | index($action)) | [$check.id, .key]'
+```
+
 ### Limit elapsed time
 
 ```bash

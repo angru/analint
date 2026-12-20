@@ -201,6 +201,7 @@ class QueryResult:
     slice_dependencies: dict | None = None
     exploration_limited: bool = False
     attempts: list[EngineAttempt] | None = None
+    never_fired: dict[str, list[str]] = field(default_factory=dict)  # root set → action ids
 
 
 @dataclass
@@ -226,6 +227,7 @@ class InvariantResult:
     slice_dependencies: dict | None = None
     root_query_id: str | None = None  # internal origin of the representative result
     attempts: list[EngineAttempt] | None = None
+    never_fired: dict[str, list[str]] = field(default_factory=dict)  # root set → action ids
 
 
 @dataclass

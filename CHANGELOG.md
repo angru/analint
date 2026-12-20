@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Passing invariants and queries now show which actions in their slice never
+  fired, grouped by starting states in JSON. These notes leave verdicts and
+  `--strict` unchanged (#244).
+- The agent guide covers multi-step flows per changed action and reporting
+  weakened checks (#245).
+
 ## [0.14.1] — 2026-12-20
 
 ### Added

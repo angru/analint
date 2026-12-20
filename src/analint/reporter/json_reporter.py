@@ -101,6 +101,7 @@ def result_to_dict(
                 "trace": qr.trace,
                 **({"exploration_limited": True} if qr.exploration_limited else {}),
                 **({"slice": qr.slice} if qr.slice is not None else {}),
+                **({"never_fired": qr.never_fired} if qr.never_fired else {}),
                 **({"model": qr.model} if qr.model is not None else {}),
                 **(
                     {"slice_dependencies": qr.slice_dependencies}
@@ -122,6 +123,7 @@ def result_to_dict(
                 **({"elapsed_ms": round(ir.elapsed_ms, 3)} if ir.elapsed_ms is not None else {}),
                 "trace": ir.trace,
                 **({"slice": ir.slice} if ir.slice is not None else {}),
+                **({"never_fired": ir.never_fired} if ir.never_fired else {}),
                 **({"model": ir.model} if ir.model is not None else {}),
                 **(
                     {"slice_dependencies": ir.slice_dependencies}

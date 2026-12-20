@@ -804,6 +804,14 @@ class Graph:
                 del rule.circuits[next(iter(rule.circuits))]
             rule.circuits[signature] = ref(self)
 
+    @cached_property
+    def fired(self) -> set[str]:
+        return {
+            transition.action.id
+            for transition in self.transitions
+            if self.bdd.intersects(self.reached, transition.entered)
+        }
+
     def _import(
         self, rule: Rule, source: Graph, imports: dict[Graph, tuple[int, Any]]
     ) -> Transition:

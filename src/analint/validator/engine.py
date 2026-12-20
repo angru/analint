@@ -720,6 +720,8 @@ def _run_checks(
         source = f"query:{query.id} ({root_source(query)})"
         for item in checked:
             item.root_query_id = query.id
+            if missing := item.never_fired.pop("canonical", None):
+                item.never_fired[f"query:{query.id}"] = missing
             item.findings = [replace(f, message=f"{source}: {f.message}") for f in item.findings]
             if f"invariant:{item.invariant_id}" not in invariant_locations:
                 incidental.extend(f for f in item.findings if f.code in invariant_codes)
@@ -941,6 +943,10 @@ def _run_checks(
                 work.link(f"query:{query.id}", native_graphs.get(query.id))
             del native_graphs
             query_result.elapsed_ms = (query_result.elapsed_ms or 0.0) + setup_ms
+            if (query.given or query.given_any or query.initial is not None) and (
+                missing := query_result.never_fired.pop("canonical", None)
+            ):
+                query_result.never_fired[f"query:{query.id}"] = missing
             result.query_results.append(query_result)
             if group in pending_roots and last_query[group] == i:
                 check_own_roots(*pending_roots.pop(group))
@@ -1264,6 +1270,10 @@ def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> 
     primary, secondary = (
         (other, first) if priority[other.status] > priority[first.status] else (first, other)
     )
+    if primary.status == QueryStatus.PASS:
+        primary.never_fired.update(secondary.never_fired)
+    else:
+        primary.never_fired.clear()
     primary.elapsed_ms = (first.elapsed_ms or 0.0) + (other.elapsed_ms or 0.0)
     if first.attempts is not None or other.attempts is not None:
         primary.attempts = [*(first.attempts or ()), *(other.attempts or ())]

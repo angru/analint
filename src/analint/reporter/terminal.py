@@ -246,6 +246,19 @@ def _print_slice_dependencies(report: dict | None) -> None:
         console.print(f"           {row['member']} ← {row['from']} ({relation})", markup=False)
 
 
+def _print_never_fired(groups: dict[str, list[str]]) -> None:
+    if not groups:
+        return
+    root, actions = next(iter(groups.items()))
+    names = ", ".join(actions[:3])
+    if len(names) > 64:
+        names = names[:63] + "…"
+    if len(actions) > 3:
+        names += f" (+{len(actions) - 3})"
+    extra = f" and {len(groups) - 1} more root sets in JSON" if len(groups) > 1 else ""
+    console.print(f"         ↳ never fired ({root}): {names}{extra}", markup=False)
+
+
 def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
     colors = {"PASS": "green", "FAIL": "red", "INCONCLUSIVE": "yellow"}
     color = colors.get(qr.status, "white")
@@ -255,6 +268,7 @@ def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
         f"{_slice_note(qr.slice)}{_time_note(qr.elapsed_ms)}{_backend_note(qr.backend)}{_model_note(qr.model)})"
     )
     console.print(f"  [{color}]{qr.status:<4}[/{color}]  {escape(qr.query_id):<40} {meta}")
+    _print_never_fired(qr.never_fired)
     _print_slice_dependencies(qr.slice_dependencies)
     if explain_recovery and qr.kind == "NoDeadEnd":
         if qr.model and qr.model["proof_rule"] == "local-recovery":
@@ -384,6 +398,7 @@ def _print_invariant(ir: InvariantResult) -> None:
         f"{_time_note(ir.elapsed_ms)}{_backend_note(ir.backend)}{_model_note(ir.model)})"
     )
     console.print(f"  [{color}]{ir.status:<11}[/{color}] {escape(ir.label):<40} {meta}")
+    _print_never_fired(ir.never_fired)
     _print_slice_dependencies(ir.slice_dependencies)
     for f in ir.findings:
         fcolor = "red" if f.severity == Severity.ERROR else "yellow"

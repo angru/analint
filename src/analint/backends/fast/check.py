@@ -360,6 +360,14 @@ def _query_result(graph: Graph, query: Query, *, multi_root: bool) -> QueryResul
     return result
 
 
+def _report_firings(graph: Graph, piece: Slice, result: InvariantResult | QueryResult) -> None:
+    if result.status == QueryStatus.PASS and not graph.excluded:
+        # A shared whole graph can also contain unrelated transitions.
+        missing = sorted(a.id for a in piece.actions if a.id not in graph.fired)
+        if missing:
+            result.never_fired["canonical"] = missing
+
+
 def _summarize(graph: Graph) -> Summary:
     bdd = graph.bdd
     summary = Summary(_count(graph))
@@ -372,10 +380,9 @@ def _summarize(graph: Graph) -> Summary:
             Code.ACTION_EXCLUDED,
         )
 
+    summary.fired.update(graph.fired)
     for transition in graph.transitions:
         action = transition.action
-        if bdd.intersects(graph.reached, transition.entered):
-            summary.fired.add(action.id)
         for code, states in transition.defects.items():
             broken = bdd.both(graph.reached, states)
             if not broken:
@@ -1112,6 +1119,7 @@ class FastRun:
     ) -> InvariantResult | None:
         def decide(graph: Graph) -> tuple[InvariantResult, Summary | None]:
             result = _invariant_result(graph, inv, probe.deadline)
+            _report_firings(graph, piece, result)
             summary = None
             if result.status is QueryStatus.FAIL:
                 summary = self._diagnostics(graph)
@@ -1141,6 +1149,7 @@ class FastRun:
     ) -> tuple[QueryResult, Summary] | None:
         def decide(graph: Graph) -> tuple[QueryResult, Summary]:
             result = _query_result(graph, query, multi_root=len(initials) > 1)
+            _report_firings(graph, piece, result)
             return result, self._diagnostics(graph)
 
         # Use the exact slice for Reachable to keep unrelated transitions

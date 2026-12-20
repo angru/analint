@@ -9,6 +9,9 @@ This page documents the repository's main branch. `cache` is available since
 [CLI reference](cli.md) covers terminal options, which are not identical to the
 MCP argument set.
 
+Before a behavior change or a review, try the [booking desk exercise](reviewing-specs.md).
+It shows how a missing guard can survive a full check and how to expose it.
+
 ## Agent Skill (recommended)
 
 The repository ships a portable [Agent Skill](https://agentskills.io/) at
@@ -95,7 +98,7 @@ below match the server's tool definitions.
 | --- | --- | --- |
 | `check` | None | `path="."`, `what_if=null`, `max_states=null`, `slice=true`, `tlc=false`, `cache=false`, `compact=false`, `checks=null`, `scenario_ids=null`, `tags=null`, `tlc_timeout=null`, `explain_slice=false`, `explain_work=false`, `explain_invariants=false` |
 | `show` | None | `path="."`, `kind=null`, `name=null` |
-| `refs` | `target` | `path="."`, `source=false`, `to=null` |
+| `refs` | `target` | `path="."`, `source=false`, `to=null`, `actions=false` |
 | `impact` | `base` | `path="."` |
 | `explore` | None | `path="."`, `query=null`, `what_if=null`, `include_graph=false`, `max_graph_states=null`, `observed_values=false`, `max_states=null` |
 | `trace` | A property id in `query` for a useful request | `path="."`, `query=""`, `what_if=null`, `slice=true`, `max_states=null`, `cache=false`, `tlc=false`, `tlc_timeout=null` |
@@ -145,6 +148,8 @@ Plain names without a model match fall back to source declarations.
 Use `refs(source=true, target="board_is_active")` for definition and use
 locations, or set `target="create_card", to="board_is_active"` for a dependency
 chain. Both options skip model execution. See [source lookup](cli.md#find-a-shared-rule-in-python-source).
+From 0.14.0, `refs(actions=true, target="board_is_active")` loads a trusted
+model and [traces a rule to registered actions and examples](cli.md#trace-a-rule-to-registered-actions-and-examples).
 Use `impact` to compare source references with a Git base.
 
 Reference reports include Create initialization, RHS/payload expressions and
@@ -233,6 +238,7 @@ warning to overall FAIL/exit 1 while retaining per-property INCONCLUSIVE status.
 | Detailed object or id list | `analint.show/v1` |
 | Model references | `analint.refs/v1` |
 | Python declarations and paths | `analint.source_refs/v1` |
+| Paths to registered actions and examples | `analint.action_refs/v1` |
 | Source changes | `analint.impact/v1` |
 | Exploration artifact | `analint.exploration/v1` |
 | Witness/counterexample | `analint.trace/v1` |

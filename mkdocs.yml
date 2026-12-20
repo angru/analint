@@ -33,6 +33,7 @@ nav:
   - DSL reference: dsl.md
   - CLI reference: cli.md
   - For AI agents: agents.md
+  - Reviewing a specification: reviewing-specs.md
   - Examples: examples.md
 
 validation:

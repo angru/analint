@@ -116,4 +116,4 @@ def test_terminal_bounds_large_lists(capsys):
     result.never_fired = {"canonical": [f"action_{i}" for i in range(250)]}
     _print_query(result)
     out = capsys.readouterr().out
-    assert "action_0" in out and "(+247)" in out and "action_3" not in out
+    assert "250 (IDs in JSON)" in out and "action_0" not in out

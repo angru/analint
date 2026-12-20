@@ -362,7 +362,7 @@ the decision:
 A passing invariant or query can have a `never_fired` object in JSON, for
 example `{"canonical": ["refund"], "query:after_close": ["send"]}`. Each list
 covers one set of starting states. A flow, scenario or another query that ran
-`refund` leaves the canonical gap intact. The terminal previews one group.
+`refund` leaves the canonical gap intact. The terminal previews one group or counts distinct IDs with a gap in at least one group.
 These notes have no effect on the verdict or `--strict`.
 
 Stock and BDD report actions in the property's slice that never entered from

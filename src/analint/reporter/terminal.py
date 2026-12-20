@@ -250,13 +250,13 @@ def _print_never_fired(groups: dict[str, list[str]]) -> None:
     if not groups:
         return
     root, actions = next(iter(groups.items()))
-    names = ", ".join(actions[:3])
-    if len(names) > 64:
-        names = names[:63] + "…"
-    if len(actions) > 3:
-        names += f" (+{len(actions) - 3})"
-    extra = f" and {len(groups) - 1} more root sets in JSON" if len(groups) > 1 else ""
-    console.print(f"         ↳ never fired ({root}): {names}{extra}", markup=False)
+    names = ", ".join(actions) if len(actions) <= 3 else ""
+    extra = f" (+{len(groups) - 1} root sets in JSON)" if len(groups) > 1 else ""
+    note = f"         ↳ never fired ({root}): {names}{extra}"
+    if not names or len(note) > console.width:
+        count = len({name for group in groups.values() for name in group})
+        note = f"         ↳ never fired in at least one root set: {count} (IDs in JSON)"
+    console.print(note, markup=False)
 
 
 def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:

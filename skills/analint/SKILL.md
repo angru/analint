@@ -191,6 +191,10 @@ For `check`:
 - Exit `3`: specification load failure.
 - Exit `4`: `INCONCLUSIVE`; the exploration budget proved nothing.
 
+Check each passing property's `never_fired` by root set against the changed
+action IDs. Reproduce gaps with a flow using the relevant input values.
+An absent note does not prove that the changed branch ran.
+
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
 `interruption` is present, inspect its location, attempts and pending work.

@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `analint mutate` reviews individual guard and effect removals
+  on selected actions and searches for replayable flows (#251).
+
+### Fixed
+
+- `check --only` reports a broken `--what-if` import before resolving the
+  requested check IDs (#254).
+
 ## [0.15.1] — 2026-12-22
 
 ### Fixed

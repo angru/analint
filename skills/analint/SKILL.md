@@ -150,6 +150,11 @@ membership. Compare generated scenarios by `given`, `action`, `then` and
 examples that now match even if both IDs survive. Explain intended changes
 and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
+When available, finish a rule change with `analint mutate --base main -p PATH -f json`.
+Confirm the selected actions or use `--action ID`. Check the fixture and expected
+outcome before trying `flow.python` via `--what-if`. A missing chain leaves
+reachability open. Rerun mutation and full validation after adding a check.
+
 From 0.10.0, inspect `model.shared_example_boundary` and
 `model.shared_example_constant` in full JSON. A check using the rule's own
 constant can keep passing when the rule changes. Include a fixed input and

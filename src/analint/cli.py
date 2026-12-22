@@ -416,6 +416,69 @@ def impact(
 
 
 @app.command()
+def mutate(
+    base: str | None = typer.Option(None, "--base", help="Compare against a local Git revision"),
+    action: list[str] | None = typer.Option(
+        None, "--action", help="Action or family ID (repeatable)"
+    ),
+    path: Path = typer.Option(Path("."), "--path", "-p"),
+    what_if: Path | None = typer.Option(None, "--what-if"),
+    depth: int = typer.Option(3, "--depth", min=0, help="Steps before the target action"),
+    max_states: int = typer.Option(20000, "--max-states", min=1),
+    properties: bool = typer.Option(
+        False, "--properties", help="Also run property checks on survivors (slow)"
+    ),
+    format: OutputFormat = typer.Option(OutputFormat.terminal, "--format", "-f"),
+) -> None:
+    """Experimental: remove one guard or effect at a time and look for missing examples."""
+    from analint.mutation import mutate as run_mutations
+    from analint.validator.engine import prepare_model
+
+    if (base is None) == (not action):
+        raise typer.BadParameter("Choose --base REV or one or more --action IDs")
+    prepared = prepare_model(path, what_if=what_if)
+    if prepared.load_errors or prepared.spec is None:
+        _emit(
+            {"error": "could not load spec", "load_errors": [str(e) for e in prepared.load_errors]}
+        )
+        raise typer.Exit(3)
+    if prepared.has_structural_errors:
+        _emit_error(
+            {
+                "error": "invalid spec",
+                "findings": [f.to_dict() for f in prepared.structural_findings],
+            }
+        )
+    report = run_mutations(prepared, path, base, action or [], depth, max_states, properties)
+    if "error" in report:
+        _emit_error(report)
+    if format == OutputFormat.json:
+        _emit(report)
+        return
+    typer.echo(
+        f"{report['total']} removals, {len(report['detected'])} detected, "
+        f"{report['same_transition']} same accepted transition, {len(report['review'])} to review"
+    )
+    if not properties:
+        typer.echo("Examples only. Use --properties to check surviving variants.")
+    if not report["smt_available"]:
+        typer.echo("Install analint[smt] to compare accepted transitions.")
+    if report.get("loop_review"):
+        typer.echo("Changed loops may affect selection. Inspect impact and use --action.")
+    for row in report["review"]:
+        source = row["source"]
+        location = f"{source['id']}:{source['line']}" if source else "source unknown"
+        detail = row["status"] + ", no chain found within limits"
+        if flow := row.get("flow"):
+            detail = (
+                f"from {flow['given_from']}: {' -> '.join(flow['actions'])} ({flow['expected']})"
+            )
+        if row.get("properties") == "INCONCLUSIVE":
+            detail += " [properties inconclusive]"
+        typer.echo(f"{row['id']} {location} {row['rule']} — {detail}")
+
+
+@app.command()
 def show(
     kind: str | None = typer.Argument(
         None,

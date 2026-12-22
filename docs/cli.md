@@ -1011,7 +1011,7 @@ The following table applies to **check**:
 | `3` | Spec failed to load or no root spec was found |
 | `4` | INCONCLUSIVE, including an unchecked invariant or action change rule |
 
-For show, refs, impact, trace and explore, a successful response means the inspection
+For show, refs, impact, mutate, trace and explore, a successful response means the inspection
 operation ran; inspect the returned data to interpret verification results.
 Machine-readable operation errors use `analint.error/v1` where supported.
 
@@ -1037,6 +1037,58 @@ uv run --frozen --group docs mkdocs build --strict
 
 The docs workflow performs these checks for pull requests and main-branch
 pushes before its main-branch-only deployment.
+
+## mutate
+
+Experimental CLI for reviewing a rule change. Run the normal checks first.
+
+```bash
+analint mutate --base main -p . -f json
+analint mutate --action approve --action cancel -p . --depth 3 --max-states 20000
+analint mutate --action approve -p . --what-if probe.py --properties
+```
+
+Choose one selection method. `--base REV` uses the [impact](#impact) source graph
+to follow added and changed declarations to registered actions. It inherits the
+graph's limits on imports and generated declarations. Check the selected
+`actions` and `loop_review` in JSON. Use repeatable `--action ID` to select
+individual actions or families directly. Only the current spec and optional
+hypothesis execute, so use trusted files. The Git base is read as source.
+
+Each trial removes one `pre` or `effect` item from one concrete action, even
+when several actions share the same predicate. Indices start at zero. Other
+references, including `Enabled` predicates, retain their original definitions.
+The report locates the action declaration or enclosing group when known.
+
+The default run checks only scenarios and flows that invoke the action,
+including expected refusals. It stops on a failing original example. The
+optional `--properties` runs fast validation without examples on the original
+model and each surviving candidate that needs review. This can take minutes.
+An inconclusive result stays visible. Neither mode writes a lock or edits files.
+
+In `-f json`, `detected` records a first failing example or property detection.
+Each `review` entry has one of three statuses.
+
+- `witness` gives a flow that passes before the removal and fails afterwards.
+  Start from `flow.given_from` and follow `flow.actions` to `flow.expected`.
+  When names can be imported, try the optional `flow.python` as a standalone
+  `--what-if` file. Check the expected result against the requirement first.
+- `different` means Z3 found a difference in accepted transitions on a complete
+  input satisfying the field constraints and invariants. No chain was found
+  within the search limits.
+- `unknown` keeps unsupported or timed-out comparisons visible. Install
+  `analint[smt]` to enable Z3. The prototype skips symbolic comparison for scopes.
+
+Search starts from the given snapshots of flows using any selected action.
+The defaults allow three accepted steps before the target and 20,000 distinct
+states across all starts. Search follows flow semantics including applicable
+invariants, independently of exploration filters. A witness establishes a path
+from that fixture only. Missing chains cannot prove unreachability.
+
+`same_transition` counts omitted trials where Z3 found no difference in the
+accepted transition relation on complete legal inputs. This comparison does
+not cover diagnostics on invalid transitions or every partial fixture.
+A successful command means the experiment ran. Keep `check` as the CI gate.
 
 ## impact
 

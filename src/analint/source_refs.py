@@ -41,7 +41,11 @@ class _ActionPath(TypedDict):
 
 
 def _action_paths(
-    root: Path, definitions: dict[str, _Definition], key: str, spec: Spec, modules: list[ModuleType]
+    root: Path,
+    definitions: dict[str, _Definition],
+    keys: list[str],
+    spec: Spec,
+    modules: list[ModuleType],
 ) -> list[_ActionPath]:
     """One shortest path per registered declaration, including action families."""
     declared = {id(action): action for action in spec._declared_actions}
@@ -75,8 +79,8 @@ def _action_paths(
     for name in sorted(definitions):
         for dependency in definitions[name].reads:
             users[dependency].append(name)
-    pending = deque([key])
-    via = {key: key}
+    pending = deque(keys)
+    via = {key: key for key in keys}
     found: dict[int, _ActionPath] = {}
     while pending:
         name = pending.popleft()
@@ -84,7 +88,7 @@ def _action_paths(
             if id(action) in found:
                 continue
             chain = [name]
-            while chain[-1] != key:
+            while chain[-1] != via[chain[-1]]:
                 chain.append(via[chain[-1]])
             found[id(action)] = {
                 "id": action.id,
@@ -181,7 +185,7 @@ def source_refs(
         return {
             **report,
             "definition": location(key),
-            "actions": _action_paths(root, definitions, key, *model),
+            "actions": _action_paths(root, definitions, [key], *model),
         }
 
     definition = definitions[key]

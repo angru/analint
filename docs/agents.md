@@ -95,6 +95,12 @@ say when none were weakened. For example, after an approved exception:
 > because the owner approved that exception. The original trace still
 > reaches a positive balance.
 
+As a final review of changed rules, run [mutate](cli.md#mutate) when available.
+Use `analint mutate --base main -p PATH -f json` or select a specific action
+with `--action ID`. Inspect the fixture behind each witness. Verify the outcome
+against its source before adding a check, then rerun the experiment and the
+full model. A solver difference alone does not establish a reachable case.
+
 ## MCP server (optional)
 
 For clients that prefer typed tool discovery over a shell, the same core is

@@ -777,6 +777,9 @@ def test_locked_after_bootstrap_random_models(tmp_path):
         directory.mkdir()
         entry = directory / "spec.py"
         spec = random_model(seed)
+        # Guarded reads are evaluable even when the slot is absent (#248).
+        # Keep exercising NOT_CHECKED on an actual unguarded read.
+        spec.invariants.append(Invariant(spec.scopes[0]["a"].v >= 0, id="slot_domain"))
         boot = validate_spec(spec, lock_entry=entry, fast=True, write_lock=True)
         if any(f.severity == Severity.ERROR for f in boot.structural_findings):
             continue

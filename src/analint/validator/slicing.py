@@ -71,7 +71,7 @@ from analint.models.quantifier import (
     bind_operand,
     bind_predicate,
 )
-from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable, Unreachable
+from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Unreachable
 from analint.models.root import Query, Spec
 from analint.models.scope import InstanceField, InstanceRef, context_key_label, is_present
 from analint.models.value import is_literal_operand
@@ -720,7 +720,7 @@ class SliceAnalysis:
             initials=initials,
             reduce_modes=reduce_modes and isinstance(query, (Unreachable, AlwaysHolds)),
         )
-        if isinstance(query, Reachable) and self._varying_omitted_locks(piece, initials):
+        if self._varying_omitted_locks(piece, initials):
             return self.predicate_slice(query.predicate, locks=True, reasons=reasons)
         return piece
 
@@ -753,7 +753,10 @@ class SliceAnalysis:
         keep = self._required_flags(initials) | (seed & self.flags.keys())
         # no invariant inside: invariants over the same variables share one
         # exploration, and each invariant is checked over its states
-        return self._close(seed, (), keep=keep, reasons=reasons, safety_roots=initials)
+        piece = self._close(seed, (), keep=keep, reasons=reasons, safety_roots=initials)
+        if initials is not None and self._varying_omitted_locks(piece, initials):
+            return self._close(seed, (), locks=True, reasons=reasons)
+        return piece
 
     def domain_slice(self, var: Var) -> Slice:
         """Retain every writer and dependency of a field for domain inference."""

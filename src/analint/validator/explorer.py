@@ -1274,25 +1274,23 @@ def run_query(
         fallback=fallback,
         initial_state=initial_state,
     )
-    result.exploration_limited = query_has_limits(query, spec, analysis)
+    result.exploration_limited = query_has_limits(
+        query, spec, analysis, initial_state[0] if initial_state is not None else None
+    )
     result.elapsed_ms = (perf_counter() - started) * 1000
     return result
 
 
-def query_has_limits(query: Query, spec: Spec, analysis: SliceAnalysis | None) -> bool:
-    if not isinstance(query, (Unreachable, NoDeadEnd, DeadActions)):
-        return False
+def query_has_limits(
+    query: Query, spec: Spec, analysis: SliceAnalysis | None, initials: list[dict] | None = None
+) -> bool:
     if spec.explore_states:
         return True
     if not any(action.explore_pre for action in spec.actions):
         return False
     if analysis is None or isinstance(query, DeadActions):
         return True
-    if isinstance(query, NoDeadEnd):
-        predicates = (query.goal,) if query.where is None else (query.goal, query.where)
-        piece = analysis.predicate_slice(*predicates, locks=True)
-    else:
-        piece = analysis.predicate_slice(query.predicate)
+    piece = analysis.query_slice(query, initials)
     return any(action.explore_pre for action in piece.actions)
 
 
@@ -1913,6 +1911,7 @@ def verify_invariants(
         from analint.validator.derived_proof import attempt
 
         pending = []
+        limited: set[int] = set()
         results_by_target: dict[int, InvariantResult] = {}
         proved = {}
         probes = {}
@@ -1923,6 +1922,8 @@ def verify_invariants(
                 timer.focus(f"invariant:{inv.id}")
             started = perf_counter()
             piece = analysis.invariant_slice(inv, initials, reasons=analysis.explain(inv))
+            if spec.explore_states or any(action.explore_pre for action in piece.actions):
+                limited.add(id(inv))
             route = None
             if fast_run is not None:
                 route = (
@@ -2083,13 +2084,17 @@ def verify_invariants(
             route.finish(result, stock_ms=(result.elapsed_ms or 0.0) - setup_ms, budget=max_states)
             assert fast_run is not None
             fast_run.record_route(route)
+        for key in limited:
+            results_by_target[key].exploration_limited = True
         return [results_by_target[id(inv)] for inv in targets], None
     # Charge the shared exploration to the first invariant that requests it.
     started = perf_counter()
     exp = explore_cached(spec, initials, max_states, cache)
     explore_ms = (perf_counter() - started) * 1000
     results = _verify_invariants(targets, exp)
+    has_limits = bool(spec.explore_states) or any(action.explore_pre for action in spec.actions)
     for result in results:
+        result.exploration_limited = has_limits
         exp.report_firings(result)
     results[0].elapsed_ms = (results[0].elapsed_ms or 0.0) + explore_ms
     for inv in targets:

@@ -228,6 +228,7 @@ class InvariantResult:
     root_query_id: str | None = None  # internal origin of the representative result
     attempts: list[EngineAttempt] | None = None
     never_fired: dict[str, list[str]] = field(default_factory=dict)  # root set → action ids
+    exploration_limited: bool = False
 
 
 @dataclass
@@ -263,6 +264,16 @@ class ValidationResult:
     exploration_work: dict | None = None
     invariant_coverage: dict | None = None
     interruption: dict | None = None
+
+    limited_actions: int = 0
+    state_limits: int = 0
+
+    @property
+    def limited_passes(self) -> int:
+        return sum(
+            check.status == QueryStatus.PASS and check.exploration_limited
+            for check in (*self.invariant_results, *self.query_results)
+        )
 
     @property
     def has_errors(self) -> bool:

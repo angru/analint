@@ -395,6 +395,7 @@ def _print_invariant(ir: InvariantResult) -> None:
     color = colors.get(ir.status, "white")
     meta = (
         f"({ir.states_explored} states{_slice_note(ir.slice)}"
+        f"{', exploration limits' if ir.exploration_limited else ''}"
         f"{_time_note(ir.elapsed_ms)}{_backend_note(ir.backend)}{_model_note(ir.model)})"
     )
     console.print(f"  [{color}]{ir.status:<11}[/{color}] {escape(ir.label):<40} {meta}")
@@ -510,4 +511,11 @@ def _print_summary(result: ValidationResult, strict: bool = False) -> None:
 
     verdict = result.effective_verdict(strict)
     vcolor = {"PASS": "green", "FAIL": "red", "INCONCLUSIVE": "yellow"}[verdict]
+    if result.limited_passes:
+        console.print(
+            f"  Limited PASS: {result.limited_passes}  |  explore_pre actions: "
+            f"{result.limited_actions}  |  explore_states: {result.state_limits}"
+        )
+        if verdict == "PASS":
+            verdict = "PASS within exploration limits"
     console.print(f"Results: {', '.join(parts)}  →  [{vcolor}]{verdict}[/{vcolor}]\n")

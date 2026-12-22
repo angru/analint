@@ -54,6 +54,7 @@ from analint.models.quantifier import (
 from analint.models.scope import InstanceRef, field_context_key, is_field_ref
 from analint.validator.enabled import lower_enabled
 from analint.validator.slicing import PRESENT, Var
+from analint.validator.structural import _guarded_parts
 
 from .native import BDD, Unsupported
 
@@ -480,13 +481,16 @@ class Circuits:
             return bdd.both(safe, member), bdd.both(safe, member ^ 1)
         raise Unsupported(f"unsupported symbolic predicate {type(node).__name__}")
 
-    def applicable(self, node: Any, *, all_arms: bool = False) -> int:
+    def applicable(
+        self, node: Any, *, all_arms: bool = False, guarded: frozenset[InstanceRef] = frozenset()
+    ) -> int:
         """Mirror the invariant walk, including presence-dependent quantified bodies."""
         bdd = self.bdd
         if isinstance(node, _Enabled):
-            return self.applicable(lower_enabled(node), all_arms=True)
+            return self.applicable(lower_enabled(node), all_arms=True, guarded=guarded)
         if is_field_ref(node):
-            return self.present(field_context_key(node))
+            key = field_context_key(node)
+            return 1 if key in guarded else self.present(key)
         if isinstance(node, (_ForAll, _Exists, _Count, _Sum, _Min, _Max)):
             operand = isinstance(node, (_Sum, _Min, _Max))
             body = node.operand if operand else node.predicate
@@ -494,9 +498,15 @@ class Circuits:
             return bdd.all(
                 bdd.either(
                     self.present(ref) ^ 1,
-                    self.applicable(bind(body, node.variable, ref), all_arms=all_arms),
+                    self.applicable(
+                        bind(body, node.variable, ref), all_arms=all_arms, guarded=guarded
+                    ),
                 )
                 for ref in node.variable.scope
+            )
+        if not all_arms and isinstance(node, (_And, _Or, _Implies)):
+            return bdd.all(
+                self.applicable(part, guarded=guarded | safe) for part, safe in _guarded_parts(node)
             )
         if isinstance(node, (_And, _Or)):
             parts = node.exprs
@@ -516,4 +526,4 @@ class Circuits:
             parts = (node.predicate,)
         else:
             parts = ()
-        return bdd.all(self.applicable(part, all_arms=all_arms) for part in parts)
+        return bdd.all(self.applicable(part, all_arms=all_arms, guarded=guarded) for part in parts)

@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.15.0** reports actions that never fired for a passing property and traces
-shared expressions updated inside simple module-level loops.
-[PyPI](https://pypi.org/project/analint/0.15.0/) · [Changelog](CHANGELOG.md)
+**0.15.1** corrects safety checks across terminal and active roots, honors
+explicit presence guards in invariants and marks results under exploration limits.
+[PyPI](https://pypi.org/project/analint/0.15.1/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

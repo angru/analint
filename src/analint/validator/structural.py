@@ -1845,10 +1845,38 @@ def _collect_field_refs(pred: Predicate, context: dict | None = None) -> FieldRe
     return tuple(_FieldRefWalk(context).predicate(pred))
 
 
+def _asserted(pred: Any, truth: bool = True) -> set:
+    """Slots that the predicate's outcome proves present."""
+    if isinstance(pred, _Not):
+        return _asserted(pred.expr, not truth)
+    if truth and isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
+        return {pred.target}
+    if (truth and isinstance(pred, _And)) or (not truth and isinstance(pred, _Or)):
+        return set().union(*(_asserted(e, truth) for e in pred.exprs))
+    return set()
+
+
+def _guarded_parts(pred: _And | _Or | _Implies) -> Iterable[tuple[Predicate, set[InstanceRef]]]:
+    """Each operand with slots known present if evaluation reaches it."""
+    if isinstance(pred, _Implies):
+        yield pred.left, set()
+        yield pred.right, _asserted(pred.left)
+        return
+    safe: set[InstanceRef] = set()
+    for expr in pred.exprs:
+        yield expr, safe
+        safe = safe | _asserted(expr, truth=isinstance(pred, _And))
+
+
+def _invariant_refs(pred: Predicate, context: dict) -> FieldRefs:
+    """Only unguarded reads require presence before evaluating the invariant."""
+    return tuple(_FieldRefWalk(context, invariant=True).predicate(pred))
+
+
 @memoized
 def _outside_refs(pred: Predicate) -> FieldRefs:
     """Applicability references outside quantifiers and aggregates."""
-    return tuple(_FieldRefWalk({}, expand_quantifiers=False).predicate(pred))
+    return tuple(_FieldRefWalk({}, expand_quantifiers=False, invariant=True).predicate(pred))
 
 
 class _FieldRefWalk:
@@ -1859,7 +1887,9 @@ class _FieldRefWalk:
         all_arms: bool = False,
         expand_enabled: bool = True,
         expand_quantifiers: bool = True,
+        invariant: bool = False,
     ) -> None:
+        self.invariant = invariant
         self.context = context
         self.all_arms = all_arms or context is None
         self.expand_enabled = expand_enabled
@@ -1914,6 +1944,13 @@ class _FieldRefWalk:
             return _FieldRefWalk(
                 self.context, all_arms=True, expand_quantifiers=self.expand_quantifiers
             ).predicate(lower_enabled(pred))
+        if self.invariant and isinstance(pred, (_And, _Or, _Implies)):
+            return [
+                ref
+                for expr, safe in _guarded_parts(pred)
+                for ref in self.predicate(expr)
+                if not safe or field_context_key(ref) not in safe
+            ]
         if isinstance(pred, (_And, _Or)):
             return [ref for expr in pred.exprs for ref in self.predicate(expr)]
         if isinstance(pred, _Not):

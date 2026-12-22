@@ -6,8 +6,8 @@ predicate over a state, so every caller that produces states (a scenario's pre/
 post, each accepted step of a flow) must check them — here, once, instead of
 copying the logic per runner.
 
-Applicability is presence-aware and recomputed per state: an invariant whose
-referenced entity is absent (a Scope slot stores ``Absent(ref)`` under its key,
+Applicability is presence-aware and recomputed per state: an invariant whose unguarded
+input is absent (a Scope slot stores ``Absent(ref)`` under its key,
 so a key in the context does not mean the entity is present) is not applicable.
 ``Create`` makes such an invariant applicable; ``Delete`` makes it inapplicable
 again — so callers must re-evaluate against each state, not a precomputed list.
@@ -31,7 +31,7 @@ from analint.models.scope import (
 from analint.reporter.base import Code, Finding, Severity
 from analint.validator.model_memo import memoized
 from analint.validator.rule_checker import compile_predicate
-from analint.validator.structural import _collect_field_refs, _describe
+from analint.validator.structural import _describe, _invariant_refs
 
 
 def emitted_mismatch(assertion: Emitted, events: Iterable[Event | type[Event]]) -> str | None:
@@ -86,11 +86,11 @@ class InvariantPlan:
         self.expression = inv.expression
         self._compiled: Callable[[dict], bool] | None = None
         self._keys = frozenset(
-            field_context_key(ref) for ref in _collect_field_refs(self.expression, {})
+            field_context_key(ref) for ref in _invariant_refs(self.expression, {})
         )
         none_present = {key: Absent(key) for key in self._keys if isinstance(key, InstanceRef)}
         free = frozenset(
-            field_context_key(ref) for ref in _collect_field_refs(self.expression, none_present)
+            field_context_key(ref) for ref in _invariant_refs(self.expression, none_present)
         )
         self._presence_dependent = self._keys != free
         self._present_keys: tuple[tuple[frozenset, frozenset], frozenset] | None = None
@@ -134,7 +134,7 @@ class InvariantPlan:
         )
         if self._present_keys is None or self._present_keys[0] != signature:
             keys = frozenset(
-                field_context_key(ref) for ref in _collect_field_refs(self.expression, context)
+                field_context_key(ref) for ref in _invariant_refs(self.expression, context)
             )
             self._present_keys = (signature, keys)
         return self._present_keys[1]
@@ -146,7 +146,7 @@ def _fixture_invariant_plan(inv: Invariant) -> InvariantPlan:
 
 
 def invariant_is_applicable(inv: Invariant, context: dict) -> bool:
-    """An invariant is applicable in this state only when every referenced entity
+    """An invariant is applicable in this state only when every unguarded input
     is present — its key is in the context and (for a Scope slot) not absent.
 
     The single source of truth for presence-aware applicability, shared by the

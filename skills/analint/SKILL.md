@@ -191,6 +191,11 @@ For `check`:
 - Exit `3`: specification load failure.
 - Exit `4`: `INCONCLUSIVE`; the exploration budget proved nothing.
 
+When `exploration_limited` is true, report the scope of the PASS. It gives
+no guarantee about transitions excluded by `explore_pre` or `explore_states`.
+Inspect the limits with `show`. Exercise each affected changed action in a
+flow beyond the limit, even if it fired elsewhere in the graph.
+
 Check each passing property's `never_fired` by root set against the changed
 action IDs. Reproduce gaps with a flow using the relevant input values.
 An absent note does not prove that the changed branch ran.

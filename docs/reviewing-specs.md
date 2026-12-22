@@ -143,7 +143,9 @@ would silently change what the desk sells. Moving that expression to
 `explore_pre` preserves concrete sales but still hides the fourth sale from
 exploration through this action. Neither approach establishes what happens
 at 300. Keep a fixed boundary example at 300, record any smaller search
-domain and state which question remains unanswered.
+domain and state which question remains unanswered. Check
+`exploration_limited` on each passing property. Exercise the fourth sale in
+a flow even if the action fired on the first three sales.
 
 For this example, the default state has zero holds and no action creates
 one. The `convert_full` scenario exercises a supplied snapshot. It cannot

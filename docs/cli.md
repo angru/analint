@@ -275,10 +275,20 @@ for queries; invariant violations and evaluation errors fail their invariant che
 with one shortest witness per root set without blocking unrelated checks. Use
 `--compact` to group repeated findings without treating the group count as a
 count of unique defects.
-When exploration limits apply to an `Unreachable`, `NoDeadEnd`, or
-`DeadActions` check, the terminal shows “exploration limits” and its JSON
-result includes `exploration_limited: true`. `show` lists `explore_states`
-in the model overview and `explore_pre` on actions and action families.
+
+#### Exploration limits
+
+Every invariant and query includes a boolean `exploration_limited` in full
+and compact JSON. It is true when the model uses `explore_states` or an
+action in the checked slice has `explore_pre`. A limit can apply even if
+the action fired. The flag does not say whether any transition was cut.
+
+The terminal marks affected checks and reports `PASS within exploration limits`
+when any passing property used limits. JSON keeps `verdict: "PASS"` and the
+same exit status. The summary counts passing properties under limits
+(`limited_passes`), expanded actions with `explore_pre` across the model
+(`limited_actions`) and global `explore_states` predicates (`state_limits`).
+Use `show` to inspect these predicates. Exercise excluded paths with a flow.
 
 Both `NoDeadEnd` and `DeadActions` evaluate only the transition graph: `NoDeadEnd`
 slices to its goal (including terminal locks), and `DeadActions` explores the

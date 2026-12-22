@@ -13,6 +13,7 @@ from analint import (
     Entity,
     Field,
     If,
+    Implies,
     Invariant,
     Lifecycle,
     NoDeadEnd,
@@ -130,13 +131,13 @@ def test_applicability_slice_show_cache_and_lock_share_the_lowered_reads():
     assert lock_after != lock_before
 
 
-def scoped_probe():
+def scoped_probe(guard):
     quotes = Scope(Quote, keys=["one"], initially_present=False)
     one = quotes["one"]
     entry = Action(id="entry", pre=[Present(one), one.amount == 1])
     create = Action(id="create", effect=[Create(one)])
-    # Missing scoped input skips the invariant. The complete state must fail.
-    inv = Invariant(And(Present(one), Not(Enabled(entry))), id="probe")
+    # And requires the slot immediately. Implies checks the probe after creation.
+    inv = Invariant(guard(Present(one), Not(Enabled(entry))), id="probe")
     spec = Spec(
         id="scoped_probe",
         name="Scoped probe",
@@ -151,13 +152,14 @@ def scoped_probe():
 
 
 @pytest.mark.parametrize("mode", ["sliced", "whole", "bdd"])
-def test_scoped_enabled_invariant_and_queries(mode):
-    spec, _ = scoped_probe()
+@pytest.mark.parametrize("guard,trace", [(And, []), (Implies, ["create"])])
+def test_scoped_enabled_invariant_and_queries(mode, guard, trace):
+    spec, _ = scoped_probe(guard)
     result = validate_spec(spec, sliced=mode != "whole", fast=mode == "bdd")
 
     [checked] = result.invariant_results
     assert checked.status == "FAIL"
-    assert checked.trace == ["create"]
+    assert checked.trace == trace
     assert {query.query_id: query.status for query in result.query_results} == {
         "safe": "PASS",
         "can_recover": "PASS",
@@ -166,12 +168,13 @@ def test_scoped_enabled_invariant_and_queries(mode):
         assert checked.backend == "bdd"
 
 
-def test_tlc_enabled_invariant_only_checks_complete_states():
+@pytest.mark.parametrize("guard,trace", [(And, []), (Implies, ["create"])])
+def test_tlc_enabled_invariant_respects_presence_guard(guard, trace):
     try:
         find_tlc()
     except TlcUnavailable as exc:
         pytest.skip(str(exc))
-    spec, inv = scoped_probe()
+    spec, inv = scoped_probe(guard)
     spec.close_references()
     roots, error = build_canonical_initials(spec)
     assert error is None
@@ -180,4 +183,4 @@ def test_tlc_enabled_invariant_only_checks_complete_states():
 
     assert result.status == "violation"
     assert result.violated == "Target"
-    assert result.trace == ["create"]
+    assert result.trace == trace

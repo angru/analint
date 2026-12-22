@@ -425,6 +425,8 @@ def _run_checks(
     result = ValidationResult(
         spec_id=spec.id,
         spec_name=spec.name,
+        limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
+        state_limits=len(spec.explore_states),
         load_errors=[str(e) for e in load_errors],
     )
 
@@ -862,7 +864,9 @@ def _run_checks(
                         )
                     elif query_result.backend is None:
                         cover_actions(analysis, initials, budget, explorations, actions=actions)
-                    query_result.exploration_limited = query_has_limits(query, spec, analysis)
+                    query_result.exploration_limited = query_has_limits(
+                        query, spec, analysis, initials
+                    )
                 setup_ms += (perf_counter() - started) * 1000
             if query_result is None:
                 if route is not None and fast_run is not None:
@@ -914,7 +918,7 @@ def _run_checks(
                             query.id,
                             type(query).__name__,
                             elapsed_ms=elapsed_ms,
-                            exploration_limited=query_has_limits(query, spec, analysis),
+                            exploration_limited=query_has_limits(query, spec, analysis, initials),
                         ),
                         f"query:{query.id}",
                         stock_ms=elapsed_ms,
@@ -1270,6 +1274,7 @@ def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> 
     primary, secondary = (
         (other, first) if priority[other.status] > priority[first.status] else (first, other)
     )
+    primary.exploration_limited |= secondary.exploration_limited
     if primary.status == QueryStatus.PASS:
         primary.never_fired.update(secondary.never_fired)
     else:

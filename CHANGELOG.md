@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-22
+
+### Fixed
+
+- Safety checks retain terminal locks that differ between initial states.
+  A closed first root could previously hide a violation from an open root (#247).
+- Invariants honor explicit presence guards. Deleting a required slot now
+  violates `And(Present(slot), ...)` even when the next term reads it (#248).
+- All invariant and query results report exploration limits. The terminal
+  qualifies a passing verdict and JSON includes summary counts. Exit codes
+  and the three JSON verdicts are unchanged (#249).
+
 ## [0.15.0] — 2026-12-20
 
 ### Added

@@ -5,6 +5,14 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.15.1
+
+Rerun checks with multiple initial states and terminal lifecycles. Earlier
+versions could miss a violation when a terminal state came first. Review
+invariants that start with `Present` and then read the same slot. Use
+`Implies` only if absence really is allowed. Existing syntax is unchanged.
+See [exploration limits](cli.md#exploration-limits) for reporting changes.
+
 ## Migrating to 0.15.0
 
 Existing specifications and engine locks work unchanged. JSON consumers
@@ -294,7 +302,7 @@ resolved_leaves_no_open_ticket = Invariant(
 ```
 
 Listed invariants are automatically verified from the canonical roots and
-checked before and after scenario/flow actions where applicable. Direct reads
+checked before and after scenario/flow actions where applicable. Unguarded reads
 of a missing instance make an invariant inapplicable to that snapshot. Quantified
 reads follow present scope members. Keep one-field constraints in `Field`;
 use invariants for relationships between fields or entities.
@@ -469,8 +477,16 @@ not imply pre-state presence, `Present` under `Not` or `Or` guards nothing on
 its own, and `Implies` / quantifiers retain their local short-circuit rules.
 Other unguarded reads of a scoped slot emit a structural warning and raise an
 evaluation error when the slot is absent. In invariants and queries, guard
-possibly absent reads explicitly with `And(Present(ref), ref.field == value)`
-or `Implies(Present(ref), ...)`.
+possibly absent reads explicitly. Put the guard before the read.
+
+- `And(Present(ref), ref.field == value)` requires the slot to exist and
+  contain the expected value. Deleting it violates the invariant.
+- `Implies(Present(ref), ref.field == value)` checks the value only when
+  the slot exists. An absent slot satisfies this condition.
+
+An unguarded invariant such as `Invariant(ref.field == value)` still skips
+absent slots. When no explored state allows evaluation, the check reports
+`NOT_CHECKED` and JSON includes `states_inapplicable` for that exploration.
 
 ### Declared keys and initial presence
 

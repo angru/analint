@@ -99,7 +99,7 @@ def result_to_dict(
                 "states_explored": qr.states_explored,
                 **({"elapsed_ms": round(qr.elapsed_ms, 3)} if qr.elapsed_ms is not None else {}),
                 "trace": qr.trace,
-                **({"exploration_limited": True} if qr.exploration_limited else {}),
+                "exploration_limited": qr.exploration_limited,
                 **({"slice": qr.slice} if qr.slice is not None else {}),
                 **({"never_fired": qr.never_fired} if qr.never_fired else {}),
                 **({"model": qr.model} if qr.model is not None else {}),
@@ -122,6 +122,12 @@ def result_to_dict(
                 "states_explored": ir.states_explored,
                 **({"elapsed_ms": round(ir.elapsed_ms, 3)} if ir.elapsed_ms is not None else {}),
                 "trace": ir.trace,
+                "exploration_limited": ir.exploration_limited,
+                **(
+                    {"states_inapplicable": ir.states_explored}
+                    if ir.status == "NOT_CHECKED" and ir.states_explored
+                    else {}
+                ),
                 **({"slice": ir.slice} if ir.slice is not None else {}),
                 **({"never_fired": ir.never_fired} if ir.never_fired else {}),
                 **({"model": ir.model} if ir.model is not None else {}),
@@ -148,6 +154,9 @@ def result_to_dict(
             for fr in result.flow_results
         ],
         "summary": {
+            "limited_passes": result.limited_passes,
+            "limited_actions": result.limited_actions,
+            "state_limits": result.state_limits,
             "passed": result.passed_count,
             "failed": result.failed_count,
             "warnings": result.warning_count,

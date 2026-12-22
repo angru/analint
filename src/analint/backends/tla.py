@@ -78,7 +78,7 @@ from analint.models.scope import InstanceField, InstanceRef, context_key_label
 from analint.validator.enabled import lower_enabled
 from analint.validator.exploration_limits import check_roots
 from analint.validator.structural import (
-    _asserted_present,
+    _asserted,
     _collect_field_refs,
     _implied_pre_present,
     _outside_refs,
@@ -513,7 +513,7 @@ class _Renderer:
             safe = set(self.safe)
             for e in pred.exprs:
                 items.append(_Renderer(self.model, self.rec, set(safe)).eval_pred(e))
-                safe |= _asserted_present(e)
+                safe |= _asserted(e)
             s_all, v_all = "TRUE", "TRUE"
             for s_i, v_i in reversed(items):
                 s_all = _tla_and([s_i, _tla_implies(v_i, s_all)])
@@ -535,9 +535,9 @@ class _Renderer:
             return s, f"~({v})"
         if isinstance(pred, _Implies):
             ls, lv = self.eval_pred(pred.left)
-            rs, rv = _Renderer(
-                self.model, self.rec, self.safe | _asserted_present(pred.left)
-            ).eval_pred(pred.right)
+            rs, rv = _Renderer(self.model, self.rec, self.safe | _asserted(pred.left)).eval_pred(
+                pred.right
+            )
             return _tla_and([ls, _tla_implies(lv, rs)]), f"({lv} => {rv})"
         if isinstance(pred, _ForAll):
             safe_terms, val_terms = [], []
@@ -606,20 +606,9 @@ def _tla_implies(cond: str, body: str) -> str:
     return f"({cond} => {body})"
 
 
-def _asserted(pred: Any, truth: bool = True) -> set:
-    """Slots that the predicate's outcome proves present."""
-    if isinstance(pred, _Not):
-        return _asserted(pred.expr, not truth)
-    if truth and isinstance(pred, _Present) and isinstance(pred.target, InstanceRef):
-        return {pred.target}
-    if (truth and isinstance(pred, _And)) or (not truth and isinstance(pred, _Or)):
-        return set().union(*(_asserted(e, truth) for e in pred.exprs))
-    return set()
-
-
 def _guarded(model: _Model, rec: dict[Any, str], pred: Any) -> str:
-    """``applicable => pred``: what analint checks for an invariant. Under the
-    implication the referenced slots are present, so reading them is safe."""
+    """``applicable => pred``: what analint checks for an invariant. Explicit
+    presence guards protect their own reads inside the predicate."""
     safe = {r.instance for r in _outside_refs(pred) if isinstance(r, InstanceField)}
     return f"({_applicable(model, rec, pred)} => {_Renderer(model, rec, safe).pred(pred)})"
 

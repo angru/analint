@@ -19,6 +19,7 @@ from analint import (
     Add,
     And,
     Create,
+    Delete,
     Entity,
     Field,
     Implies,
@@ -186,6 +187,24 @@ def test_a_hard_field_bound_is_a_reported_defect():
     assert outcome.status == "violation"
     assert outcome.violated.startswith("NoDefect_")
     assert outcome.trace == ["bump"]  # the state from which the next bump breaks le=1
+
+
+def test_guarded_invariant_checks_absence_after_delete():
+    class Seat(Entity):
+        taken: bool = True
+
+    seats = Scope(Seat, keys=["a"])
+    a = seats["a"]
+    spec = Spec(
+        id="seats",
+        name="Seats",
+        scopes=[seats],
+        entities=[Seat],
+        actions=[Action(id="remove", effect=[Delete(a)])],
+    )
+    required = _tlc(spec, Target("holds", And(Present(a), a.taken)))
+    assert (required.status, required.trace) == ("violation", ["remove"])
+    assert _tlc(spec, Target("holds", Implies(Present(a), a.taken))).status == "ok"
 
 
 def test_presence_guards_creation_and_modification():

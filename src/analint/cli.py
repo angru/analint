@@ -425,6 +425,10 @@ def mutate(
     what_if: Path | None = typer.Option(None, "--what-if"),
     depth: int = typer.Option(3, "--depth", min=0, help="Steps before the target action"),
     max_states: int = typer.Option(20000, "--max-states", min=1),
+    property_timeout: float = typer.Option(
+        60.0, "--property-timeout", min=0.001, help="Seconds per property run, including baseline"
+    ),
+    full: bool = typer.Option(False, "--full", help="Try all rules of actions affected by --base"),
     properties: bool = typer.Option(
         False, "--properties", help="Also run property checks on survivors (slow)"
     ),
@@ -436,6 +440,8 @@ def mutate(
 
     if (base is None) == (not action):
         raise typer.BadParameter("Choose --base REV or one or more --action IDs")
+    if full and base is None:
+        raise typer.BadParameter("--full requires --base")
     prepared = prepare_model(path, what_if=what_if)
     if prepared.load_errors or prepared.spec is None:
         _emit(
@@ -449,7 +455,20 @@ def mutate(
                 "findings": [f.to_dict() for f in prepared.structural_findings],
             }
         )
-    report = run_mutations(prepared, path, base, action or [], depth, max_states, properties)
+    try:
+        report = run_mutations(
+            prepared,
+            path,
+            base,
+            action or [],
+            depth,
+            max_states,
+            properties,
+            full,
+            property_timeout,
+        )
+    except SelectionError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     if "error" in report:
         _emit_error(report)
     if format == OutputFormat.json:
@@ -465,17 +484,22 @@ def mutate(
         typer.echo("Install analint[smt] to compare accepted transitions.")
     if report.get("loop_review"):
         typer.echo("Changed loops may affect selection. Inspect impact and use --action.")
+    groups: dict[str, list[dict]] = {}
     for row in report["review"]:
-        source = row["source"]
-        location = f"{source['id']}:{source['line']}" if source else "source unknown"
-        detail = row["status"] + ", no chain found within limits"
-        if flow := row.get("flow"):
-            detail = (
-                f"from {flow['given_from']}: {' -> '.join(flow['actions'])} ({flow['expected']})"
-            )
-        if row.get("properties") == "INCONCLUSIVE":
-            detail += " [properties inconclusive]"
-        typer.echo(f"{row['id']} {location} {row['rule']} — {detail}")
+        groups.setdefault(row["rule"], []).append(row)
+    for rule, rows in groups.items():
+        typer.echo(rule)
+        for row in rows:
+            source = row["source"]
+            location = f"{source['id']}:{source['line']}" if source else "source unknown"
+            detail = row["status"] + ", no chain found within limits"
+            if flow := row.get("flow"):
+                detail = f"from {flow['given_kind']} {flow['given_from']}: {' -> '.join(flow['actions'])} ({flow['expected']})"
+            if "property_timeout" in row:
+                detail += f" [properties inconclusive after {row['property_timeout']:g}s]"
+            elif row.get("properties") == "INCONCLUSIVE":
+                detail += " [properties inconclusive]"
+            typer.echo(f"  {row['id']} {location} — {detail}")
 
 
 @app.command()

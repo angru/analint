@@ -3,22 +3,25 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from analint.impact import _snapshot, impact
+from analint.impact import _loop_review, _snapshot, _source_pair
 from analint.loader.python_loader import _package_context, resolve_entry
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
+from analint.models.entity import EntityMeta
 from analint.models.flow import Assert, Flow, Refused, step_action
 from analint.models.predicate import Not, _Eq
 from analint.models.quantifier import Present
 from analint.models.root import Spec
 from analint.models.scenario import Scenario
 from analint.models.scope import field_context_key
+from analint.mutation_selection import Changes, Selection
 from analint.query import _effect_str
 from analint.reporter.base import Verdict
 from analint.source_refs import _action_paths
@@ -26,6 +29,7 @@ from analint.validator.engine import PreparedModel, validate_spec
 from analint.validator.explorer import state_key
 from analint.validator.flow_runner import run_flow
 from analint.validator.kernel import Outcome, build_plan, step
+from analint.validator.run_budget import run_bounded
 from analint.validator.scenario_runner import run_scenario
 from analint.validator.state_checks import build_snapshot_context, check_invariants
 from analint.validator.structural import _describe
@@ -74,11 +78,16 @@ def _checkpoint(trial: Trial, post: dict) -> Assert:
     return Assert(field == getattr(post[field_context_key(field)], field.field_name))
 
 
-def _snippet(spec: Spec, bindings: dict, start: Flow, flow: Flow) -> str | None:
+def _snippet(spec: Spec, bindings: dict, start: Flow | Scenario, flow: Flow) -> str | None:
     """Render a standalone hypothesis only for steps with importable names."""
     imports = {"Flow": "analint"}
 
     def ref(obj: Any) -> str:
+        # A generated example/action may be registered only in a collection.
+        # Look it up by stable ID on the imported root, never by list position.
+        if id(obj) not in bindings and isinstance(obj, Flow | Scenario | Action):
+            collection = {Flow: "flows", Scenario: "scenarios", Action: "actions"}[type(obj)]
+            return f"next(x for x in {ref(spec)}.{collection} if x.id == {obj.id!r})"
         module, name = bindings[id(obj)]
         if name in {"Assert", "Flow", "Refused"} or imports.setdefault(name, module) != module:
             raise KeyError(name)
@@ -95,6 +104,8 @@ def _snippet(spec: Spec, bindings: dict, start: Flow, flow: Flow) -> str | None:
         if not action.family:
             return ref(action)
         family = next(a for a in spec._declared_actions if a.id == action.family)
+        if id(family) not in bindings:
+            return ref(action)
         args = ", ".join(f"{k}={literal(v)}" for k, v in (action._bindings or {}).items())
         return f"{ref(family)}.bind({args})"
 
@@ -125,7 +136,7 @@ def _snippet(spec: Spec, bindings: dict, start: Flow, flow: Flow) -> str | None:
 def _witness(
     spec: Spec,
     trial: Trial,
-    start: Flow,
+    start: Flow | Scenario,
     path: tuple[Action, ...],
     ctx: dict,
     post: dict | None,
@@ -150,6 +161,7 @@ def _witness(
         return None
     witness = {
         "given_from": start.id,
+        "given_kind": "scenario" if isinstance(start, Scenario) else "flow",
         "actions": [a.id for a in (*path, trial.action)],
         "expected": expected,
     }
@@ -159,7 +171,12 @@ def _witness(
 
 
 def _search(
-    spec: Spec, trials: list[Trial], starts: list[Flow], depth: int, max_states: int, bindings: dict
+    spec: Spec,
+    trials: list[Trial],
+    starts: Sequence[Flow | Scenario],
+    depth: int,
+    max_states: int,
+    bindings: dict,
 ) -> tuple[dict, int]:
     """Bounded multi-source BFS. Only real, invariant-preserving steps can extend a path."""
     if not trials or not starts:
@@ -167,7 +184,7 @@ def _search(
     pending = deque()
     seen = set()
 
-    def enqueue(start: Flow, path: tuple[Action, ...], ctx: dict) -> None:
+    def enqueue(start: Flow | Scenario, path: tuple[Action, ...], ctx: dict) -> None:
         if len(seen) >= max_states:
             return
         key = state_key(ctx)
@@ -223,7 +240,7 @@ def _search(
     return found, len(seen)
 
 
-def _properties(spec: Spec, trial: Trial | None) -> Verdict:
+def _properties(spec: Spec, trial: Trial | None, seconds: float) -> tuple[Verdict, bool]:
     # Examples have already run. Keep the original declarations for predicates
     # such as Enabled, and substitute just the executable transition.
     actions = (
@@ -232,7 +249,10 @@ def _properties(spec: Spec, trial: Trial | None) -> Verdict:
         else [trial.variant if a is trial.action else a for a in spec.actions]
     )
     model = spec.model_copy(update={"actions": actions, "flows": [], "scenarios": []})
-    return validate_spec(model, fast=True).verdict
+    result = run_bounded(lambda: validate_spec(model, fast=True), seconds, None)
+    if result.interruption is not None:
+        return Verdict.INCONCLUSIVE, True
+    return result.verdict, False
 
 
 def experiment(
@@ -242,6 +262,8 @@ def experiment(
     max_states: int,
     properties: bool = False,
     bindings: dict | None = None,
+    selection: dict[str, Selection] | None = None,
+    property_timeout: float = 60.0,
 ) -> dict:
     missed = []
     detected = {}
@@ -255,6 +277,8 @@ def experiment(
         for part in ("pre", "effect"):
             items = getattr(action, part)
             for i, item in enumerate(items):
+                if selection is not None and (part, i) not in selection[action.id]:
+                    continue
                 variant = action.model_copy(update={part: items[:i] + items[i + 1 :]})
                 rule = _describe(item) if part == "pre" else _effect_str(item)
                 trial = Trial(action, variant, part, i, rule)
@@ -266,6 +290,17 @@ def experiment(
 
     found, states = _search(spec, missed, starts, depth, max_states, bindings or {})
     remaining = [t for t in missed if t.id not in found]
+    # A wider first layer can crowd out deeper paths from relevant flows.
+    # Preserve those results, then give only unresolved trials a second pass.
+    other_states = 0
+    if remaining:
+        unresolved = {id(t.action) for t in remaining}
+        direct = {id(f) for f in starts}
+        extra: list[Flow | Scenario] = [s for s in spec.scenarios if id(s.action) in unresolved]
+        extra.extend(f for f in spec.flows if id(f) not in direct)
+        more, other_states = _search(spec, remaining, extra, depth, max_states, bindings or {})
+        found.update(more)
+        remaining = [t for t in remaining if t.id not in more]
     comparisons = {}
     smt = find_spec("z3") is not None
     if remaining and smt:
@@ -273,16 +308,19 @@ def experiment(
 
         comparisons = compare(spec, remaining)
     rows = []
-    if properties and missed and _properties(spec, None) != Verdict.PASS:
-        return {"error": "Original property checks did not pass"}
-    same = 0
+    same = [key for key, verdict in comparisons.items() if verdict == "same"]
+    if properties and len(missed) > len(same):
+        baseline, interrupted = _properties(spec, None, property_timeout)
+        if interrupted:
+            return {"error": "Original property check timed out. Increase --property-timeout."}
+        if baseline != Verdict.PASS:
+            return {"error": "Original property checks did not pass"}
     for trial in missed:
         status = comparisons.get(trial.id, "unknown")
         if status == "same":
-            same += 1
             continue
         if properties:
-            verdict = _properties(spec, trial)
+            verdict, interrupted = _properties(spec, trial, property_timeout)
             if verdict == Verdict.FAIL:
                 detected[trial.id] = "property check"
                 continue
@@ -296,16 +334,24 @@ def experiment(
             row["flow"] = found[trial.id]
         if properties:
             row["properties"] = verdict.value
+            if interrupted:
+                row["property_timeout"] = property_timeout
         rows.append(row)
     return {
         "schema": "analint.mutate/experimental",
         "actions": [a.id for a in actions],
-        "total": len(rows) + same + len(detected),
+        "total": len(rows) + len(same) + len(detected),
         "detected": detected,
-        "same_transition": same,
+        "same_transition": len(same),
+        "same_transition_ids": same,
         "properties": properties,
         "smt_available": smt,
-        "search": {"states": states, "max_states": max_states, "depth": depth},
+        "search": {
+            "states": states,
+            "additional_states": other_states,
+            "max_states": max_states,
+            "depth": depth,
+        },
         "review": rows,
     }
 
@@ -318,26 +364,25 @@ def mutate(
     depth: int,
     max_states: int,
     properties: bool,
+    full: bool = False,
+    property_timeout: float = 60.0,
 ) -> dict:
     spec = prepared.spec
     assert spec is not None
     entry = resolve_entry(path)
-    if base is not None:
-        diff = impact(base, path)
-        if "error" in diff:
-            return diff
-        relative = Path(diff["entry"])
-        root = entry.parents[len(relative.parts) - 1]
-    else:
-        root, _ = _package_context(entry)
-        relative = entry.relative_to(root)
     try:
-        definitions = _snapshot(root, relative, None).definitions
+        if base is not None:
+            root, _, commit, before, after = _source_pair(base, path)
+            definitions = after.definitions
+            keys = sorted(k for k in definitions if definitions[k] != before.definitions.get(k))
+        else:
+            root, _ = _package_context(entry)
+            definitions = _snapshot(root, entry.relative_to(root), None).definitions
+            keys = sorted(definitions)
     except (OSError, ValueError, SyntaxError, RecursionError) as exc:
         if base is not None:
             return {"error": str(exc)}
-        definitions = {}  # Explicit IDs still work outside the static source graph.
-    keys = diff["added"] + diff["changed"] if base is not None else sorted(definitions)
+        definitions, keys = {}, []
     paths = _action_paths(root, definitions, keys, spec, prepared.modules)
     locations = {p["id"]: p["chain"][-1] for p in paths}
     wanted = set(locations if base is not None else names)
@@ -346,6 +391,7 @@ def mutate(
         unknown = wanted - {a.id for a in actions} - {a.family for a in actions}
         if unknown:
             return {"error": f"Unknown action(s): {', '.join(sorted(unknown))}"}
+    entities: dict[str, type] = {}
     bindings = {}
     for module in prepared.modules:
         filename = vars(module).get("__file__")
@@ -357,6 +403,8 @@ def mutate(
             continue
         local = file.relative_to(root)
         for key, value in vars(module).items():
+            if isinstance(value, EntityMeta):
+                entities[f"{local}:{key}"] = value
             if key.isidentifier() and not key.startswith("_"):
                 # Prefer the defining module over any incidental re-export.
                 if f"{local}:{key}" in definitions or (
@@ -365,12 +413,19 @@ def mutate(
                     bindings[id(value)] = (name, key)
                 else:
                     bindings.setdefault(id(value), (name, key))
+    selection = None
+    if base is not None and not full:
+        changes = Changes(before.definitions, definitions, entities)
+        selection = {a.id: changes.select(locations[a.family or a.id]["id"], a) for a in actions}
+        actions = [a for a in actions if selection[a.id]]
     with prepared.memo.activate():
-        report = experiment(spec, actions, depth, max_states, properties, bindings)
+        report = experiment(
+            spec, actions, depth, max_states, properties, bindings, selection, property_timeout
+        )
     if "error" in report:
         return report
     if base is not None:
-        report.update(base=diff["base"], loop_review=diff["loop_review"])
+        report.update(base=commit, full=full, loop_review=_loop_review(before, after))
     sources = {a.id: locations.get(a.family or a.id) for a in actions}
     for row in report["review"]:
         row["source"] = sources[row["action"]]

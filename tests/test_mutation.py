@@ -30,11 +30,13 @@ def test_one_use_at_a_time_replays_chains_and_preserves_loaded_objects():
     rejection, effect = report["review"]
     assert rejection["flow"] == {
         "given_from": "happy",
+        "given_kind": "flow",
         "actions": ["lock", "enter"],
         "expected": "refused",
     }
     assert effect["flow"] == {
         "given_from": "happy",
+        "given_kind": "flow",
         "actions": ["enter"],
         "expected": "Door.open == True",
     }
@@ -187,3 +189,165 @@ def test_presence_changes_replay_even_without_symbolic_scope_support():
     spec = Spec(id="s", name="S", actions=[install, remove], flows=[start, end])
     report = experiment(spec, spec.actions, 0, 10)
     assert [row["status"] for row in report["review"]] == ["witness", "witness"]
+
+
+def _baseline(tmp_path, before, after):
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+            cwd=tmp_path,
+            check=True,
+        )
+
+    git("init", "-b", "main")
+    entry = tmp_path / "spec.py"
+    entry.write_text("raise RuntimeError('never execute base')\n" + dedent(before))
+    git("add", "spec.py")
+    git("commit", "-m", "baseline", "--no-gpg-sign")
+    entry.write_text(dedent(after))
+    return entry
+
+
+def test_base_filters_by_item_preserving_indirect_changes_and_duplicates(tmp_path):
+    source = """\
+        from analint import Action, Entity, Field, Set, Spec
+        class Meter(Entity):
+            value: int = Field(default=1)
+        limit = 3
+        allowed = Meter.value < limit
+        edit = Action(pre=[allowed, Meter.value > 0], effect=[Set(Meter.value, 1)])
+        read = Action(pre=[Meter.value > 0])
+        spec = Spec(id="s", name="S", actions=[edit,read])
+    """
+    new = source.replace("limit = 3", "limit = 4").replace(
+        "allowed, Meter.value > 0", "Meter.value > 0, allowed, Meter.value > 0"
+    )
+    entry = _baseline(tmp_path, source, new)
+    report = json.loads(_invoke(entry, "--base", "main", "-f", "json"))
+    assert report["total"] == 2
+    assert {r["id"] for r in report["review"]} | set(report["same_transition_ids"]) == {
+        "edit.pre.1",
+        "edit.pre.2",
+    }
+    assert json.loads(_invoke(entry, "--base", "main", "--full", "-f", "json"))["total"] == 4
+
+
+def test_shared_writes_and_unrelated_uses_of_a_changed_class(tmp_path):
+    source = """\
+        from analint import Action, Entity, Field, Set, Spec
+        class Meter(Entity):
+            value: int = Field(default=1)
+        writes = [Set(Meter.value, 0)]
+        clear = Action(pre=[Meter.value > 0], effect=writes)
+        reset = Action(effect=[*writes])
+        read = Action(pre=[Meter.value == 1])
+        spec = Spec(id="s", name="S", actions=[clear,reset,read])
+    """
+    new = source.replace("value: int", "used: bool = False\n            value: int").replace(
+        "writes = [", "writes = [Set(Meter.used, True), "
+    )
+    entry = _baseline(tmp_path, source, new)
+    report = json.loads(_invoke(entry, "--base", "main", "-f", "json"))
+    assert report["actions"] == ["clear", "reset"]
+    assert report["total"] == 2
+    assert [r["id"] for r in report["review"]] == ["clear.effect.0", "reset.effect.0"]
+    full = json.loads(_invoke(entry, "--base", "main", "--full", "-f", "json"))
+    assert full["total"] == 6
+
+
+def test_unchanged_extracted_expression_and_changed_factory_item(tmp_path):
+    source = """\
+        from analint import Action, Entity, Field, Set, Spec
+        class Meter(Entity):
+            value: int = Field(default=1)
+        def pair(x):
+            first = Action(pre=[x > 0])
+            second = Action(pre=[x > 0, x < 2], effect=[Set(x, 0)])
+            return first, second
+        a, b = pair(Meter.value)
+        spec = Spec(id="s", name="S", actions=[a,b])
+    """
+    new = (
+        source.replace(
+            "def pair(x):", "def positive(v):\n            return v > 0\n        def pair(x):"
+        )
+        .replace("x > 0", "positive(x)")
+        .replace("x < 2", "x < 3")
+    )
+    entry = _baseline(tmp_path, source, new)
+    report = json.loads(_invoke(entry, "--base", "main", "-f", "json"))
+    assert report["actions"] == ["b"]
+    assert report["total"] == 1 and report["review"][0]["id"] == "b.pre.1"
+
+
+def test_replay_from_scenario_and_unrelated_flow(tmp_path):
+    entry = tmp_path / "spec.py"
+    entry.write_text(
+        dedent("""\
+        from analint import Action, Entity, Field, Scenario, Flow, Spec, Set
+        class Meter(Entity):
+            value: int = Field(default=1)
+        edit = Action(pre=[Meter.value > 0], effect=[Set(Meter.value, 3)])
+        other = Action(pre=[Meter.value == 0])
+        empty = Flow(given=[Meter(value=0)], steps=[other])
+        positive = Scenario(action=edit, given=[Meter()])
+        spec = Spec(id="s", name="S", actions=[edit, other], scenarios=[positive], flows=[empty])
+    """)
+    )
+    report = json.loads(_invoke(entry, "--action", "edit", "-f", "json"))
+    refusal, effect = [r["flow"] for r in report["review"]]
+    assert (refusal["given_kind"], refusal["given_from"]) == ("flow", "empty")
+    assert (effect["given_kind"], effect["given_from"]) == ("scenario", "positive")
+    patch = tmp_path / "case.py"
+    patch.write_text(effect["python"])
+    replay = json.loads(_invoke(entry, "--action", "edit", "--what-if", str(patch), "-f", "json"))
+    assert replay["detected"] == {"edit.effect.0": "probe"}
+
+
+def test_property_timeout_keeps_variant_visible_and_continues(monkeypatch):
+    import signal
+    import time
+
+    from analint.reporter.base import ValidationResult
+
+    if not hasattr(signal, "setitimer"):
+        pytest.skip("POSIX deadlines")
+    monkeypatch.setattr("analint.mutation.find_spec", lambda _: None)
+    calls = []
+
+    def check(model, **kwargs):
+        calls.append(len(model.actions[0].pre))
+        if len(calls) == 2:
+            time.sleep(2)
+            pytest.fail("deadline did not interrupt the variant")
+        return ValidationResult("s", "S")
+
+    monkeypatch.setattr("analint.mutation.validate_spec", check)
+    action = Action(id="try", pre=[Door.locked, Door.open])
+    spec = Spec(id="s", name="S", actions=[action])
+    report = experiment(spec, [action], 0, 1, properties=True, property_timeout=0.05)
+    assert calls == [2, 1, 1]
+    first, second = report["review"]
+    assert first["properties"] == "INCONCLUSIVE" and first["property_timeout"] == 0.05
+    assert second["properties"] == "PASS"
+    assert not report["detected"]
+
+
+def test_generated_action_and_fixture_use_registered_ids(tmp_path):
+    entry = tmp_path / "spec.py"
+    entry.write_text(
+        dedent("""\
+        from analint import Action, Entity, Field, Scenario, Set, Spec
+        class Meter(Entity):
+            value: int = Field(default=1)
+        edits = [Action(id="edit", effect=[Set(Meter.value, 3)])]
+        cases = [Scenario(id="sample", action=edits[0], given=[Meter()])]
+        spec = Spec(id="s", name="S", actions=edits, scenarios=cases)
+    """)
+    )
+    report = json.loads(_invoke(entry, "--action", "edit", "-f", "json"))
+    probe = report["review"][0]["flow"]["python"]
+    patch = tmp_path / "case.py"
+    patch.write_text(probe)
+    replay = json.loads(_invoke(entry, "--action", "edit", "--what-if", str(patch), "-f", "json"))
+    assert replay["detected"] == {"edit.effect.0": "probe"}

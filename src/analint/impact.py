@@ -52,6 +52,8 @@ class _Definition:
     line: int = field(compare=False)
     uses: dict[str, set[int]] = field(compare=False)
     attributes: dict[str, set[str]] = field(compare=False)
+    node: ast.stmt = field(compare=False)
+    imports: dict[str, str] = field(compare=False)
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -319,7 +321,14 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
                 uses, attributes = _reads(node, module, imports)
                 definitions[key] = _Definition(
-                    ast.dump(node), set(uses), _comparisons(node), node.lineno, uses, attributes
+                    ast.dump(node),
+                    set(uses),
+                    _comparisons(node),
+                    node.lineno,
+                    uses,
+                    attributes,
+                    node,
+                    imports,
                 )
 
     for declaration in definitions.values():
@@ -469,21 +478,26 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
     }
 
 
+def _source_pair(base: str, path: Path) -> tuple[Path, Path, str, _Snapshot, _Snapshot]:
+    entry = resolve_entry(path)
+    root = Path(os.fsdecode(_git(entry.parent, "rev-parse", "--show-toplevel").rstrip(b"\n")))
+    relative = entry.relative_to(root)
+    if entry.suffix != ".py" or ".venv" in relative.parts:
+        raise ValueError(f"Expected a Python spec entry, got {relative}")
+    commit = (
+        _git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
+        .decode()
+        .strip()
+    )
+    before = _snapshot(root, relative, commit)
+    after = _snapshot(root, relative, None)
+    return root, relative, commit, before, after
+
+
 def impact(base: str, path: Path) -> dict:
     """Compare local source declarations at the working tree and a Git commit."""
     try:
-        entry = resolve_entry(path)
-        root = Path(os.fsdecode(_git(entry.parent, "rev-parse", "--show-toplevel").rstrip(b"\n")))
-        relative = entry.relative_to(root)
-        if entry.suffix != ".py" or ".venv" in relative.parts:
-            raise ValueError(f"Expected a Python spec entry, got {relative}")
-        commit = (
-            _git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
-            .decode()
-            .strip()
-        )
-        before = _snapshot(root, relative, commit)
-        after = _snapshot(root, relative, None)
+        _, relative, commit, before, after = _source_pair(base, path)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
     return {

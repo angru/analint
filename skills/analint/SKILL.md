@@ -151,7 +151,9 @@ examples that now match even if both IDs survive. Explain intended changes
 and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
 When available, finish a rule change with `analint mutate --base main -p PATH -f json`.
-Confirm the selected actions or use `--action ID`. Check the fixture and expected
+This focuses on changed items. With generated rules, inspect `loop_review`
+and use `--full` if supported or `--action ID` for direct selection.
+Check the fixture and expected
 outcome before trying `flow.python` via `--what-if`. A missing chain leaves
 reachability open. Rerun mutation and full validation after adding a check.
 

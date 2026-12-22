@@ -1044,16 +1044,25 @@ Experimental CLI for reviewing a rule change. Run the normal checks first.
 
 ```bash
 analint mutate --base main -p . -f json
+analint mutate --base main --full -p .
 analint mutate --action approve --action cancel -p . --depth 3 --max-states 20000
-analint mutate --action approve -p . --what-if probe.py --properties
+analint mutate --action approve -p . --what-if probe.py --properties --property-timeout 60
 ```
 
 Choose one selection method. `--base REV` uses the [impact](#impact) source graph
-to follow added and changed declarations to registered actions. It inherits the
-graph's limits on imports and generated declarations. Check the selected
-`actions` and `loop_review` in JSON. Use repeatable `--action ID` to select
-individual actions or families directly. Only the current spec and optional
-hypothesis execute, so use trusted files. The Git base is read as source.
+to follow added and changed declarations to registered actions. It selects
+current guards and effects whose source expressions or dependencies changed.
+The comparison uses Python syntax trees and preserves repeated items. It can
+follow simple local expression helpers and distinguish fields of one entity.
+An edit confined to one field need not rerun every rule that uses the entity.
+
+This is a static estimate. Dynamic code can hide dependencies. An ambiguous
+match can include extra items. Inspect `actions` and `loop_review` in JSON.
+Use `--base REV --full` to try every item of every affected action, including
+unchanged items. Both modes inherit the source graph's import and generation
+limits. Use repeatable `--action ID` to select individual actions or families
+directly. Only the current spec and optional hypothesis execute, so use trusted
+files. The Git base is read as source.
 
 Each trial removes one `pre` or `effect` item from one concrete action, even
 when several actions share the same predicate. Indices start at zero. Other
@@ -1063,14 +1072,19 @@ The report locates the action declaration or enclosing group when known.
 The default run checks only scenarios and flows that invoke the action,
 including expected refusals. It stops on a failing original example. The
 optional `--properties` runs fast validation without examples on the original
-model and each surviving candidate that needs review. This can take minutes.
-An inconclusive result stays visible. Neither mode writes a lock or edits files.
+model and each surviving candidate that needs review. Each run has an independent
+60-second deadline by default, configurable with `--property-timeout SECONDS`.
+This requires POSIX timers. If the original run cannot pass, the comparison
+stops. If a variant times out, its row reports `properties: INCONCLUSIVE` and
+`property_timeout` in seconds. The command continues with the next variant.
+Neither mode writes a lock or edits files.
 
 In `-f json`, `detected` records a first failing example or property detection.
 Each `review` entry has one of three statuses.
 
 - `witness` gives a flow that passes before the removal and fails afterwards.
-  Start from `flow.given_from` and follow `flow.actions` to `flow.expected`.
+  Start from the scenario or flow named by `flow.given_kind` and `flow.given_from`,
+  then follow `flow.actions` to `flow.expected`.
   When names can be imported, try the optional `flow.python` as a standalone
   `--what-if` file. Check the expected result against the requirement first.
 - `different` means Z3 found a difference in accepted transitions on a complete
@@ -1080,14 +1094,18 @@ Each `review` entry has one of three statuses.
   `analint[smt]` to enable Z3. The prototype skips symbolic comparison for scopes.
 
 Search starts from the given snapshots of flows using any selected action.
-The defaults allow three accepted steps before the target and 20,000 distinct
-states across all starts. Search follows flow semantics including applicable
+A second pass tries unresolved removals from the corresponding scenarios and
+the other registered flows. The defaults allow three accepted steps before
+the target and 20,000 distinct states per pass. JSON reports `search.states`
+and `search.additional_states` separately. Search follows flow semantics including applicable
 invariants, independently of exploration filters. A witness establishes a path
 from that fixture only. Missing chains cannot prove unreachability.
 
 `same_transition` counts omitted trials where Z3 found no difference in the
-accepted transition relation on complete legal inputs. This comparison does
-not cover diagnostics on invalid transitions or every partial fixture.
+accepted transition relation on complete legal inputs. `same_transition_ids`
+lists those trials. This comparison does not cover diagnostics on invalid
+transitions or every partial fixture. Terminal output groups matching rule
+labels for readability. Each occurrence keeps its own ID and outcome.
 A successful command means the experiment ran. Keep `check` as the CI gate.
 
 ## impact

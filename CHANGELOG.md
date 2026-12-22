@@ -7,10 +7,16 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-22
+
 ### Added
 
 - Experimental `analint mutate` reviews individual guard and effect removals
   on selected actions and searches for replayable flows (#251).
+  Use `--base REV` for changed rules, `--full` for all rules in affected
+  actions or `--action ID` for explicit selection. Optional property checks
+  have a separate time limit for each variant.
+  Shared lists and new enum types can select extra rules (#255).
 
 ### Fixed
 

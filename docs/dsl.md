@@ -5,6 +5,16 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.16.0
+
+Existing specifications and engine locks work unchanged. After a rule change,
+try [`analint mutate --base main`](cli.md#mutate) to review example coverage.
+The command is experimental. Keep `check` as the CI gate.
+
+When a `--what-if` file fails to load, `check --only` now reports the load
+error first and exits with code 3. An unknown check ID in a valid model still
+returns code 2.
+
 ## Migrating to 0.15.1
 
 Rerun checks with multiple initial states and terminal lifecycles. Earlier

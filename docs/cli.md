@@ -1056,7 +1056,9 @@ The comparison uses Python syntax trees and preserves repeated items. It can
 follow simple local expression helpers and distinguish fields of one entity.
 An edit confined to one field need not rerun every rule that uses the entity.
 
-This is a static estimate. Dynamic code can hide dependencies. An ambiguous
+This is a static estimate. Moving guards into a shared list or adding a field
+with a new enum type can select unchanged rules ([#255](https://github.com/angru/analint/issues/255)).
+Dynamic code can hide dependencies. An ambiguous
 match can include extra items. Inspect `actions` and `loop_review` in JSON.
 Use `--base REV --full` to try every item of every affected action, including
 unchanged items. Both modes inherit the source graph's import and generation

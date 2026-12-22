@@ -1053,12 +1053,13 @@ Choose one selection method. `--base REV` uses the [impact](#impact) source grap
 to follow added and changed declarations to registered actions. It selects
 current guards and effects whose source expressions or dependencies changed.
 The comparison uses Python syntax trees and preserves repeated items. It can
-follow simple local expression helpers and distinguish fields of one entity.
-An edit confined to one field need not rerun every rule that uses the entity.
+follow simple local expression helpers and unpack named lists and tuples on
+both sides of the comparison. For example, adding one guard to a literal
+`gates` list selects that guard in each action using `pre=[*gates, ...]`.
+If an unpack cannot be resolved, the whole affected part is reviewed.
+A new enum used only by a new field does not invalidate unrelated rules.
 
-This is a static estimate. Moving guards into a shared list or adding a field
-with a new enum type can select unchanged rules ([#255](https://github.com/angru/analint/issues/255)).
-Dynamic code can hide dependencies. An ambiguous
+This is a static estimate. Dynamic code can hide dependencies. An ambiguous
 match can include extra items. Inspect `actions` and `loop_review` in JSON.
 Use `--base REV --full` to try every item of every affected action, including
 unchanged items. Both modes inherit the source graph's import and generation

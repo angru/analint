@@ -168,24 +168,37 @@ def _reads(
     return refs, attributes
 
 
-def _extend_accumulator(
-    loop: ast.For, module: Path, imports: dict[str, str], definitions: dict[str, _Definition]
+def _extend_definition(
+    stmt: ast.stmt, module: Path, imports: dict[str, str], definitions: dict[str, _Definition]
 ) -> None:
-    """Track a single assignment to an existing name without running the loop."""
-    if loop.orelse or len(loop.body) != 1:
-        return
-    match loop.body[0]:
-        case ast.Assign(targets=[ast.Name(id=name)]):
+    """Track a simple accumulator loop or a possible in-place edit to a literal."""
+    match stmt:
+        case ast.For(target=target, body=[ast.Assign(targets=[ast.Name(id=name)])], orelse=[]):
+            if name in _assigned_names(target):
+                return
+        case (
+            ast.Expr(value=ast.Call(func=ast.Attribute(value=ast.Name(id=name))))
+            | ast.Assign(targets=[ast.Subscript(value=ast.Name(id=name))])
+            | ast.Delete(targets=[ast.Subscript(value=ast.Name(id=name))])
+            | ast.AugAssign(target=ast.Name(id=name) | ast.Subscript(value=ast.Name(id=name)))
+        ):
             pass
         case _:
             return
-    definition = definitions.get(f"{module}:{name}")
-    if definition is None or name in _assigned_names(loop.target):
+    key = f"{module}:{name}"
+    definition = definitions.get(key)
+    if definition is None:
         return
-    # Reading the entire loop keeps the iterable's dependencies and treats
-    # both the iteration variables and the accumulator itself as local.
-    uses, attributes = _reads(loop, module, imports)
-    definition.body += ast.dump(loop)
+    if not isinstance(stmt, ast.For) and not (
+        isinstance(definition.node, ast.Assign | ast.AnnAssign)
+        and isinstance(definition.node.value, ast.List | ast.Tuple)
+    ):
+        return
+    # Keep the new dependencies, but do not add a self-reference.
+    uses, attributes = _reads(stmt, module, imports)
+    uses.pop(key, None)
+    attributes.pop(key, None)
+    definition.body += ast.dump(stmt)
     definition.reads.update(uses)
     for target, lines in uses.items():
         definition.uses[target].update(lines)
@@ -310,10 +323,9 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                 else:
                     raise ValueError(f"Missing module {item.name} in {module}:{node.lineno}")
         for node in tree.body:
+            _extend_definition(node, module, imports, definitions)
             if isinstance(node, (ast.For, ast.While)):
                 snapshot.loops.setdefault(str(module), []).append(node)
-                if isinstance(node, ast.For):
-                    _extend_accumulator(node, module, imports, definitions)
                 continue
             for name in _declared_names(node):
                 key = f"{module}:{name}"

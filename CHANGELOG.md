@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- `mutate --base` now compares individual guards and effects unpacked from
+  literal lists and tuples. Adding a field with a new enum type no longer
+  selects every rule using the entity (#255).
+
 ## [0.16.0] — 2026-12-22
 
 ### Added

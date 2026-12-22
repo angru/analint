@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import copy
 from collections import Counter, defaultdict, deque
+from collections.abc import Hashable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +17,11 @@ from analint.validator.slicing import _action_vars, _entity_cls, _Unsliceable
 Selection = set[tuple[str, int]]
 
 
-def _added(old: list[ast.expr], new: list[ast.expr]) -> set[int]:
+def _added[T: Hashable](old: Iterable[T], new: Iterable[T]) -> set[int]:
     """Pair occurrences rather than positions, keeping newly duplicated rules."""
-    counts = Counter(map(ast.dump, old))
+    counts = Counter(old)
     result = set()
-    for i, item in enumerate(new):
-        key = ast.dump(item)
+    for i, key in enumerate(new):
         counts[key] -= 1
         if counts[key] < 0:
             result.add(i)
@@ -56,18 +56,21 @@ def _field_delta(old: ast.stmt, new: ast.stmt) -> set[str] | None:
 
 
 def _write_delta(
-    old: ast.stmt, new: ast.stmt, module: str, entities: dict[str, type]
+    before: _Definition, after: _Definition, module: str, entities: dict[str, type]
 ) -> set[tuple[type, str]] | None:
     """A shared list may be unpacked, copied or wrapped in conditional effects."""
+    old, new = before.node, after.node
     if not (
         isinstance(old, ast.Assign)
         and isinstance(new, ast.Assign)
         and isinstance(old.value, ast.List)
         and isinstance(new.value, ast.List)
+        and before.body == ast.dump(old)
+        and after.body == ast.dump(new)
     ):
         return None
     targets = set()
-    for i in _added(old.value.elts, new.value.elts):
+    for i in _added(map(ast.dump, old.value.elts), map(ast.dump, new.value.elts)):
         match new.value.elts[i]:
             case ast.Call(
                 func=ast.Name(id="Set" | "Add" | "Subtract"),
@@ -82,10 +85,60 @@ def _write_delta(
     return targets or None
 
 
-def _items(node: ast.expr | None) -> list[ast.expr]:
-    if node is None:
-        return []
-    return node.elts if isinstance(node, ast.List | ast.Tuple) else [node]
+def _sequence(
+    value: ast.expr, module: Path, imports: dict[str, str], definitions: dict[str, _Definition]
+) -> tuple[str, ast.List | ast.Tuple] | None:
+    match value:
+        case ast.Name(id=name):
+            key = imports.get(name, f"{module}:{name}")
+        case ast.Attribute(value=base, attr=name) if source := imports.get(ast.unparse(base)):
+            key = f"{source}:{name}"
+        case _:
+            return None
+    definition = definitions.get(key)
+    if definition is None or definition.body != ast.dump(definition.node):
+        return None  # A later statement may have changed the sequence.
+    match definition.node:
+        case ast.Assign(targets=[ast.Name()], value=ast.List() | ast.Tuple() as items):
+            return key, items
+        case ast.AnnAssign(value=ast.List() | ast.Tuple() as items):
+            return key, items
+    return None
+
+
+def _rules(
+    node: ast.expr | None, key: str, definitions: dict[str, _Definition]
+) -> list[tuple[str, frozenset[str]]] | None:
+    """Pair literal items in their defining scope. An opaque unpack loses all indices."""
+    result: list[tuple[str, frozenset[str]]] = []
+    remaining = 4096
+
+    def unpack(value: ast.expr, owner: str, depth: int) -> bool:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 16:
+            return False
+        module = Path(owner.rpartition(":")[0])
+        imports = definitions[owner].imports
+        if sequence := _sequence(value, module, imports, definitions):
+            target, literal = sequence
+            return unpack(literal, target, depth + 1)
+        if isinstance(value, ast.List | ast.Tuple):
+            items = value.elts
+        elif depth:
+            return False
+        else:
+            items = [value]  # A single guard or effect.
+        for item in items:
+            if isinstance(item, ast.Starred):
+                if not unpack(item.value, owner, depth + 1):
+                    return False
+            else:
+                reads, _ = _reads(ast.Expr(item), module, imports)
+                result.append((ast.dump(item), frozenset(reads.keys() & definitions.keys())))
+        return True
+
+    return result if node is None or unpack(node, key, 0) else None
 
 
 class _Expand(ast.NodeTransformer):
@@ -197,20 +250,34 @@ class Changes:
         self.changed: set[str] = set()
         users = defaultdict(set)
         for key, definition in after.items():
-            for dependency in definition.reads:
-                users[dependency].add(key)
+            dependencies = definition.reads
             prev = before.get(key)
             if prev is None:
                 self.changed.add(key)
             elif prev != definition:
                 if key in entities and (delta := _field_delta(prev.node, definition.node)):
                     self.fields.update((entities[key], field) for field in delta)
-                elif targets := _write_delta(
-                    prev.node, definition.node, key.rpartition(":")[0], entities
-                ):
+                    # New dependencies confined to edited fields (e.g. their type)
+                    # already reach consumers through the field check below.
+                    assert isinstance(definition.node, ast.ClassDef)
+                    retained = copy.copy(definition.node)
+                    retained.body = [
+                        n
+                        for n in retained.body
+                        if not (
+                            isinstance(n, ast.AnnAssign)
+                            and isinstance(n.target, ast.Name)
+                            and n.target.id in delta
+                        )
+                    ]
+                    reads, _ = _reads(retained, Path(key.rpartition(":")[0]), definition.imports)
+                    dependencies = dependencies & (prev.reads | reads.keys())
+                elif targets := _write_delta(prev, definition, key.rpartition(":")[0], entities):
                     self.writes[key].update(targets)
                 else:
                     self.changed.add(key)
+            for dependency in dependencies:
+                users[dependency].add(key)
         # Propagate changed write targets only to consumers of that list.
         pending = deque(self.writes)
         while pending:
@@ -272,15 +339,24 @@ class Changes:
             if attr in old and attr not in new:
                 return all_items
         for part in ("pre", "effect"):
-            nodes = _items(new.get(part))
-            changed = _added(_items(old.get(part)), nodes)
-            changed.update(i for i, node in enumerate(nodes) if affected(node))
-            if not changed:
+            if part not in new:
                 continue
-            if len(nodes) != len(getattr(action, part)) or any(
-                isinstance(n, ast.Starred) for n in nodes
+            if (
+                part in old
+                and ast.dump(old[part]) == ast.dump(new[part])
+                and not affected(new[part])
+            ):
+                continue
+            previous = _rules(old.get(part), key, self.before)
+            current_rules = _rules(new[part], key, self.after)
+            if (
+                previous is None
+                or current_rules is None
+                or len(current_rules) != len(getattr(action, part))
             ):
                 selected.update(pair for pair in all_items if pair[0] == part)
-            else:
-                selected.update((part, i) for i in changed)
+                continue
+            changed = _added(previous, current_rules)
+            changed.update(i for i, (_, refs) in enumerate(current_rules) if refs & self.changed)
+            selected.update((part, i) for i in changed)
         return selected

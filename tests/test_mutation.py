@@ -202,10 +202,118 @@ def _baseline(tmp_path, before, after):
     git("init", "-b", "main")
     entry = tmp_path / "spec.py"
     entry.write_text("raise RuntimeError('never execute base')\n" + dedent(before))
-    git("add", "spec.py")
+    git("add", "*.py")
     git("commit", "-m", "baseline", "--no-gpg-sign")
     entry.write_text(dedent(after))
     return entry
+
+
+_GATES = """\
+    from enum import StrEnum
+    from analint import Action, Entity, Field, Set, Spec
+    class Door(Entity):
+        n: int = Field(default=1)
+        used: bool = False
+    limit = 3
+    common = [Door.n > 0, Door.n < limit]
+    gates = (*common, Door.n != 2)
+    enter = Action(pre=[*gates, Door.n != 4], effect=[Set(Door.used, True)])
+    leave = Action(pre=[Door.n != 5, *common])
+    spec = Spec(id="s", name="S", actions=[enter, leave])
+"""
+
+
+def _selected(entry):
+    report = json.loads(_invoke(entry, "--base", "main", "-f", "json"))
+    return (
+        set(report["same_transition_ids"])
+        | {r["id"] for r in report["review"]}
+        | set(report["detected"])
+    )
+
+
+def test_unpacking_unchanged_rules_and_writes_is_a_refactor(tmp_path):
+    old = _GATES.replace("*gates", "Door.n > 0, Door.n < limit, Door.n != 2")
+    new = _GATES.replace("enter =", "writes = [Set(Door.used, True)]\n    enter =").replace(
+        "effect=[Set(Door.used, True)]", "effect=[*writes]"
+    )
+    assert _selected(_baseline(tmp_path, old, new)) == set()
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "indices"),
+    [
+        ("limit = 3", "limit = 4", (1, 2)),
+        ("Door.n > 0", "Door.n > 1", (0, 1)),
+        ("common = [", "common = [Door.n != 6, ", (0, 1)),
+    ],
+)
+def test_shared_guard_selected_in_each_consumer(tmp_path, old, new, indices):
+    entry = _baseline(tmp_path, _GATES, _GATES.replace(old, new))
+    assert _selected(entry) == {f"enter.pre.{indices[0]}", f"leave.pre.{indices[1]}"}
+
+
+def test_imported_guard_keeps_dependencies_from_its_own_module(tmp_path):
+    rules = tmp_path / "door_guards.py"
+    source, _ = dedent(_GATES).split("enter =")
+    rules.write_text(source)
+    entry_source = """
+        from analint import Action, Spec
+        from door_guards import Door, gates as shared
+        import door_guards as rules
+        limit = 10
+        enter = Action(pre=[*shared, Door.n < limit])
+        leave = Action(pre=[Door.n > 0, *rules.common])
+        spec = Spec(id="s", name="S", actions=[enter, leave])
+    """
+    entry = _baseline(tmp_path, entry_source, entry_source)
+    rules.write_text(source.replace("limit = 3", "limit = 4"))
+    assert _selected(entry) == {"enter.pre.1", "leave.pre.2"}
+
+
+def test_unpacking_a_destructured_list_is_opaque(tmp_path):
+    source = _GATES.replace(
+        "common = [Door.n > 0, Door.n < limit]",
+        "common, other = [[Door.n > 0, Door.n < limit], []]",
+    )
+    entry = _baseline(tmp_path, source, source.replace("limit = 3", "limit = 4"))
+    assert len(_selected(entry)) == 7
+
+
+@pytest.mark.parametrize(
+    "operation", ["common.reverse()", "common[0] = Door.n > 2", "common += [Door.n > 3]"]
+)
+def test_in_place_edits_prevent_guessing_indices(tmp_path, operation):
+    source = _GATES.replace("gates =", f"{operation}\n    gates =")
+    entry = _baseline(tmp_path, source, source.replace("limit = 3", "limit = 4"))
+    assert len(_selected(entry)) == (9 if "+=" in operation else 7)
+
+
+def test_dynamic_unpacking_reviews_entire_changed_part(tmp_path):
+    source = _GATES.replace(
+        "common = [Door.n > 0, Door.n < limit]", "common = [Door.n < n for n in (2, limit)]"
+    )
+    entry = _baseline(tmp_path, source, source.replace("limit = 3", "limit = 4"))
+    assert _selected(entry) == {
+        f"{a}.pre.{i}" for a, count in (("enter", 4), ("leave", 3)) for i in range(count)
+    }
+
+
+_COLOR = _GATES.replace(
+    "class Door", 'class Color(StrEnum):\n        RED = "red"\n    class Door'
+).replace("used: bool", "color: Color = Color.RED\n        used: bool")
+
+
+def test_new_type_only_used_in_new_field_does_not_change_other_rules(tmp_path):
+    assert _selected(_baseline(tmp_path, _GATES, _COLOR)) == set()
+
+
+def test_existing_enum_dependency_still_reaches_consumers(tmp_path):
+    source = _COLOR.replace(
+        "used: bool", "expected: Color = Color.RED\n        used: bool"
+    ).replace("Door.n != 4", "Door.color == Door.expected")
+    entry = _baseline(tmp_path, source, source.replace('"red"', '"ruby"'))
+    assert "enter.pre.3" in _selected(entry)
 
 
 def test_base_filters_by_item_preserving_indirect_changes_and_duplicates(tmp_path):

@@ -328,7 +328,7 @@ def _validate_prepared(
     spec = prepared.spec
     selection = (
         select_checks(spec, checks, scenario_ids, tags)
-        if spec is not None and not prepared.has_structural_errors
+        if spec is not None and not prepared.load_errors and not prepared.has_structural_errors
         else None
     )
     can_route = selection is not None and not selection.scenario_only

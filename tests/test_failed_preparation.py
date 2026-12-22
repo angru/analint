@@ -58,3 +58,24 @@ def test_successful_patch_still_produces_artifacts(model):
     patch.write_text("from analint_spec import Item\n")
     assert explore_spec(str(entry), what_if=str(patch))["completeness"]["complete"]
     assert trace_spec(str(entry), query="q", what_if=str(patch))["status"] == "PASS"
+
+
+@pytest.mark.parametrize("fmt", ["terminal", "json"])
+def test_check_load_error_precedes_selection(model, fmt):
+    entry, patch = model
+    args = ["check", str(entry), "--what-if", str(patch), "--only", "probe", "-f", fmt]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 3, result.output
+    assert "unknown check" not in result.output
+    if fmt == "json":
+        report = json.loads(result.stdout)
+        assert not report["queries"]
+        assert "patch.py:1: broken hypothesis" in report["load_errors"][0]
+    else:
+        assert "LOAD ERROR" in result.output
+        assert "broken hypothesis" in result.output
+
+    patch.write_text("from analint_spec import Item\n")
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2, result.output
+    assert "unknown check" in result.output

@@ -214,11 +214,15 @@ The [CLI guide](https://angru.github.io/analint/cli/#inductive-safety-proofs)
 explains the proof scope and lock inventory.
 
 When reviewing a Git change, use `analint check PATH --base main -f json`
-with the actual base revision. Only `never_fired` notes are filtered. Check
-`never_fired_scope.actions` against the diff, including shared rules. If a
-changed action is missing or the option is unavailable, inspect the unfiltered
-report. For each gap, name the action and root set, then try a multi-step flow
-with the relevant inputs. A missing note cannot prove the changed branch ran.
+with the actual base revision. Review the focused `never_fired` and remaining
+`never_fired_outside_scope` groups for each property and root set. Gaps can
+predate the change or affect unchanged downstream actions. Check
+`never_fired_scope.actions` against the diff, including shared rules,
+registrations and generated actions that the source graph can miss.
+`never_fired_scope_note` discloses detected edits without a link to registered
+actions. When the option is unavailable, inspect the unfiltered report. For
+each gap, name the action and root set, then try a multi-step flow with the
+relevant inputs. A missing note cannot prove the changed branch ran.
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If

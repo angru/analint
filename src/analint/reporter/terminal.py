@@ -152,10 +152,12 @@ def report_terminal(
     focused = result.never_fired_scope is not None
     if (scope := result.never_fired_scope) is not None:
         console.print(
-            f"\nNever fired notes filtered to {len(scope['actions'])} actions "
+            f"\nNever fired notes focused on {len(scope['actions'])} actions "
             f"affected since {scope['base'][:12]} (source comparison only).",
             markup=False,
         )
+        if result.never_fired_scope_note:
+            console.print("  " + result.never_fired_scope_note, markup=False)
 
         # Large lists collapse to a count on each property. Show the IDs
         # once so repeated gaps do not bury the actions under review.
@@ -170,6 +172,26 @@ def report_terminal(
                 "  Never fired in at least one check and root set: " + ", ".join(sorted(missing)),
                 markup=False,
             )
+        outside = {
+            name
+            for item in (*result.invariant_results, *result.query_results)
+            for group in item.never_fired_outside_scope.values()
+            for name in group
+        }
+        if outside:
+            edited = bool(scope["actions"] or result.never_fired_scope_note)
+            detail = f"{len(outside)} distinct action IDs"
+            if edited and len(outside) <= 3:
+                preview = ", ".join(sorted(outside))
+                if len(preview) + len("  Never fired outside scope: ") <= console.width:
+                    detail = preview
+            console.print(
+                f"  Never fired outside scope: {detail} in at least one check and root set. "
+                "See never_fired_outside_scope in JSON.",
+                markup=False,
+            )
+            if edited:
+                console.print("  These gaps can predate the change.", markup=False)
 
     if result.invariant_results:
         console.print()

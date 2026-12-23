@@ -67,11 +67,15 @@ An empty list of writers alone cannot establish that an input is external.
 ## Review each changed action
 
 Run `analint check PATH --base main -f json` with the actual base revision.
-It runs the same checks and filters `never_fired` notes to actions linked
-to edited declarations. Compare `never_fired_scope.actions` with the diff.
-If the source graph missed an action, rerun without `--base`. Report the
-action and root set for each gap. Even a passing flow can start somewhere
-the property's exploration never reached.
+It runs the same checks and focuses `never_fired` notes on actions linked
+to edited declarations. Review `never_fired_outside_scope` for other gaps,
+including unchanged downstream actions. Gaps can predate the change.
+Compare `never_fired_scope.actions` with the diff. The source graph can miss
+registration changes, generated actions and downstream effects. If edits
+cannot be linked to any registered actions, `never_fired_scope_note` reports
+that limitation. Report the action and root set for each gap in either
+group. Even a passing flow can start somewhere the property's exploration
+never reached.
 
 Write a multi-step flow for each changed action, even after a full PASS.
 Start one step earlier. Try closing, archiving or cancelling the surrounding

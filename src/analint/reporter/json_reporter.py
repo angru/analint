@@ -59,6 +59,11 @@ def result_to_dict(
             if result.never_fired_scope is not None
             else {}
         ),
+        **(
+            {"never_fired_scope_note": result.never_fired_scope_note}
+            if result.never_fired_scope_note is not None
+            else {}
+        ),
         **({"induction": result.induction} if result.induction is not None else {}),
         **({"interruption": result.interruption} if result.interruption is not None else {}),
         **(
@@ -108,6 +113,11 @@ def result_to_dict(
                 "exploration_limited": qr.exploration_limited,
                 **({"slice": qr.slice} if qr.slice is not None else {}),
                 **({"never_fired": qr.never_fired} if qr.never_fired else {}),
+                **(
+                    {"never_fired_outside_scope": qr.never_fired_outside_scope}
+                    if qr.never_fired_outside_scope
+                    else {}
+                ),
                 **({"model": qr.model} if qr.model is not None else {}),
                 **(
                     {"slice_dependencies": qr.slice_dependencies}
@@ -136,6 +146,11 @@ def result_to_dict(
                 ),
                 **({"slice": ir.slice} if ir.slice is not None else {}),
                 **({"never_fired": ir.never_fired} if ir.never_fired else {}),
+                **(
+                    {"never_fired_outside_scope": ir.never_fired_outside_scope}
+                    if ir.never_fired_outside_scope
+                    else {}
+                ),
                 **({"model": ir.model} if ir.model is not None else {}),
                 **(
                     {"slice_dependencies": ir.slice_dependencies}

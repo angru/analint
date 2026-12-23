@@ -227,6 +227,28 @@ def test_unsupported_text_writer_cannot_be_ignored(solver):
     assert rows["invariant:independent"]["status"] == "proved"
 
 
+def test_unsupported_query_preserves_other_queries_mutual_proof(solver):
+    class State(Entity):
+        word: str = "ok"
+        n: int = 0
+
+    write = Action(id="write", pre=[State.word == "ok"], effect=[Set(State.n, 1)])
+    cross = Action(id="cross", pre=[Pair.y == 1], effect=[Set(Pair.x, 1)])
+    spec = Spec(
+        id="pair",
+        name="Pair",
+        actions=[write, cross],
+        queries=[
+            AlwaysHolds(Pair.x == 0, id="guarded"),
+            AlwaysHolds(Pair.y == 0, id="frozen"),
+            AlwaysHolds(State.n == 0, given=[Pair(y=1)], id="text"),
+        ],
+    )
+    rows = validate_spec(spec, prove=True).induction["properties"]
+    assert rows["query:text"]["status"] == "unsupported"
+    assert rows["query:guarded"]["status"] == rows["query:frozen"]["status"] == "proved"
+
+
 def test_unknown_is_never_a_proof(entry, solver, monkeypatch):
     monkeypatch.setattr(solver.Solver, "check", lambda *args: solver.unknown)
     result = validate(entry, prove=True, fast=False)

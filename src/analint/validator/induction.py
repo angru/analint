@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from copyreg import dispatch_table
 from enum import Enum, Flag
 from time import monotonic
@@ -201,6 +202,39 @@ def _prove(
             rows[key] = result[key]
 
 
+def _isolate_unsupported(
+    analysis: SliceAnalysis,
+    roots: list[dict],
+    goals: dict[str, Predicate],
+    deadline: float,
+    groups: dict[frozenset[str], list[str]],
+    rows: dict[str, dict],
+    scopes: dict[str, range],
+) -> None:
+    # Isolate unsupported fragments and foreign root layouts.
+    for key in goals:
+        if key in rows:
+            continue
+        own = [roots[i] for i in scopes[key]]
+        try:
+            _prove(analysis, own, goals, deadline, {frozenset([key]): [key]}, rows)
+        except (Unsupported, _Unsliceable) as exc:
+            rows[key] = {"status": "unsupported", "reason": str(exc)}
+
+    # Proving alone can lose a necessary lemma. Retry unresolved goals
+    # together with helpers whose translations succeeded.
+    unsupported = {key for key, row in rows.items() if row["status"] == "unsupported"}
+    for eligible, keys in groups.items():
+        local = eligible - unsupported
+        pending = [k for k in keys if rows[k]["status"] == "not_proved"]
+        if not pending or len(local) < 2:
+            continue
+        indices = sorted({i for k in pending for i in scopes[k]})
+        # Keep individual results if the layouts still prevent a shared translation.
+        with suppress(Unsupported, _Unsliceable):
+            _prove(analysis, [roots[i] for i in indices], goals, deadline, {local: pending}, rows)
+
+
 def _induct(
     analysis: SliceAnalysis,
     rel: Relation,
@@ -289,15 +323,7 @@ def prove_safety(spec: Spec, selection: Selection) -> dict:
             try:
                 _prove(analysis, roots, goals, deadline, groups, rows)
             except (Unsupported, _Unsliceable):
-                # Isolate unsupported fragments and foreign root layouts.
-                for key in goals:
-                    if key in rows:
-                        continue
-                    own = [roots[i] for i in scopes[key]]
-                    try:
-                        _prove(analysis, own, goals, deadline, {frozenset([key]): [key]}, rows)
-                    except (Unsupported, _Unsliceable) as exc:
-                        rows[key] = {"status": "unsupported", "reason": str(exc)}
+                _isolate_unsupported(analysis, roots, goals, deadline, groups, rows, scopes)
     except (ImportError, Unsupported, TimeoutError) as exc:
         reason = "install analint[smt] to use Z3" if isinstance(exc, ImportError) else str(exc)
         for key in goals:

@@ -1213,6 +1213,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
+| `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1298,8 +1299,42 @@ Dynamic expressions, shared list references and
 unpacked arguments are compared as source where their contents are unknown.
 These are syntactic review candidates. The comparison cannot decide semantic
 weakening or follow changed helpers inside otherwise unchanged declarations.
-Generated checks, registration-only changes, business guards, effects and
-event emissions require separate review. The inventory does not affect validation verdicts.
+Generated checks, business guards, effects and event emissions require
+separate review. The inventory does not affect validation verdicts.
+
+`membership_review` compares explicit registration when each snapshot contains
+one identifiable top-level `Spec` declaration. It joins the root's
+`scenarios`, `flows`, `invariants` and `queries` with the corresponding
+lists on the named `Contract` declarations in `Spec.imports`. It supports
+top-level assignments and annotated assignments using direct or
+`analint.`-qualified constructors, literal lists and tuples of named checks,
+and explicit local imports, including aliases and module attributes. Each
+revision's references resolve independently to repository-relative declaration
+keys. A chained assignment uses its first named target as the declaration key.
+Duplicate registrations, reorderings, additions of known checks,
+and moves between the root and imported contracts preserve existing membership.
+Unused contracts are ignored.
+
+A `removed` row identifies the `category` (registration field name),
+base declaration `key`, and base `id` (literal or inferred name when known,
+otherwise null). Its `before` evidence identifies an old registration by
+`owner` declaration key, repository-relative `path`, source `line` and
+`expression`. Its `after` is null. A deletion can also appear independently
+in `changed_checks`.
+
+Dynamic lists, inline/generated checks, unpacked arguments and references to
+unresolved contracts or checks are opaque. A changed opaque registration
+produces a `review` row for the relevant field (including `imports`),
+with before/after source evidence and no check key or ID. Evidence can include
+`unresolved` expressions and their directly named `references` to explain
+an import or declaration edit. When a formerly explicit check is no longer
+listed but an opaque registration could still contain it, the check's row
+has classification `review` and `after` points to that uncertain registration.
+Unknown contract imports affect all categories. Unknown check lists affect
+only their own category. An unchanged opaque expression alone produces no
+row. The comparison does not evaluate helpers, generated checks, mutations
+of lists after construction, or runtime membership. It does not gate
+validation verdicts.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry and its explicit local imports below the entry directory. Each name

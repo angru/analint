@@ -237,6 +237,7 @@ class _Snapshot:
     definitions: dict[str, _Definition] = field(default_factory=dict)
     loops: dict[str, list[ast.stmt]] = field(default_factory=dict)
     statements: dict[str, list[ast.stmt]] = field(default_factory=dict)
+    external_imports: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
@@ -310,6 +311,7 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
         # Parsing alone accepts invalid constructs such as a module-level return.
         compile(tree, filename, "exec", dont_inherit=True)
         imports = {}
+        external = snapshot.external_imports[str(module)] = {}
         for node in tree.body:
             if isinstance(node, ast.Import):
                 for item in node.names:
@@ -317,6 +319,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                     if target:
                         pending.append(target)
                         imports[item.asname or item.name] = str(target)
+                    else:
+                        external[item.asname or item.name] = item.name
                 continue
             if not isinstance(node, ast.ImportFrom):
                 continue
@@ -333,6 +337,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                 assert node.module is not None
                 target = local_module(node.module, f"{module}:{node.lineno}")
                 if not target:
+                    for item in node.names:
+                        external[item.asname or item.name] = f"{node.module}.{item.name}"
                     continue
                 parent = target.parent
             if target:
@@ -456,7 +462,7 @@ _MODEL_PREDICATES = ("post", "ensures", "explore_pre", "explore_states")
 _LIMIT_PREDICATES = ("explore_pre", "explore_states")
 
 
-def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
+def _named_call(key: str, definition: _Definition | None) -> ast.Call | None:
     if definition is None:
         return None
     node = definition.node
@@ -469,7 +475,12 @@ def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
             pass
         case _:
             return None
-    return call if _dsl_name(call.func) in _CHECK_POSITIONAL else None
+    return call
+
+
+def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
+    call = _named_call(key, definition)
+    return call if call is not None and _dsl_name(call.func) in _CHECK_POSITIONAL else None
 
 
 def _positional_prefix(call: ast.Call) -> tuple[dict[str, ast.expr], list[ast.expr]]:
@@ -954,6 +965,196 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
     return rows
 
 
+_MEMBERSHIP_KINDS = {
+    "scenarios": {"Scenario"},
+    "flows": {"Flow"},
+    "invariants": {"Invariant"},
+    "queries": {"Reachable", "Unreachable", "AlwaysHolds", "NoDeadEnd", "DeadActions"},
+    "imports": {"Contract"},
+}
+
+
+@dataclass
+class _Registration:
+    evidence: dict | None = None
+    targets: dict[str, dict] = field(default_factory=dict)
+    opaque: dict[tuple, dict] = field(default_factory=dict)
+
+
+def _registration_target(snapshot: _Snapshot, owner: str, node: ast.AST) -> str | None:
+    """Resolve just an explicitly written name or module attribute."""
+    module = owner.rpartition(":")[0]
+    imports = snapshot.definitions[owner].imports
+    if isinstance(node, ast.Name):
+        return imports.get(node.id, f"{module}:{node.id}")
+    if isinstance(node, ast.Attribute):
+        source = imports.get(ast.unparse(node.value))
+        if source is not None and ":" not in source:
+            return f"{source}:{node.attr}"
+    return None
+
+
+def _registration_evidence(owner: str, node: ast.AST) -> dict:
+    return {"owner": owner, "path": owner.rpartition(":")[0], **(_evidence(node) or {})}
+
+
+def _membership_key(key: str, definition: _Definition) -> str:
+    # A chained assignment binds several names to the same constructed object.
+    if isinstance(definition.node, ast.Assign):
+        for target in definition.node.targets:
+            if isinstance(target, ast.Name):
+                return f"{key.rpartition(':')[0]}:{target.id}"
+    return key
+
+
+def _opaque_registration(snapshot: _Snapshot, owner: str, node: ast.AST) -> tuple[tuple, dict]:
+    # Include the bindings of opaque inputs, so changing an import or a directly
+    # named list is visible even when the registration expression has not changed.
+    module = owner.rpartition(":")[0]
+    external = snapshot.external_imports[module]
+    references: dict[str, dict] = {}
+    signature = {}
+    for ref in ast.walk(node):
+        if not isinstance(ref, ast.Name | ast.Attribute):
+            continue
+        spelling = ast.unparse(ref)
+        target = _registration_target(snapshot, owner, ref)
+        if spelling in external:
+            target = f"external:{external[spelling]}"
+        elif isinstance(ref, ast.Attribute) and ast.unparse(ref.value) in external:
+            target = f"external:{external[ast.unparse(ref.value)]}.{ref.attr}"
+        if target is None:
+            continue
+        definition = snapshot.definitions.get(target)
+        signature[spelling] = (target, _syntax(definition.node) if definition else "")
+        references[spelling] = {"target": target}
+        if definition is not None:
+            references[spelling]["declaration"] = _registration_evidence(target, definition.node)
+    evidence = _registration_evidence(owner, node)
+    if references:
+        evidence["references"] = dict(sorted(references.items()))
+    return (_syntax(node), tuple(sorted(signature.items()))), evidence
+
+
+def _registration(snapshot: _Snapshot, owner: str, call: ast.Call, category: str) -> _Registration:
+    registration = _Registration()
+    value = next((kw.value for kw in call.keywords if kw.arg == category), None)
+    if value is None:
+        # An unpacking can supply omitted fields. Explicit keywords have known
+        # values independently of other arguments in a successful constructor.
+        items = [*call.args, *(kw for kw in call.keywords if kw.arg is None)]
+        if items:
+            registration.evidence = _registration_evidence(owner, call)
+        literal = False
+    else:
+        registration.evidence = _registration_evidence(owner, value)
+        literal = isinstance(value, ast.List | ast.Tuple)
+        items = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+    for item in items:
+        target = _registration_target(snapshot, owner, item) if literal else None
+        if target is not None:
+            declaration = _named_call(target, snapshot.definitions.get(target))
+            if (
+                declaration is not None
+                and _dsl_name(declaration.func) in _MEMBERSHIP_KINDS[category]
+            ):
+                target = _membership_key(target, snapshot.definitions[target])
+                registration.targets.setdefault(target, _registration_evidence(owner, item))
+                continue
+        signature, evidence = _opaque_registration(snapshot, owner, item)
+        registration.opaque[signature] = evidence
+    if registration.opaque and registration.evidence is not None:
+        registration.evidence["unresolved"] = list(registration.opaque.values())
+    return registration
+
+
+def _composed_membership(snapshot: _Snapshot) -> dict[tuple[str, str], _Registration] | None:
+    roots = [
+        (key, call)
+        for key, definition in snapshot.definitions.items()
+        if (call := _named_call(key, definition)) is not None
+        and _dsl_name(call.func) == "Spec"
+        and _membership_key(key, definition) == key
+    ]
+    if len(roots) != 1:
+        return None
+    owner, root = roots[0]
+    imports = _registration(snapshot, owner, root, "imports")
+    # Match the single root by its role even when its variable is renamed.
+    registrations = {("Spec", "imports"): imports}
+    for key in [owner, *sorted(imports.targets)]:
+        call = root if key == owner else _named_call(key, snapshot.definitions[key])
+        assert call is not None
+        for category in _MEMBERSHIP_KINDS:
+            if category != "imports":
+                slot = "Spec" if key == owner else key
+                registrations[slot, category] = _registration(snapshot, key, call, category)
+    return registrations
+
+
+def _registered_checks(registrations: dict[tuple[str, str], _Registration]) -> dict:
+    checks = {}
+    for (_, category), registration in sorted(registrations.items()):
+        if category != "imports":
+            for key, evidence in registration.targets.items():
+                checks.setdefault((category, key), evidence)
+    return checks
+
+
+def _membership_id(key: str, call: ast.Call) -> str | None:
+    arguments, remaining = _positional_prefix(call)
+    value = next((kw.value for kw in call.keywords if kw.arg == "id"), arguments.get("id"))
+    if value is None and (remaining or any(kw.arg is None for kw in call.keywords)):
+        return None
+    if value is None or (isinstance(value, ast.Constant) and value.value == ""):
+        return key.rpartition(":")[2]
+    return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
+
+
+def _membership_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    previous, current = _composed_membership(before), _composed_membership(after)
+    if previous is None or current is None:
+        return []
+    old_checks, new_checks = _registered_checks(previous), _registered_checks(current)
+    rows = []
+    for category, key in sorted(old_checks.keys() - new_checks.keys()):
+        # An unknown contract can supply any check. Unknown check lists only
+        # affect their own category, even if they belong to another contract.
+        uncertain = next(
+            (
+                reg.evidence
+                for (_, component), reg in sorted(current.items())
+                if component in (category, "imports") and reg.opaque
+            ),
+            None,
+        )
+        call = _named_call(key, before.definitions[key])
+        assert call is not None
+        rows.append(
+            {
+                "category": category,
+                "key": key,
+                "id": _membership_id(key, call),
+                "classification": "review" if uncertain is not None else "removed",
+                "before": old_checks[category, key],
+                "after": uncertain,
+            }
+        )
+    for slot in sorted(previous.keys() | current.keys()):
+        old = previous.get(slot, _Registration())
+        new = current.get(slot, _Registration())
+        if old.opaque.keys() != new.opaque.keys():
+            rows.append(
+                {
+                    "category": slot[1],
+                    "classification": "review",
+                    "before": old.evidence,
+                    "after": new.evidence,
+                }
+            )
+    return rows
+
+
 def _statement_changes(
     before: dict[str, list[ast.stmt]], after: dict[str, list[ast.stmt]]
 ) -> list[dict]:
@@ -1119,6 +1320,7 @@ def impact(base: str, path: Path) -> dict:
     try:
         _, relative, commit, before, after = _source_pair(base, path)
         inventory = changed_checks(before, after)
+        membership = _membership_review(before, after)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
     return {
@@ -1131,10 +1333,12 @@ def impact(base: str, path: Path) -> dict:
             "Changed top-level loops require review. Compare loaded checks and examples.",
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
+            "Membership review covers one explicit Spec and its directly imported Contracts.",
             "Review candidates do not prove a behavior change.",
         ],
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
         "changed_checks": inventory,
+        "membership_review": membership,
         **_changes(before.definitions, after.definitions),
     }

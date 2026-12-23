@@ -31,6 +31,7 @@ and verification. Each invocation sees the current spec declarations.
 | `--what-if FILE.py` | Merge hypothesis objects for this invocation |
 | `--max-states N` | Override canonical, query and change-rule budgets with a positive integer |
 | `--no-slice` | Use whole-model exploration instead of property slices |
+| `--prove` | Also attempt [inductive safety proofs](#inductive-safety-proofs) with Z3 |
 | `--fast` | Use the engine portfolio and learn routes in `analint.lock` |
 | `--no-fast` | Force stock exploration, even when a lock exists |
 | `--locked` | Require up-to-date learned routes and keep the lock read-only |
@@ -60,6 +61,54 @@ root source and reason.
 Incomplete coverage reports `transition.ensure_not_checked` and
 prevents an overall PASS. TLC can decide supported state properties while
 change-rule coverage remains incomplete.
+
+### Inductive safety proofs
+
+Install `analint[smt]` and run `analint check . --prove -f json`. This experimental
+pass checks `Invariant`, `AlwaysHolds` and the negation of each `Unreachable`
+target. It leaves the ordinary verdict, exploration limits and exit code intact.
+
+For example, suppose a counter starts at zero and increments up to four.
+With `explore_pre=[Counter.n < 2]`, exploration stops at two. An invariant
+`Counter.n <= 2` passes that search. Induction considers the step from two to
+three and reports the action with the relevant fields before and after the step.
+
+Read `induction.properties` by qualified ID, such as `invariant:small`.
+
+| Status | Meaning |
+| --- | --- |
+| `proved` | The property holds at every checked root and the surviving properties together are preserved by every accepted step. |
+| `not_proved` | A root fails, a hypothetical step breaks the property, or the solver could not decide in time. |
+| `unsupported` | A required translation, initial state or solver was unavailable. |
+
+A hypothetical step can start in an unreachable state. Check its inputs
+and try to reproduce it from a declared root before changing a business rule.
+If a missing fact rules out that state, try a helper invariant with `--what-if`.
+It must itself survive induction. After any failed proof the checker retries
+the remaining properties without the failed assumption.
+
+The proof covers the canonical initial states and all query-owned roots together.
+Consequently a query can lose its proof at a root belonging to another query.
+The report names that root. Only selected properties can serve as lemmas in
+a focused check. Include helpers with repeated `--only` options.
+Scenario and flow fixtures are checked separately.
+
+The step uses mathematical integers subject to declared field constraints,
+ignoring `explore_pre`, `explore_states` and state-count budgets. Action
+parameters still range over the declared values. The proof covers safety
+under accepted transitions. It gives no guarantee of progress, action
+availability, absence of transition defects or correctness of the specification
+itself. The solver gets up to five seconds per step within a 120-second proof
+budget. The overall `--deadline` also applies.
+
+A full `--fast --prove` run records proved IDs in the optional `[proofs]`
+section of `analint.lock`. A full `--prove` run with a writable route lock
+can add IDs there too. Older versions that reject unknown lock sections
+require an upgrade before sharing this file. `--locked --prove` recomputes
+proofs read-only. Check `induction.lost` for previously proved IDs that
+no longer have a proof, including removed properties on full runs.
+An ordinary check preserves this inventory. Remove an obsolete expectation
+explicitly after review. Proofs are always recomputed when requested.
 
 ### Choosing verification engines
 

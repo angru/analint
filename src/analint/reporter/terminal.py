@@ -161,6 +161,21 @@ def report_terminal(
         for qr in result.query_results:
             _print_query(qr, explain_recovery=explain_recovery)
 
+    if result.induction is not None:
+        console.print(
+            "\n[bold]INDUCTION[/bold] (without exploration limits, separate from verdict)"
+        )
+        for key, row in result.induction["properties"].items():
+            console.print(f"  {row['status']}  {key}  {row.get('reason', '')}", markup=False)
+            if "action" in row:
+                console.print(f"    Action {row['action']}", markup=False)
+            if "before" in row:
+                console.print(
+                    f"    Hypothetical step {row['before']} → {row['after']}", markup=False
+                )
+        for key in result.induction.get("lost", []):
+            console.print(f"  Previously proved  {key}", markup=False)
+
     console.print()
     _print_summary(result, strict)
 

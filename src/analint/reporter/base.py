@@ -264,6 +264,7 @@ class ValidationResult:
     exploration_work: dict | None = None
     invariant_coverage: dict | None = None
     interruption: dict | None = None
+    induction: dict | None = None
 
     limited_actions: int = 0
     state_limits: int = 0

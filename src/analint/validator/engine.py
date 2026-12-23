@@ -180,6 +180,7 @@ def validate(
     write_lock: bool = False,
     explain_recovery: bool = False,
     explain_invariants: bool = False,
+    prove: bool = False,
 ) -> ValidationResult:
     """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
@@ -209,6 +210,7 @@ def validate(
     entry = resolve_entry(path) if prepared.spec is not None else None
     return _validate_prepared(
         prepared,
+        prove=prove,
         scenario_ids=scenario_ids,
         tags=tags,
         checks=checks,
@@ -251,6 +253,7 @@ def validate_spec(
     locked: bool = False,
     write_lock: bool = False,
     explain_invariants: bool = False,
+    prove: bool = False,
 ) -> ValidationResult:
     """Verify a reusable Spec with invocation-only selection/settings.
 
@@ -263,6 +266,7 @@ def validate_spec(
         prepared.structural_findings.extend(validate_structural(spec))
     return _validate_prepared(
         prepared,
+        prove=prove,
         scenario_ids=scenario_ids,
         tags=tags,
         checks=checks,
@@ -306,6 +310,7 @@ def _validate_prepared(
     explain_invariants: bool = False,
     explain_recovery: bool = False,
     decided: dict[str, Exploration] | None = None,
+    prove: bool = False,
 ) -> ValidationResult:
     from analint.validator.exploration_cache import use_store
 
@@ -389,6 +394,13 @@ def _validate_prepared(
                     prepared.modules, lock_entry.parent, [*selection.scenarios, *selection.flows]
                 )
             )
+        if prove and spec is not None and selection is not None:
+            from analint.validator.induction import prove_safety
+
+            with measure_stage("induction", "z3", "safety induction"):
+                result.induction = prove_safety(spec, selection)
+            if route_lock is not None:
+                route_lock.compare_proofs(result.induction)
         if work is not None:
             result.exploration_work = work.report(result, prepared.spec, max_states, tlc)
         if route_lock is not None:

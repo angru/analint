@@ -54,6 +54,7 @@ def result_to_dict(
         "spec": {"id": result.spec_id, "name": result.spec_name},
         "verdict": verdict.value,
         "passed": verdict == "PASS",
+        **({"induction": result.induction} if result.induction is not None else {}),
         **({"interruption": result.interruption} if result.interruption is not None else {}),
         **(
             {"selection": _compact_selection(result.selection) if compact else result.selection}

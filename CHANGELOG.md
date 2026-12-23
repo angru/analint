@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Experimental `check --prove` uses optional Z3 to check safety properties
+  beyond exploration limits. Reports include hypothetical steps and lost
+  proofs when an engine lock records prior successes (#250).
+
 ### Fixed
 
 - `mutate --base` now compares individual guards and effects unpacked from

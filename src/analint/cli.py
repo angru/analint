@@ -103,6 +103,11 @@ def check(
     tag: list[str] | None = typer.Option(
         None, "--tag", "-t", help="Filter scenarios by tag (repeatable)"
     ),
+    prove: bool = typer.Option(
+        False,
+        "--prove",
+        help="Also try inductive safety proofs without exploration limits (requires analint[smt]).",
+    ),
     strict: bool = typer.Option(False, "--strict", help="Treat warnings as errors"),
     what_if: Path | None = typer.Option(
         None,
@@ -207,6 +212,7 @@ def check(
                 engines=engines,
                 locked=locked,
                 write_lock=True,
+                prove=prove,
                 explain_recovery=explain_recovery,
             ),
             deadline,

@@ -203,6 +203,13 @@ no guarantee about transitions excluded by `explore_pre` or `explore_states`.
 Inspect the limits with `show`. Exercise each affected changed action in a
 flow beyond the limit, even if it fired elsewhere in the graph.
 
+When available, try `analint check PATH --prove -f json` with `analint[smt]`.
+Review `induction.properties` and `induction.lost` separately from the verdict.
+Reproduce a hypothetical step from a declared root before reporting a bug.
+Try a missing helper invariant with `--what-if` and check its own proof.
+The [CLI guide](https://angru.github.io/analint/cli/#inductive-safety-proofs)
+explains the proof scope and lock inventory.
+
 Check each passing property's `never_fired` by root set against the changed
 action IDs. Reproduce gaps with a flow using the relevant input values.
 An absent note does not prove that the changed branch ran.

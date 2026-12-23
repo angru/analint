@@ -12,12 +12,18 @@ its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
 
 ## Current priorities (2026-12-06)
 
-1. **Widen the SMT fragment if consumer models need it.** The owner’s rollout
+1. **Evaluate inductive safety proofs.** The experimental
+   [check --prove](docs/cli.md#inductive-safety-proofs) pass is available
+   on this branch. Compare its results against exhaustive exploration and
+   investigate hypothetical steps before promoting them to examples.
+   [#250](https://github.com/angru/analint/issues/250)
+
+2. **Widen the SMT fragment if consumer models need it.** The owner’s rollout
    decisions are recorded in the engine portfolio design.
    [#135](https://github.com/angru/analint/issues/135) ·
    [Design](docs/design/135-engine-portfolio.md#reporting-phases-and-owner-decisions)
 
-2. **Extend per-check derived models when a consumer needs them.** Use the
+3. **Extend per-check derived models when a consumer needs them.** Use the
    existing design for further projected safety proofs, finite havoc, named
    views and verified environments.
    [#83](https://github.com/angru/analint/issues/83) ·
@@ -26,7 +32,7 @@ its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
    Done when a concrete consumer case has a smaller model, an explicit proof
    scope and a check against the exact model.
 
-3. **Revisit model and state-store ownership when consumer evidence warrants
+4. **Revisit model and state-store ownership when consumer evidence warrants
    it.** Evaluate a validated immutable preparation boundary for model reuse
    and explicit state-store ownership for long-lived in-process consumers.
    [#11](https://github.com/angru/analint/issues/11) ·

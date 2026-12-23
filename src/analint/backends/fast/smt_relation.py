@@ -111,7 +111,7 @@ def compare(op: Any, left: Term, right: Term) -> Any:
     raise Unsupported("SMT comparison mixes incompatible types or orders enum values")
 
 
-def arithmetic(node: Any, left: Term, right: Term) -> Term:
+def arithmetic(node: Any, left: Term, right: Term, *, nonlinear: bool = False) -> Term:
     a, b = left.integer(), right.integer()
     defined = z3.And(left.defined, right.defined)
     left_cases, right_cases = left.integer_choices(), right.integer_choices()
@@ -137,6 +137,10 @@ def arithmetic(node: Any, left: Term, right: Term) -> Term:
         a, b, right_cases = b, a, left_cases
     cases = right_cases
     if not cases or len(cases) > _CASE_LIMIT:
+        if nonlinear:
+            if node is _MulExpr:
+                return Term(a * b, int, defined)
+            return Term(z3.If(b > 0, a / b, -a / -b), int, z3.And(defined, b != 0))
         raise Unsupported("SMT multiplication and division require a small finite operand")
     # Z3 uses Euclidean division. For a negative divisor, negate both operands
     # to obtain Python's floor of the rational quotient.
@@ -188,7 +192,10 @@ def constraint(term: Term, spec: FieldSpec | None, *, clamp: bool = False) -> Te
 
 
 class Frame:
-    def __init__(self, fields: dict[Var, Term], keys: set, check: Any) -> None:
+    def __init__(
+        self, fields: dict[Var, Term], keys: set, check: Any, *, nonlinear: bool = False
+    ) -> None:
+        self.nonlinear = nonlinear
         self.fields = fields
         self.keys = keys
         self.check = check
@@ -254,7 +261,9 @@ class Frame:
                 frozenset(amount for _, amount in node.entries),
             )
         if isinstance(node, (_AddExpr, _SubExpr, _MulExpr, _FloorDivExpr)):
-            return arithmetic(type(node), term(node.left), term(node.right))
+            return arithmetic(
+                type(node), term(node.left), term(node.right), nonlinear=self.nonlinear
+            )
         if type(node) in COMPARE:
             left, right = term(node.left), term(node.right)
             return Term(
@@ -309,8 +318,15 @@ class Relation:
     """Compile the accepted relation once, then substitute each pair of frames."""
 
     def __init__(
-        self, analysis: SliceAnalysis, piece: Slice, roots: list[dict], deadline: float
+        self,
+        analysis: SliceAnalysis,
+        piece: Slice,
+        roots: list[dict],
+        deadline: float,
+        *,
+        nonlinear: bool = False,
     ) -> None:
+        self.nonlinear = nonlinear
         self.deadline = deadline
         self.spec = analysis.sliced_spec(piece)
         self.keys = set(roots[0])
@@ -398,6 +414,7 @@ class Relation:
             },
             self.keys,
             self.check,
+            nonlinear=self.nonlinear,
         )
 
     def frame_domain(self, frame: Frame) -> Any:

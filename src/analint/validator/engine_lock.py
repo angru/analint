@@ -174,14 +174,14 @@ def _field_schema(cls: type, field: str, classes: _PortableClasses) -> list:
     ]
 
 
-def _read(path: Path) -> dict[str, dict[str, str]]:
+def _read(path: Path) -> tuple[dict[str, dict[str, str]], dict[str, list[str]]]:
     try:
         with path.open("rb") as stream:
             data = tomllib.load(stream)
     except FileNotFoundError:
-        return {}
+        return {}, {}
     if (
-        set(data) - {"version", "policy", "entries"}
+        set(data) - {"version", "policy", "entries", "proofs"}
         or type(data.get("version")) is not int
         or data["version"] != VERSION
         or type(data.get("policy")) is not int
@@ -194,7 +194,13 @@ def _read(path: Path) -> dict[str, dict[str, str]]:
             for key, engine in entries.items()
         ):
             raise ValueError("invalid route entry")
-    return data["entries"] if data["policy"] == POLICY else {}
+    proofs = data.get("proofs", {})
+    if not isinstance(proofs, dict) or any(
+        not isinstance(ids, list) or not all(isinstance(key, str) for key in ids)
+        for ids in proofs.values()
+    ):
+        raise ValueError("invalid proof inventory")
+    return (data["entries"] if data["policy"] == POLICY else {}), proofs
 
 
 def _quote(value: str) -> str:
@@ -211,8 +217,12 @@ class EngineLock:
         self.seen: set[str] = set()
         self.learned: dict[str, str] = {}
         self._canonical_actions: dict[int, tuple[Any, _PortableClasses]] = {}
+        self.proved: set[str] = set()
+        self.previous_proofs: set[str] = set()
         try:
-            self.original = _read(self.path).get(self.entry, {})
+            entries, proofs = _read(self.path)
+            self.original = entries.get(self.entry, {})
+            self.previous_proofs.update(proofs.get(self.entry, []))
         except (OSError, ValueError) as exc:
             if locked:
                 raise SelectionError(f"{FILENAME}: {exc}") from exc
@@ -283,12 +293,24 @@ class EngineLock:
         else:
             self.learned[key] = "portfolio"
 
+    def compare_proofs(self, report: dict) -> None:
+        # IDs are regression expectations only. Never reuse a previous proof.
+        properties = report["properties"]
+        proved = {key for key, row in properties.items() if row["status"] == "proved"}
+        expected = self.previous_proofs
+        if self.selected:
+            expected = expected.intersection(properties)
+        else:
+            self.proved = proved
+        report["lost"] = sorted(expected - proved)
+
     def save(self) -> None:
         if not self.write:
             return
         obsolete = set() if self.selected else self.original.keys() - self.seen
         if (
             self.path.is_file()
+            and self.proved <= self.previous_proofs
             and not obsolete
             and all(self.original.get(k) == v for k, v in self.learned.items())
         ):
@@ -309,13 +331,14 @@ class EngineLock:
             self._notice(exc)
 
     def _merge(self, obsolete: set[str]) -> None:
-        entries = _read(self.path)
+        entries, proofs = _read(self.path)
         current = entries.setdefault(self.entry, {})
         merged = {
             k: v for k, v in current.items() if k not in obsolete or v != self.original.get(k)
         }
         merged.update(self.learned)
-        if merged == current and self.path.is_file():
+        previous = set(proofs.get(self.entry, []))
+        if merged == current and self.path.is_file() and self.proved <= previous:
             return
         entries[self.entry] = merged
         lines = [f"version = {VERSION}", f"policy = {POLICY}", "", "[entries]"]
@@ -324,6 +347,12 @@ class EngineLock:
             lines.extend(
                 f"{_quote(key)} = {_quote(engine)}" for key, engine in sorted(rows.items())
             )
+        if self.proved:
+            proofs[self.entry] = sorted(previous | self.proved)
+        if proofs:
+            lines.extend(("", "[proofs]"))
+            for entry, ids in sorted(proofs.items()):
+                lines.append(f"{_quote(entry)} = [" + ", ".join(map(_quote, ids)) + "]")
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=self.path.parent, prefix=".analint-lock-", delete=False
         ) as stream:

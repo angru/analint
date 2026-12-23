@@ -6,9 +6,10 @@ import ast
 import os
 import subprocess
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+from itertools import zip_longest
 from pathlib import Path
 
 from analint.loader.python_loader import LoadError, resolve_entry
@@ -395,6 +396,344 @@ def _loop_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
     return _statement_changes(before.loops, after.loops)
 
 
+def _dsl_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "analint"
+    ):
+        return node.attr
+    return ""
+
+
+def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
+    if definition is None:
+        return None
+    node = definition.node
+    name = key.rpartition(":")[2]
+    match node:
+        case ast.Assign(targets=targets, value=ast.Call() as call):
+            if not any(isinstance(target, ast.Name) and target.id == name for target in targets):
+                return None
+        case ast.AnnAssign(target=ast.Name(), value=ast.Call() as call):
+            pass
+        case _:
+            return None
+    return call if _dsl_name(call.func) in ("Scenario", "Flow") else None
+
+
+def _check_arguments(call: ast.Call) -> dict[str, ast.expr] | None:
+    """Bind the directly written arguments, leaving dynamic unpacking opaque."""
+    positional = (
+        ("given", "steps", "id", "description", "name") if (_dsl_name(call.func) == "Flow") else ()
+    )
+    if len(call.args) > len(positional) or any(isinstance(arg, ast.Starred) for arg in call.args):
+        return None
+    result = dict(zip(positional, call.args, strict=False))
+    for kw in call.keywords:
+        if kw.arg is None or kw.arg in result:
+            return None
+        result[kw.arg] = kw.value
+    return result
+
+
+def _evidence(node: ast.AST | None, index: int | None = None) -> dict | None:
+    if node is None:
+        return None
+    result: dict = {"expression": ast.unparse(node)}
+    if hasattr(node, "lineno"):
+        result["line"] = node.lineno
+    if index is not None:
+        result["index"] = index
+    return result
+
+
+def _syntax(node: ast.AST | None) -> str:
+    return ast.dump(node) if node is not None else ""
+
+
+def _expectation(node: ast.expr | None) -> str | None:
+    match node:
+        case ast.Attribute(value=owner, attr=member) if _dsl_name(owner) == "Expect":
+            if member in ("PASS", "FAIL"):
+                return member.lower()
+        case ast.Constant(value=str() as value) if value in ("pass", "fail"):
+            return value
+    return None
+
+
+def _check_items(node: ast.expr | None, component: str) -> list[ast.expr] | None:
+    if isinstance(node, ast.List) or (component == "steps" and isinstance(node, ast.Tuple)):
+        return None if any(isinstance(item, ast.Starred) for item in node.elts) else node.elts
+    if component == "then":
+        # A helper or reference may produce several assertions.
+        match node:
+            case ast.Compare() | ast.Constant(value=True | False):
+                return [node]
+            case ast.Call(func=func) if _dsl_name(func) in (
+                "And",
+                "Or",
+                "Not",
+                "Implies",
+                "In",
+                "IsNull",
+                "IsNotNull",
+                "Present",
+                "Exists",
+                "ForAll",
+                "Enabled",
+                "If",
+                "Emitted",
+            ):
+                return [node]
+    return None
+
+
+def _refused_action(node: ast.expr) -> ast.expr | None:
+    if isinstance(node, ast.Call) and _dsl_name(node.func) == "Refused":
+        match node:
+            case ast.Call(args=[arg], keywords=[]) if not isinstance(arg, ast.Starred):
+                return arg
+            case ast.Call(args=[], keywords=[ast.keyword(arg="action", value=arg)]):
+                return arg
+    return None
+
+
+def _emitted_payload(node: ast.expr) -> tuple[str, set[str]] | None:
+    if (
+        isinstance(node, ast.Call)
+        and _dsl_name(node.func) == "Emitted"
+        and len(node.args) == 1
+        and not isinstance(node.args[0], ast.Starred)
+        and all(kw.arg is not None for kw in node.keywords)
+    ):
+        return _syntax(node.args[0]), {kw.arg for kw in node.keywords if kw.arg is not None}
+    return None
+
+
+def _item_change(old: ast.expr, new: ast.expr, component: str, *, same_fields: bool) -> str | None:
+    """Identify direct reversals and edits of the same event requirement."""
+    if component == "steps" and (
+        _syntax(_refused_action(old)) == _syntax(new)
+        or _syntax(_refused_action(new)) == _syntax(old)
+    ):
+        return "reversed"
+    old_event, new_event = _emitted_payload(old), _emitted_payload(new)
+    if old_event is not None and new_event is not None and old_event[0] == new_event[0]:
+        if same_fields and old_event[1] != new_event[1]:
+            return None
+        if new_event[1] < old_event[1]:
+            return "removed"
+        return "review"
+    return None
+
+
+def _assertion(node: ast.expr) -> bool:
+    return isinstance(node, ast.Call) and _dsl_name(node.func) in ("Assert", "Emitted")
+
+
+def _subsequence(shorter: list[str], longer: list[str]) -> list[int] | None:
+    """Match pure insertions/deletions even with repeated equal items."""
+    positions = []
+    remaining = iter(enumerate(longer))
+    for key in shorter:
+        for index, value in remaining:
+            if key == value:
+                positions.append(index)
+                break
+        else:
+            return None
+    return positions
+
+
+def _sequence_changes(
+    old: Sequence[ast.expr], new: Sequence[ast.expr], component: str
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    old_keys, new_keys = [_syntax(n) for n in old], [_syntax(n) for n in new]
+    # Pure insertions/deletions have an unambiguous kind of edit, even when
+    # identical occurrences make the choice of alignment ambiguous.
+    if (positions := _subsequence(old_keys, new_keys)) is not None:
+        retained = set(positions)
+        for j, node in enumerate(new):
+            if j not in retained and component == "steps" and not _assertion(node):
+                yield "review", None, _evidence(node, j)
+        return
+    if (positions := _subsequence(new_keys, old_keys)) is not None:
+        retained = set(positions)
+        for i, node in enumerate(old):
+            if i not in retained:
+                yield "removed", _evidence(node, i), None
+        return
+
+    edits = [
+        (range(i, end), range(j, stop))
+        for tag, i, end, j, stop in SequenceMatcher(
+            None, old_keys, new_keys, autojunk=False
+        ).get_opcodes()
+        if tag != "equal"
+    ]
+    left = {i: old[i] for indices, _ in edits for i in indices}
+    right = {j: new[j] for _, indices in edits for j in indices}
+    # Account for moves before treating an unmatched occurrence as removed.
+    # Pair exact syntax first, then recognizable changes to the same obligation.
+    # For repeated Emitted checks, prefer matches with the same payload fields.
+    for match in ("exact", "same_fields", "changed_fields"):
+        for i, node in list(left.items()):
+            for j, replacement in right.items():
+                classification = (
+                    ("review" if old_keys[i] == new_keys[j] else None)
+                    if match == "exact"
+                    else _item_change(
+                        node, replacement, component, same_fields=match == "same_fields"
+                    )
+                )
+                if classification is not None:
+                    if match != "exact" or component == "steps":
+                        yield classification, _evidence(node, i), _evidence(replacement, j)
+                    del left[i]
+                    del right[j]
+                    break
+
+    # Only pair remaining replacements within the same edit region. In
+    # particular, a new assertion before an existing action is an insertion.
+    for old_indices, new_indices in edits:
+        for i, j in zip_longest(
+            (i for i in old_indices if i in left),
+            (j for j in new_indices if j in right),
+        ):
+            if i is None and (component == "then" or (j is not None and _assertion(new[j]))):
+                continue
+            yield (
+                "removed" if j is None else "review",
+                _evidence(old[i], i) if i is not None else None,
+                _evidence(new[j], j) if j is not None else None,
+            )
+
+
+def _component_changes(
+    old: ast.expr | None, new: ast.expr | None, component: str
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    if _syntax(old) == _syntax(new):
+        return
+    if component == "expected":
+        previous, current = _expectation(old), _expectation(new)
+        if previous is not None and current is not None:
+            if previous != current:
+                yield "reversed", _evidence(old), _evidence(new)
+            return
+    if component in ("then", "steps"):
+        old_items, new_items = _check_items(old, component), _check_items(new, component)
+        if component == "then":
+            # A name, attribute or subscript may refer to an entire list. An
+            # occurrence inside the other version's literal list is evidence
+            # of its use as a single assertion.
+            if (
+                isinstance(old, (ast.Name, ast.Attribute, ast.Subscript))
+                and new_items is not None
+                and any(_syntax(old) == _syntax(item) for item in new_items)
+            ):
+                old_items = [old]
+            if (
+                isinstance(new, (ast.Name, ast.Attribute, ast.Subscript))
+                and old_items is not None
+                and any(_syntax(new) == _syntax(item) for item in old_items)
+            ):
+                new_items = [new]
+        if old_items is not None and new_items is not None:
+            yield from _sequence_changes(old_items, new_items, component)
+            return
+    yield "review", _evidence(old), _evidence(new)
+
+
+def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    """Inventory edits to previously declared checks using the source snapshots."""
+    rows = []
+    for key, definition in sorted(before.definitions.items()):
+        old = _check_call(key, definition)
+        if old is None:
+            continue
+        kind = _dsl_name(old.func)
+        previous = _check_arguments(old)
+        literal_id = next(
+            (kw.value for kw in old.keywords if kw.arg == "id"),
+            (previous or {}).get("id"),
+        )
+        check_id = (
+            literal_id.value
+            if isinstance(literal_id, ast.Constant)
+            and isinstance(literal_id.value, str)
+            and literal_id.value
+            else key.rpartition(":")[2]
+        )
+        identity = {"kind": kind.lower(), "key": key, "id": check_id}
+        replacement = after.definitions.get(key)
+        new = _check_call(key, replacement)
+        current = _check_arguments(new) if new is not None else None
+        if replacement is None or new is None or _dsl_name(new.func) != kind:
+            rows.append(
+                {
+                    **identity,
+                    "component": "declaration",
+                    "classification": "removed" if replacement is None else "review",
+                    "before": _evidence(definition.node),
+                    "after": _evidence(replacement.node if replacement else None),
+                }
+            )
+        elif previous is None or current is None:
+            # Unknown argument expansion may supply any checked component.
+            # Ignore edits confined to explicitly supplied metadata.
+            def signature(call: ast.Call) -> tuple[list[str], list[str]]:
+                return (
+                    [_syntax(arg) for arg in call.args],
+                    [
+                        _syntax(kw)
+                        for kw in call.keywords
+                        if kw.arg not in ("id", "name", "description", "tags")
+                    ],
+                )
+
+            if signature(old) != signature(new):
+                rows.append(
+                    {
+                        **identity,
+                        "component": "declaration",
+                        "classification": "review",
+                        "before": _evidence(old),
+                        "after": _evidence(new),
+                    }
+                )
+        else:
+            empty = ast.List(elts=[], ctx=ast.Load())
+            defaults: dict[str, ast.expr | None] = (
+                {
+                    "expected": ast.Attribute(
+                        value=ast.Name(id="Expect", ctx=ast.Load()), attr="PASS", ctx=ast.Load()
+                    ),
+                    "then": empty,
+                    "action": None,
+                    "given": empty,
+                }
+                if kind == "Scenario"
+                else {"given": None, "steps": empty}
+            )
+            for component, default in defaults.items():
+                for classification, old_evidence, new_evidence in _component_changes(
+                    previous.get(component, default), current.get(component, default), component
+                ):
+                    rows.append(
+                        {
+                            **identity,
+                            "component": component,
+                            "classification": classification,
+                            "before": old_evidence,
+                            "after": new_evidence,
+                        }
+                    )
+    return rows
+
+
 def _statement_changes(
     before: dict[str, list[ast.stmt]], after: dict[str, list[ast.stmt]]
 ) -> list[dict]:
@@ -559,6 +898,7 @@ def impact(base: str, path: Path) -> dict:
     """Compare local source declarations at the working tree and a Git commit."""
     try:
         _, relative, commit, before, after = _source_pair(base, path)
+        inventory = changed_checks(before, after)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
     return {
@@ -575,5 +915,6 @@ def impact(base: str, path: Path) -> dict:
         ],
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
+        "changed_checks": inventory,
         **_changes(before.definitions, after.definitions),
     }

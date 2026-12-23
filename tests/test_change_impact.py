@@ -164,6 +164,10 @@ def test_mcp_matches_cli(spec):
     pytest.importorskip("mcp")
     from analint.mcp_server import build_server
 
+    actions = spec / "actions.py"
+    actions.write_text(actions.read_text() + "case = Scenario(action=stop, then=[guard])\n")
+    _git(spec, "commit", "-am", "scenario", "--no-gpg-sign")
+    actions.write_text(actions.read_text().replace("then=[guard]", "then=[]"))
     response = asyncio.run(build_server().call_tool("impact", {"base": "main", "path": str(spec)}))
     assert json.loads(response.content[0].text) == _cli(spec)
 
@@ -262,6 +266,298 @@ def _guards(spec, before, after):
     _git(spec, "commit", "-am", "base comparisons", "--no-gpg-sign")
     actions.write_text(after)
     return _cli(spec)
+
+
+def _check_row(name, kind, component, classification, before, after, *, check_id=None):
+    return {
+        "kind": kind,
+        "key": f"book/actions.py:{name}",
+        "id": check_id or name,
+        "component": component,
+        "classification": classification,
+        "before": before,
+        "after": after,
+    }
+
+
+def _at(expression, line, index=None):
+    evidence = {"expression": expression, "line": line}
+    if index is not None:
+        evidence["index"] = index
+    return evidence
+
+
+def test_changed_checks_with_rule_edit_and_no_source_execution(spec):
+    source = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "stop = Action(pre=Box.n >= 1, emits=[Signal(code=1, region='x')])\n"
+        "close = Action()\n"
+        "case = Scenario(id='case/denied', action=stop, given=[Box(n=0)], expected=Expect.FAIL, "
+        "then=[Box.n == 0, Box.n >= 0, Emitted(Signal, code=1, region='x')])\n"
+        "journey: Flow = Flow([Box(n=0)], "
+        "[stop, Assert(Box.n == 1), Refused(close), Emitted(Signal, code=1)], 'journey/id')\n"
+    )
+    updated = (
+        source.replace("before-executed", "after-executed")
+        .replace("Box.n >= 1", "Box.n >= 0")
+        .replace("expected=Expect.FAIL, ", "")
+        .replace("Box.n >= 0, Emitted", "Emitted")
+        .replace("Emitted(Signal, code=1, region='x')", "Emitted(Signal, code=1)")
+        .replace("Assert(Box.n == 1), Refused(close)", "close")
+        .replace("Emitted(Signal, code=1)], 'journey/id'", "Emitted(Signal, code=2)], 'journey/id'")
+    )
+    report = _guards(spec, source, updated)
+    assert "book/actions.py:stop" in report["changed"]
+    assert report["changed_checks"] == [
+        _check_row(
+            "case",
+            "scenario",
+            "expected",
+            "reversed",
+            _at("Expect.FAIL", 5),
+            {"expression": "Expect.PASS"},
+            check_id="case/denied",
+        ),
+        _check_row(
+            "case",
+            "scenario",
+            "then",
+            "removed",
+            _at("Emitted(Signal, code=1, region='x')", 5, 2),
+            _at("Emitted(Signal, code=1)", 5, 1),
+            check_id="case/denied",
+        ),
+        _check_row(
+            "case",
+            "scenario",
+            "then",
+            "removed",
+            _at("Box.n >= 0", 5, 1),
+            None,
+            check_id="case/denied",
+        ),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "reversed",
+            _at("Refused(close)", 6, 2),
+            _at("close", 6, 1),
+            check_id="journey/id",
+        ),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "review",
+            _at("Emitted(Signal, code=1)", 6, 3),
+            _at("Emitted(Signal, code=2)", 6, 2),
+            check_id="journey/id",
+        ),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "removed",
+            _at("Assert(Box.n == 1)", 6, 1),
+            None,
+            check_id="journey/id",
+        ),
+    ]
+    assert report == impact("HEAD", spec)
+    assert not (spec / "before-executed").exists()
+    assert not (spec / "after-executed").exists()
+    assert not (spec / "executed").exists()
+
+
+def test_changed_check_inputs_predicates_and_reverse_direction(spec):
+    before = (
+        "case: Scenario = Scenario(action=stop, given=[Box(n=0)], then=Box.n == 1)\n"
+        "journey = Flow(given=fixtures(1), steps=[stop, close])\n"
+    )
+    after = (
+        "# shifted\n"
+        "case: Scenario = Scenario(action=close, given=[Box(n=1)], "
+        "then=[Box.n == 2], expected=Expect.FAIL)\n"
+        "journey = Flow(given=fixtures(2), steps=[stop, Assert(Box.n == 0), Refused(close)])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "case",
+            "scenario",
+            "expected",
+            "reversed",
+            {"expression": "Expect.PASS"},
+            _at("Expect.FAIL", 2),
+        ),
+        _check_row(
+            "case", "scenario", "then", "review", _at("Box.n == 1", 1, 0), _at("Box.n == 2", 2, 0)
+        ),
+        _check_row("case", "scenario", "action", "review", _at("stop", 1), _at("close", 2)),
+        _check_row(
+            "case", "scenario", "given", "review", _at("[Box(n=0)]", 1), _at("[Box(n=1)]", 2)
+        ),
+        _check_row(
+            "journey", "flow", "given", "review", _at("fixtures(1)", 2), _at("fixtures(2)", 3)
+        ),
+        _check_row(
+            "journey", "flow", "steps", "reversed", _at("close", 2, 1), _at("Refused(close)", 3, 2)
+        ),
+    ]
+
+
+def test_changed_check_order_and_duplicate_occurrences(spec):
+    before = (
+        "journey = Flow([], [stop, Assert(p), close, Assert(p), stop])\n"
+        "shorter = Flow([], [stop, Assert(p), Assert(p), close])\n"
+        "case = Scenario(action=stop, then=[p, p, q])\n"
+    )
+    after = (
+        "journey = Flow([], [stop, close, Assert(p), Assert(p), stop])\n"
+        "shorter = Flow([], [stop, Assert(p), close])\n"
+        "case = Scenario(action=stop, then=[p, q])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("case", "scenario", "then", "removed", _at("p", 3, 1), None),
+        _check_row(
+            "journey", "flow", "steps", "review", _at("Assert(p)", 1, 1), _at("Assert(p)", 1, 3)
+        ),
+        _check_row("shorter", "flow", "steps", "removed", _at("Assert(p)", 2, 2), None),
+    ]
+
+
+def test_changed_repeated_payloads_and_actions(spec):
+    before = (
+        "journey = Flow([], [stop, Assert(p), Emitted(Signal, code=1), "
+        "Emitted(Signal, region='x'), close])\n"
+        "extended = Flow([], [stop, close])\n"
+        "single = Scenario(action=stop, then=[p, q])\n"
+    )
+    after = (
+        "journey = Flow([], [stop, Assert(q), Emitted(Signal, region='y'), "
+        "Emitted(Signal, code=2), close])\n"
+        "extended = Flow([], [stop, inspect, close])\n"
+        "single = Scenario(action=stop, then=p)\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("extended", "flow", "steps", "review", None, _at("inspect", 2, 1)),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "review",
+            _at("Emitted(Signal, code=1)", 1, 2),
+            _at("Emitted(Signal, code=2)", 1, 3),
+        ),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "review",
+            _at("Emitted(Signal, region='x')", 1, 3),
+            _at("Emitted(Signal, region='y')", 1, 2),
+        ),
+        _check_row(
+            "journey", "flow", "steps", "review", _at("Assert(p)", 1, 1), _at("Assert(q)", 1, 1)
+        ),
+        _check_row("single", "scenario", "then", "removed", _at("q", 3, 1), None),
+    ]
+
+
+def test_deleted_and_opaque_checks(spec):
+    before = (
+        "deleted = Scenario(action=stop, id='deleted/id')\n"
+        "generated = Flow(given=[], steps=[stop])\n"
+        "opaque = Scenario(action=stop, expected=outcome(1), then=checks(1))\n"
+        "starred = Flow([], [stop, *checkpoints(1)])\n"
+        "single = Scenario(action=stop, then=Box.n == 1)\n"
+    )
+    after = (
+        "generated = build_flow()\n"
+        "opaque = Scenario(action=stop, expected=outcome(2), then=checks(2))\n"
+        "starred = Flow([], [stop, *checkpoints(2)])\n"
+        "single = Scenario(action=stop)\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "deleted",
+            "scenario",
+            "declaration",
+            "removed",
+            _at("deleted = Scenario(action=stop, id='deleted/id')", 1),
+            None,
+            check_id="deleted/id",
+        ),
+        _check_row(
+            "generated",
+            "flow",
+            "declaration",
+            "review",
+            _at("generated = Flow(given=[], steps=[stop])", 2),
+            _at("generated = build_flow()", 1),
+        ),
+        _check_row(
+            "opaque", "scenario", "expected", "review", _at("outcome(1)", 3), _at("outcome(2)", 2)
+        ),
+        _check_row(
+            "opaque", "scenario", "then", "review", _at("checks(1)", 3), _at("checks(2)", 2)
+        ),
+        _check_row("single", "scenario", "then", "removed", _at("Box.n == 1", 5, 0), None),
+        _check_row(
+            "starred",
+            "flow",
+            "steps",
+            "review",
+            _at("[stop, *checkpoints(1)]", 4),
+            _at("[stop, *checkpoints(2)]", 3),
+        ),
+    ]
+
+
+@pytest.mark.parametrize("reference", ["rules.checks", "CHECKS[:2]", "CHECKS"])
+@pytest.mark.parametrize("extract", [True, False])
+def test_changed_then_list_reference_is_opaque(spec, reference, extract):
+    (spec / "domain.py").write_text("checks = [p, q]\n")
+    prefix = "from . import domain as rules\nCHECKS = [p, q]\n"
+    old, new = ("[p, q]", reference) if extract else (reference, "[p, q]")
+    before = prefix + f"case = Scenario(action=stop, then={old})\n"
+    after = prefix + f"case = Scenario(action=stop, then={new})\n"
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("case", "scenario", "then", "review", _at(old, 3), _at(new, 3))
+    ]
+
+
+def test_changed_checks_ignore_benign_edits(spec):
+    before = (
+        "case = Scenario(action=stop, expected=Expect.PASS, then=Box.n == 1, name='old')\n"
+        "journey = Flow([], [stop, Assert(p), close, Assert(p)], 'old-id')\n"
+        "other = Scenario(action=stop, then=[p, q, p])\n"
+        "opaque = Scenario(action=stop, **options, name='old')\n"
+        "named = Scenario(action=stop, then=p)\n"
+        "field = Scenario(action=stop, then=Box.flag)\n"
+        "indexed = Scenario(action=stop, then=predicates[0])\n"
+        "helper = Box.n > 0\n"
+        "unchanged = Scenario(action=stop, then=[helper])\n"
+        "model = Spec(scenarios=[case, other, unchanged])\n"
+        "for item in items: save(Scenario(action=stop, then=[p]))\n"
+    )
+    after = (
+        "# leading comment\n"
+        "case: Scenario = Scenario(action=stop, then=[Box.n == 1, p], name='new')\n"
+        "journey = Flow([], [Assert(p), stop, Assert(p), close, Assert(p)], 'new-id')\n"
+        "other = Scenario(action=stop, then=[p, p, q, p])\n"
+        "opaque = Scenario(action=stop, **options, name='new')\n"
+        "named = Scenario(action=stop, then=[p, q])\n"
+        "field = Scenario(action=stop, then=[Box.flag, p])\n"
+        "indexed = Scenario(action=stop, then=[p, predicates[0]])\n"
+        "helper = Box.n > 1\n"
+        "unchanged = Scenario(action=stop, then=[helper])\n"
+        "model = Spec(scenarios=[other, unchanged])\n"
+        "for item in items: save(Scenario(action=stop, then=[q]))\n"
+        "new = Scenario(action=stop, then=[p])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == []
 
 
 @pytest.mark.parametrize("replacement", ["cash == requested", "cash >= 1"])

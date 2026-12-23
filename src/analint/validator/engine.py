@@ -596,6 +596,11 @@ def _run_checks(
             if fast_run is not None and supplementary is not None:
                 # A mixed BDD/stock run can retain graphs for the extra roots alone.
                 supplementary_groups[id(query)] = explorations.register(supplementary, budget)
+                # DeadActions can check each part of the combined roots separately.
+                # Both passes belong to the query's actions and selected checks.
+                if verification_scope is not None:
+                    verification_scope.register(canonical_initials, [f"query:{query.id}"])
+                    verification_scope.register(supplementary, [f"query:{query.id}"])
             query_runs.append((query, initial_state, group, (perf_counter() - started) * 1000))
         if own and initials is not None and spec.invariants:
             # The canonical invariant pass already checks the canonical roots.

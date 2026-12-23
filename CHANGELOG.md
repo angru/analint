@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format is based on
 - A query can reuse its own completed BDD reachability graph when temporary
   nodes leave too little room to decide the property. This avoids unnecessary
   action enumeration in focused checks ([#259](https://github.com/angru/analint/issues/259)).
+- Focused `DeadActions` checks with supplementary starts now keep violations
+  of unselected invariants in `model_findings` even when the fast engine
+  checks canonical starts separately. Defects in covered actions still fail
+  the check ([#260](https://github.com/angru/analint/issues/260)).
 
 ## [0.17.2] — 2026-12-23
 

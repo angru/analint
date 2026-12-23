@@ -56,6 +56,7 @@ class _Definition:
     node: ast.stmt = field(compare=False)
     imports: dict[str, str] = field(compare=False)
     opaque_list: bool = False
+    edits: list[ast.stmt] = field(default_factory=list, compare=False)
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -225,6 +226,7 @@ def _extend_definition(
     uses.pop(key, None)
     attributes.pop(key, None)
     definition.body += ast.dump(stmt)
+    definition.edits.append(stmt)
     definition.reads.update(uses)
     for target, lines in uses.items():
         definition.uses[target].update(lines)
@@ -994,6 +996,172 @@ def _registration_target(snapshot: _Snapshot, owner: str, node: ast.AST) -> str 
     return None
 
 
+_VALUE_CALLS = {
+    "Absent",
+    "And",
+    "Assert",
+    "BoolValue",
+    "Count",
+    "Emitted",
+    "Enabled",
+    "Exists",
+    "ForAll",
+    "If",
+    "Implies",
+    "In",
+    "Initial",
+    "IsNotNull",
+    "IsNull",
+    "Key",
+    "Lookup",
+    "Max",
+    "Min",
+    "Not",
+    "Old",
+    "Or",
+    "Present",
+    "Refused",
+    "Sum",
+}
+_DYNAMIC_EXPRESSIONS = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
+def _value_call(snapshot: _Snapshot, owner: str, func: ast.expr) -> bool:
+    """Recognize value constructors, including explicitly imported DSL aliases."""
+    target = _registration_target(snapshot, owner, func)
+    if target is not None and target in snapshot.definitions:
+        # A snapshot of a named Python class is also a directly written value.
+        return isinstance(snapshot.definitions[target].node, ast.ClassDef)
+    spelling = ast.unparse(func)
+    external = snapshot.external_imports[owner.rpartition(":")[0]]
+    for alias, source in external.items():
+        if spelling == alias or spelling.startswith(alias + "."):
+            qualified = source + spelling[len(alias) :]
+            return qualified.startswith("analint.") and qualified.rpartition(".")[2] in _VALUE_CALLS
+    return _dsl_name(func) in _VALUE_CALLS
+
+
+def _dependency_value(snapshot: _Snapshot, key: str) -> ast.expr | None:
+    node = snapshot.definitions[key].node
+    match node:
+        case ast.Assign(targets=targets, value=value) if all(
+            isinstance(target, ast.Name) for target in targets
+        ):
+            pass
+        case ast.AnnAssign(target=ast.Name(), value=ast.expr() as value):
+            pass
+        case _:
+            return None
+    # Keep model declarations and generated values out of the expectation
+    # inventory. The ordinary source graph already reports their edits.
+    if isinstance(value, ast.Call) and not _value_call(snapshot, key, value.func):
+        return None
+    if any(isinstance(child, _DYNAMIC_EXPRESSIONS) for child in ast.walk(value)):
+        return None
+    return value
+
+
+def _direct_check_reads(
+    snapshot: _Snapshot, owner: str, node: ast.AST
+) -> Iterator[tuple[str, str]]:
+    if isinstance(node, (*_DYNAMIC_EXPRESSIONS, ast.Starred)):
+        return
+    if isinstance(node, ast.Name | ast.Attribute):
+        target = _registration_target(snapshot, owner, node)
+        if target is not None and target in snapshot.definitions:
+            if _dependency_value(snapshot, target) is not None:
+                yield ast.unparse(node), target
+            return
+    # A callable is not a predicate or value read. Inspect its written
+    # arguments only; never visit the body of a referenced declaration.
+    children = (
+        [*node.args, *(kw.value for kw in node.keywords if kw.arg is not None)]
+        if isinstance(node, ast.Call)
+        else ast.iter_child_nodes(node)
+    )
+    for child in children:
+        yield from _direct_check_reads(snapshot, owner, child)
+
+
+def _dependency_changes(
+    before: _Snapshot,
+    after: _Snapshot,
+    owner: str,
+    previous: ast.expr,
+    current: ast.expr,
+    component: str,
+) -> Iterator[dict]:
+    old_reads = dict(_direct_check_reads(before, owner, previous))
+    new_reads = dict(_direct_check_reads(after, owner, current))
+    shared = old_reads.keys() & new_reads.keys()
+    pairs = {(old_reads[name], new_reads[name]) for name in shared}
+    # An alias may be renamed while retaining the same source declaration.
+    retained = {old_reads[name] for name in old_reads.keys() - shared} & {
+        new_reads[name] for name in new_reads.keys() - shared
+    }
+    pairs.update((key, key) for key in retained)
+    whole = (
+        _registration_target(before, owner, previous),
+        _registration_target(after, owner, current),
+    )
+    for old_key, new_key in sorted(pairs):
+        old, new = before.definitions[old_key], after.definitions[new_key]
+        old_value = _dependency_value(before, old_key)
+        new_value = _dependency_value(after, new_key)
+        assert old_value is not None and new_value is not None
+        if (
+            old_key == new_key
+            and _syntax(old_value) == _syntax(new_value)
+            and [_syntax(edit) for edit in old.edits] == [_syntax(edit) for edit in new.edits]
+        ):
+            continue
+        old_evidence = {"key": old_key, **(_evidence(old_value) or {})}
+        new_evidence = {"key": new_key, **(_evidence(new_value) or {})}
+        for definition, evidence in ((old, old_evidence), (new, new_evidence)):
+            if definition.edits:
+                evidence["edits"] = [_evidence(edit) for edit in definition.edits]
+        tracked = old.body != _syntax(old.node) or new.body != _syntax(new.node)
+        if old_key == new_key and (old_key, new_key) == whole and not tracked:
+            changes = _component_changes(old_value, new_value, component)
+        else:
+            changes = iter([("review", None, None)])
+        for classification, old_item, new_item in changes:
+            yield {
+                "classification": classification,
+                **({"reason": "tracked_edits"} if tracked else {}),
+                "before": {
+                    **old_evidence,
+                    **({"item": old_item} if old_item and "index" in old_item else {}),
+                },
+                "after": {
+                    **new_evidence,
+                    **({"item": new_item} if new_item and "index" in new_item else {}),
+                },
+            }
+
+
+def _check_dependency_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    rows = []
+    for key in sorted(before.definitions.keys() & after.definitions.keys()):
+        old = _check_call(key, before.definitions[key])
+        new = _check_call(key, after.definitions[key])
+        if old is None or new is None or _dsl_name(old.func) != _dsl_name(new.func):
+            continue
+        previous, current = _check_arguments(old), _check_arguments(new)
+        if previous is None or current is None:
+            continue
+        identity = _check_identity(key, old, previous)
+        for component in _check_defaults(_dsl_name(old.func)):
+            if component in previous and component in current:
+                rows.extend(
+                    {**identity, "component": component, **change}
+                    for change in _dependency_changes(
+                        before, after, key, previous[component], current[component], component
+                    )
+                )
+    return rows
+
+
 def _registration_evidence(owner: str, node: ast.AST) -> dict:
     return {"owner": owner, "path": owner.rpartition(":")[0], **(_evidence(node) or {})}
 
@@ -1320,6 +1488,7 @@ def impact(base: str, path: Path) -> dict:
     try:
         _, relative, commit, before, after = _source_pair(base, path)
         inventory = changed_checks(before, after)
+        dependency_review = _check_dependency_review(before, after)
         membership = _membership_review(before, after)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
@@ -1334,11 +1503,13 @@ def impact(base: str, path: Path) -> dict:
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Membership review covers one explicit Spec and its directly imported Contracts.",
+            "Check dependency review covers directly named values retained in matched checks.",
             "Review candidates do not prove a behavior change.",
         ],
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
         "changed_checks": inventory,
+        "check_dependency_review": dependency_review,
         "membership_review": membership,
         **_changes(before.definitions, after.definitions),
     }

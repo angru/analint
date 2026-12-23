@@ -46,6 +46,7 @@ from analint.validator.slicing import (
     _Unsliceable,
 )
 from analint.validator.structural import (
+    ExpressionRenderer,
     _describe,
     _describe_operand,
     check_entity_hooks,
@@ -55,23 +56,26 @@ from analint.validator.structural import (
 # ── Rendering helpers ──────────────────────────────────────────────────────────
 
 
-def _effect_str(effect: Any) -> str:
+_DEFAULT = ExpressionRenderer()
+
+
+def _effect_str(effect: Any, renderer: ExpressionRenderer = _DEFAULT) -> str:
     if isinstance(effect, Set):
-        return f"{_describe_operand(effect.field)} = {_describe_operand(effect.value)}"
+        return f"{renderer.operand(effect.field)} = {renderer.operand(effect.value)}"
     if isinstance(effect, Subtract):
-        return f"{_describe_operand(effect.field)} -= {_describe_operand(effect.amount)}"
+        return f"{renderer.operand(effect.field)} -= {renderer.operand(effect.amount)}"
     if isinstance(effect, Add):
-        return f"{_describe_operand(effect.field)} += {_describe_operand(effect.amount)}"
+        return f"{renderer.operand(effect.field)} += {renderer.operand(effect.amount)}"
     if isinstance(effect, Create):
-        fields = ", ".join(f"{name}={_describe_operand(v)}" for name, v in effect.fields.items())
+        fields = ", ".join(f"{name}={renderer.operand(v)}" for name, v in effect.fields.items())
         return f"Create({effect.target!r}{', ' + fields if fields else ''})"
     return repr(effect)
 
 
-def _emit_str(emitted: type[Event] | Event) -> str:
+def _emit_str(emitted: type[Event] | Event, renderer: ExpressionRenderer = _DEFAULT) -> str:
     if isinstance(emitted, type):
         return emitted.__name__
-    bound = ", ".join(f"{f}={_describe_operand(v)}" for f, v in emitted.__dict__.items())
+    bound = ", ".join(f"{f}={renderer.operand(v)}" for f, v in emitted.__dict__.items())
     return f"{type(emitted).__name__}({bound})"
 
 
@@ -441,17 +445,17 @@ def _describe_action(spec: Spec, name: str) -> dict:
     }
 
 
-def _action_contract(action: Action) -> dict:
+def _action_contract(action: Action, renderer: ExpressionRenderer = _DEFAULT) -> dict:
     return {
         "id": action.id,
         "name": action.name,
         "description": action.description,
-        "pre": [_describe(p) for p in action.pre],
-        "explore_pre": [_describe(p) for p in action.explore_pre],
-        "effect": [_effect_str(e) for e in action.effect],
-        "post": [_describe(p) for p in action.post],
-        "ensures": [_describe(p) for p in action.ensures],
-        "emits": [_emit_str(e) for e in action.emits],
+        "pre": [renderer.predicate(p) for p in action.pre],
+        "explore_pre": [renderer.predicate(p) for p in action.explore_pre],
+        "effect": [_effect_str(e, renderer) for e in action.effect],
+        "post": [renderer.predicate(p) for p in action.post],
+        "ensures": [renderer.predicate(p) for p in action.ensures],
+        "emits": [_emit_str(e, renderer) for e in action.emits],
         "tags": list(action.tags),
     }
 

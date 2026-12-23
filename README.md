@@ -684,6 +684,8 @@ analint show [KIND] [NAME] -p PATH   # inspect the model (JSON output)
   analint show -p .                  # overview: all ids by kind
   analint show contract payments -p . # exact imported contract surface
   analint show action checkout -p .  # pre/effect/post/emits/scenarios of one action
+  analint show action checkout --card -p .  # Markdown with named conditions
+  analint show action --card -p . > actions.md  # all actions and named definitions
   analint show lifecycle Order.status -p .      # transitions, terminal, unreachable states
 
 analint refs TARGET -p PATH       # model references or named Python declarations (JSON)

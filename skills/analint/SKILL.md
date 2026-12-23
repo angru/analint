@@ -30,7 +30,10 @@ analint show query QUERY_ID -p PATH
 analint show entity ENTITY_NAME -p PATH
 ```
 
-`show` returns JSON. Use its ids and names instead of guessing them.
+`show` defaults to JSON. Use its ids and names instead of guessing them.
+For a compact view, use `show action ACTION_ID --card`. Open a visible
+expression with `--expand NAME`. Use `show action --card` to diff all
+declarations and their named definitions. Keep the JSON inventory for checks.
 For a parameterized family, `show action FAMILY_ID` returns parameters, static
 `where`, the shared contract and concrete variant ids (`kind: "action_family"`).
 Copy a variant id for bound details (`kind: "action"`). `show query QUERY_ID`

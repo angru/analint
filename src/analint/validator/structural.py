@@ -2057,97 +2057,114 @@ def _unguarded_operand_reads(
     return []
 
 
+class ExpressionRenderer:
+    """Format the same expression tree for diagnostics and model inspection."""
+
+    def operand(self, op: Any) -> str:
+        if isinstance(op, _Old):
+            inner = op.operand
+            value = (
+                self.predicate(inner.predicate)
+                if isinstance(inner, BoolValue)
+                else self.operand(inner)
+            )
+            return f"Old({value})"
+        if isinstance(op, BoolValue):
+            return f"BoolValue({self.predicate(op.predicate)})"
+        if isinstance(op, _If):
+            show = self.predicate if isinstance(op.condition, Predicate) else self.operand
+            return f"If({show(op.condition)}, {self.operand(op.then_value)}, {self.operand(op.else_value)})"
+        if isinstance(op, Param):
+            return op.name
+        if isinstance(op, Key):
+            return repr(op)
+        if isinstance(op, BoundField):
+            return repr(op)
+        if is_field_ref(op):
+            return repr(op)
+        if isinstance(op, _Count):
+            scope = op.variable.scope.id or op.variable.scope.entity_cls.__name__
+            return f"COUNT {op.variable.name} IN {scope}: {self.predicate(op.predicate)}"
+        if isinstance(op, (_Sum, _Min, _Max)):
+            scope = op.variable.scope.id or op.variable.scope.entity_cls.__name__
+            name = type(op).__name__[1:].upper()
+            return f"{name} {op.variable.name} IN {scope}: {self.operand(op.operand)}"
+        if isinstance(op, _Lookup):
+            table = ", ".join(
+                f"{type(key).__name__}.{key.name}: {value}" for key, value in op.entries
+            )
+            return f"Lookup({self.operand(op.selector)}, {{{table}}})"
+        if isinstance(op, _BinaryExpr):
+            return f"({self.operand(op.left)} {expr_op(op)} {self.operand(op.right)})"
+        if hasattr(op, "name") and hasattr(op, "value"):
+            return f"{type(op).__name__}.{op.name}"
+        return repr(op)
+
+    def predicate(self, pred: Predicate) -> str:
+        if isinstance(pred, _Enabled):
+            args = [getattr(pred.action, "id", None) or getattr(pred.action, "name", None) or "?"]
+            args.extend(f"{name}={self.operand(value)}" for name, value in pred.bindings.items())
+            return f"Enabled({', '.join(args)})"
+        if isinstance(pred, _Eq):
+            if pred.right is True:
+                left = pred.left
+                if type(left) is bool:
+                    return repr(left)
+                if (
+                    isinstance(left, _If)
+                    and isinstance(left.then_value, BoolValue)
+                    and isinstance(left.else_value, BoolValue)
+                ):
+                    show = self.predicate if isinstance(left.condition, Predicate) else self.operand
+                    condition = show(left.condition)
+                    then = self.predicate(left.then_value.predicate)
+                    otherwise = self.predicate(left.else_value.predicate)
+                    return f"If({condition}, {then}, {otherwise})"
+            return f"{self.operand(pred.left)} == {self.operand(pred.right)}"
+        if isinstance(pred, _Ne):
+            return f"{self.operand(pred.left)} != {self.operand(pred.right)}"
+        if isinstance(pred, _Gt):
+            return f"{self.operand(pred.left)} > {self.operand(pred.right)}"
+        if isinstance(pred, _Gte):
+            return f"{self.operand(pred.left)} >= {self.operand(pred.right)}"
+        if isinstance(pred, _Lt):
+            return f"{self.operand(pred.left)} < {self.operand(pred.right)}"
+        if isinstance(pred, _Lte):
+            return f"{self.operand(pred.left)} <= {self.operand(pred.right)}"
+        if isinstance(pred, _And):
+            inner = ", ".join(self.predicate(e) for e in pred.exprs)
+            return f"AND({inner})"
+        if isinstance(pred, _Or):
+            inner = ", ".join(self.predicate(e) for e in pred.exprs)
+            return f"OR({inner})"
+        if isinstance(pred, _Not):
+            return f"NOT({self.predicate(pred.expr)})"
+        if isinstance(pred, _Implies):
+            return f"IF {self.predicate(pred.left)} THEN {self.predicate(pred.right)}"
+        if isinstance(pred, _ForAll):
+            scope = pred.variable.scope.id or pred.variable.scope.entity_cls.__name__
+            return f"FORALL {pred.variable.name} IN {scope}: {self.predicate(pred.predicate)}"
+        if isinstance(pred, _Exists):
+            scope = pred.variable.scope.id or pred.variable.scope.entity_cls.__name__
+            return f"EXISTS {pred.variable.name} IN {scope}: {self.predicate(pred.predicate)}"
+        if isinstance(pred, _Present):
+            return f"PRESENT({pred.target!r})"
+        if isinstance(pred, _In):
+            values = ", ".join(self.operand(value) for value in pred.values)
+            return f"{self.operand(pred.operand)} in [{values}]"
+        if isinstance(pred, _IsNull):
+            return f"{self.operand(pred.operand)} is None"
+        if isinstance(pred, _IsNotNull):
+            return f"{self.operand(pred.operand)} is not None"
+        return repr(pred)
+
+
+_DEFAULT_RENDERER = ExpressionRenderer()
+
+
 def _describe_operand(op: Any) -> str:
-    if isinstance(op, _Old):
-        inner = op.operand
-        value = (
-            _describe(inner.predicate) if isinstance(inner, BoolValue) else _describe_operand(inner)
-        )
-        return f"Old({value})"
-    if isinstance(op, BoolValue):
-        return f"BoolValue({_describe(op.predicate)})"
-    if isinstance(op, _If):
-        show = _describe if isinstance(op.condition, Predicate) else _describe_operand
-        return f"If({show(op.condition)}, {_describe_operand(op.then_value)}, {_describe_operand(op.else_value)})"
-    if isinstance(op, Param):
-        return op.name
-    if isinstance(op, Key):
-        return repr(op)
-    if isinstance(op, BoundField):
-        return repr(op)
-    if is_field_ref(op):
-        return repr(op)
-    if isinstance(op, _Count):
-        scope = op.variable.scope.id or op.variable.scope.entity_cls.__name__
-        return f"COUNT {op.variable.name} IN {scope}: {_describe(op.predicate)}"
-    if isinstance(op, (_Sum, _Min, _Max)):
-        scope = op.variable.scope.id or op.variable.scope.entity_cls.__name__
-        name = type(op).__name__[1:].upper()
-        return f"{name} {op.variable.name} IN {scope}: {_describe_operand(op.operand)}"
-    if isinstance(op, _Lookup):
-        table = ", ".join(f"{type(key).__name__}.{key.name}: {value}" for key, value in op.entries)
-        return f"Lookup({_describe_operand(op.selector)}, {{{table}}})"
-    if isinstance(op, _BinaryExpr):
-        return f"({_describe_operand(op.left)} {expr_op(op)} {_describe_operand(op.right)})"
-    if hasattr(op, "name") and hasattr(op, "value"):
-        return f"{type(op).__name__}.{op.name}"
-    return repr(op)
+    return _DEFAULT_RENDERER.operand(op)
 
 
 def _describe(pred: Predicate) -> str:
-    if isinstance(pred, _Enabled):
-        args = [getattr(pred.action, "id", None) or getattr(pred.action, "name", None) or "?"]
-        args.extend(f"{name}={_describe_operand(value)}" for name, value in pred.bindings.items())
-        return f"Enabled({', '.join(args)})"
-    if isinstance(pred, _Eq):
-        if pred.right is True:
-            left = pred.left
-            if type(left) is bool:
-                return repr(left)
-            if (
-                isinstance(left, _If)
-                and isinstance(left.then_value, BoolValue)
-                and isinstance(left.else_value, BoolValue)
-            ):
-                show = _describe if isinstance(left.condition, Predicate) else _describe_operand
-                condition = show(left.condition)
-                then = _describe(left.then_value.predicate)
-                otherwise = _describe(left.else_value.predicate)
-                return f"If({condition}, {then}, {otherwise})"
-        return f"{_describe_operand(pred.left)} == {_describe_operand(pred.right)}"
-    if isinstance(pred, _Ne):
-        return f"{_describe_operand(pred.left)} != {_describe_operand(pred.right)}"
-    if isinstance(pred, _Gt):
-        return f"{_describe_operand(pred.left)} > {_describe_operand(pred.right)}"
-    if isinstance(pred, _Gte):
-        return f"{_describe_operand(pred.left)} >= {_describe_operand(pred.right)}"
-    if isinstance(pred, _Lt):
-        return f"{_describe_operand(pred.left)} < {_describe_operand(pred.right)}"
-    if isinstance(pred, _Lte):
-        return f"{_describe_operand(pred.left)} <= {_describe_operand(pred.right)}"
-    if isinstance(pred, _And):
-        inner = ", ".join(_describe(e) for e in pred.exprs)
-        return f"AND({inner})"
-    if isinstance(pred, _Or):
-        inner = ", ".join(_describe(e) for e in pred.exprs)
-        return f"OR({inner})"
-    if isinstance(pred, _Not):
-        return f"NOT({_describe(pred.expr)})"
-    if isinstance(pred, _Implies):
-        return f"IF {_describe(pred.left)} THEN {_describe(pred.right)}"
-    if isinstance(pred, _ForAll):
-        scope = pred.variable.scope.id or pred.variable.scope.entity_cls.__name__
-        return f"FORALL {pred.variable.name} IN {scope}: {_describe(pred.predicate)}"
-    if isinstance(pred, _Exists):
-        scope = pred.variable.scope.id or pred.variable.scope.entity_cls.__name__
-        return f"EXISTS {pred.variable.name} IN {scope}: {_describe(pred.predicate)}"
-    if isinstance(pred, _Present):
-        return f"PRESENT({pred.target!r})"
-    if isinstance(pred, _In):
-        values = ", ".join(_describe_operand(value) for value in pred.values)
-        return f"{_describe_operand(pred.operand)} in [{values}]"
-    if isinstance(pred, _IsNull):
-        return f"{_describe_operand(pred.operand)} is None"
-    if isinstance(pred, _IsNotNull):
-        return f"{_describe_operand(pred.operand)} is not None"
-    return repr(pred)
+    return _DEFAULT_RENDERER.predicate(pred)

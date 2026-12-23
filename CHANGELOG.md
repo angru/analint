@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `show action [ID] --card` renders Markdown with named expressions and
+  expected scenario outcomes. Use `--expand NAME` for details or omit the ID
+  for a review of all declarations and their shared definitions (#252).
+
 ### Fixed
 
 - `check --base` includes newly listed actions and warns when source edits

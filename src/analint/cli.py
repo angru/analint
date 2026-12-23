@@ -524,12 +524,28 @@ def show(
     path: Path = typer.Option(
         Path("."), "--path", "-p", help="Directory with spec.py, or a spec file"
     ),
+    card: bool = typer.Option(False, "--card", help="Render one or all actions as Markdown."),
+    expand: list[str] | None = typer.Option(
+        None, "--expand", help="Open a named expression on a card. Repeat for nested names."
+    ),
 ) -> None:
-    """Inspect the model: overview, or details of one object. Output is JSON."""
-    spec, _ = _load_model_or_exit(path)
-    payload = q.show(spec, kind, name)
+    """Inspect the model as JSON or read an action card."""
+    if card and kind != "action":
+        raise typer.BadParameter("--card requires show action")
+    if expand and not card:
+        raise typer.BadParameter("--expand requires --card")
+    spec, modules = _load_model_or_exit(path)
+    payload = q.show(spec, kind, None if card else name)
     if "error" in payload:
         _emit_error(payload)
+    if card:
+        from analint.reporter.cards import action_cards
+
+        try:
+            typer.echo(action_cards(spec, modules, name, expand or []))
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        return
     _emit(payload)
 
 

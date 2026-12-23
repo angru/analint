@@ -776,11 +776,39 @@ analint show lifecycle Ticket.status -p .
 analint show action redeem_code -p examples/oauth/
 ```
 
-`show [KIND] [NAME] --path PATH` always returns JSON. Without arguments it
+`show [KIND] [NAME] --path PATH` returns JSON by default. Without arguments it
 returns the `analint.overview/v1` model inventory. With a kind it lists ids;
 with a kind and name it returns details using `analint.show/v1`. Action details
 include the declared `ensures` expressions. Custom entity copy or state hooks
 produce exit code 1 and a JSON `findings` list with the structural errors.
+
+### Review action cards
+
+```bash
+analint show action pay --card -p .
+analint show action pay --card --expand eligible -p .
+analint show action --card -p . > actions.md
+```
+
+A card lists each condition in declaration order, including repeated conditions.
+It separates exploration limits from ordinary preconditions, shows effects and
+assertions, then groups scenarios by expected outcome and lists related flows.
+These are declared expectations. Run `check` to see the actual results.
+
+Cards use names of predicates and expressions from imported spec modules.
+They match objects by identity. Equal-looking expressions written separately
+stay separate. A shared object gets one spelling, and a module prefix can
+disambiguate names. Use the spelling on the card with `--expand`. To open
+a nested name, repeat the option for the outer and inner names. A name
+that is unavailable on the selected card produces a usage error.
+
+Omit the action ID to export all declarations in a single Markdown document.
+It includes a sorted glossary of referenced definitions, so editing a formula
+under an unchanged name produces a visible diff. A family lists its parameters,
+`where` filters and concrete IDs together. Select a concrete ID to see its
+substituted expressions. Substitution can create new objects without a name.
+
+### JSON details
 
 Detailed kinds are `entity`, `event`, `invariant`, `query`, `action`, `lifecycle`,
 `flow`, `scenario` and `contract`. Singular and plural kinds work for id lists,

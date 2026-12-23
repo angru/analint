@@ -299,7 +299,10 @@ def build_server() -> Any:
         Action.post, Action.ensures, Action.explore_pre, Spec.explore_states,
         Spec.initial and Spec.max_states, including added exploration limits.
         The inventory covers direct declarations and reports syntactic evidence.
-        Generated checks, registration, helper edits, business guards, effects
+        `membership_review` reports lost explicit scenario, flow, invariant and
+        query registrations in a single Spec and its imported Contracts, with
+        review candidates for changed opaque registration expressions or imports.
+        Generated checks, helper edits, business guards, effects
         and emissions require separate review. Run check to verify behaviour.
         """
         return source_impact(base, Path(path))

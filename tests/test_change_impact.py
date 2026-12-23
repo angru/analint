@@ -1450,3 +1450,289 @@ def test_changed_accumulator_links_existing_consumers_and_preserves_loop_review(
     assert {"consumer": "book/actions.py:stop", "via": "book/actions.py:fee"} in report["affected"]
     assert report["loop_review"] == [{"path": "book/actions.py", "before": [3], "after": [3]}]
     assert not (spec / "executed").exists()
+
+
+@pytest.fixture
+def membership_spec(spec):
+    (spec / "checks.py").write_text(
+        "import analint\n"
+        "from analint import Action, Scenario, Flow, Invariant, Reachable\n"
+        "act = Action()\n"
+        "case: Scenario = Scenario(action=act, id='example')\n"
+        "extra = Scenario(action=act)\n"
+        "journey = analint.Flow(given=[], steps=[act])\n"
+        "safe = Invariant(True, 'safe', 'safety')\n"
+        "goal = Reachable(True, id='goal-id')\n"
+    )
+    (spec / "contracts.py").write_text(
+        "import analint\n"
+        "from analint import Contract\n"
+        "from .checks import case as example, extra, journey, safe, goal\n"
+        "public: Contract = analint.Contract(id='public', scenarios=[example], "
+        "flows=[journey], invariants=(safe,), queries=[goal])\n"
+        "retained = Contract(id='retained', scenarios=[example])\n"
+        "unused = Contract(id='unused', queries=[goal], scenarios=[extra])\n"
+    )
+    return spec
+
+
+def _membership_base(spec, source):
+    (spec / "spec.py").write_text(source)
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "explicit membership", "--no-gpg-sign")
+    return spec / "spec.py"
+
+
+def _membership_row(category, name, check_id, owner, line, expression):
+    return {
+        "category": category,
+        "key": f"book/checks.py:{name}",
+        "id": check_id,
+        "classification": "removed",
+        "before": {
+            "owner": f"book/{owner}",
+            "path": f"book/{owner.split(':')[0]}",
+            "line": line,
+            "expression": expression,
+        },
+        "after": None,
+    }
+
+
+def test_membership_drops_unchanged_checks_without_executing_either_revision(membership_spec):
+    spec = membership_spec
+    source = (
+        "import analint\n"
+        "from .checks import act, case as example, safe\n"
+        "from . import checks as c\n"
+        "import book.checks\n"
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "root: analint.Spec = analint.Spec(id='book', name='Book', actions=[act],\n"
+        "    scenarios=[example, example], flows=(c.journey,),\n"
+        "    invariants=[safe], queries=[book.checks.goal])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(
+        source.replace("before-executed", "after-executed").replace(
+            "scenarios=[example, example], flows=(c.journey,),\n    invariants=[safe], "
+            "queries=[book.checks.goal]",
+            "scenarios=[], flows=[], invariants=[], queries=[]",
+        )
+    )
+    report = _cli(spec)
+    assert report == impact("HEAD", entry) == impact("HEAD", spec)
+    assert report["changed_checks"] == []
+    assert report["membership_review"] == [
+        _membership_row("flows", "journey", "journey", "spec.py:root", 8, "c.journey"),
+        _membership_row("invariants", "safe", "safety", "spec.py:root", 9, "safe"),
+        _membership_row("queries", "goal", "goal-id", "spec.py:root", 9, "book.checks.goal"),
+        _membership_row("scenarios", "case", "example", "spec.py:root", 8, "example"),
+    ]
+    assert not (spec / "before-executed").exists()
+    assert not (spec / "after-executed").exists()
+
+
+_CONTRACT_ROOT = (
+    "from analint import Spec\n"
+    "from .checks import act, case, extra, journey, safe, goal\n"
+    "from .contracts import public as api, retained, unused\n"
+    "root = Spec(id='book', name='Book', actions=[act], imports=[api, retained])\n"
+)
+
+
+@pytest.mark.parametrize("remove_import", [True, False])
+def test_membership_losses_from_contract_removal_or_edit(membership_spec, remove_import):
+    spec = membership_spec
+    entry = _membership_base(spec, _CONTRACT_ROOT)
+    if remove_import:
+        entry.write_text(_CONTRACT_ROOT.replace("[api, retained]", "[retained]"))
+    else:
+        contracts = spec / "contracts.py"
+        contracts.write_text(
+            contracts.read_text().replace(
+                "flows=[journey], invariants=(safe,), queries=[goal]",
+                "flows=[], invariants=(), queries=[]",
+            )
+        )
+    report = _cli(spec)
+    assert report["changed_checks"] == []
+    assert report["membership_review"] == [
+        _membership_row("flows", "journey", "journey", "contracts.py:public", 4, "journey"),
+        _membership_row("invariants", "safe", "safety", "contracts.py:public", 4, "safe"),
+        _membership_row("queries", "goal", "goal-id", "contracts.py:public", 4, "goal"),
+    ]
+
+
+def test_membership_retained_by_other_registration_and_benign_moves(membership_spec):
+    spec = membership_spec
+    source = _CONTRACT_ROOT.replace("[api, retained]", "[api, retained, api], scenarios=[case]")
+    entry = _membership_base(spec, source)
+    entry.write_text(
+        _CONTRACT_ROOT.replace(
+            "[api, retained]", "[retained, api], scenarios=[extra, case], flows=[journey]"
+        )
+    )
+    contracts = spec / "contracts.py"
+    contracts.write_text(
+        contracts.read_text()
+        .replace("flows=[journey]", "flows=[]")
+        .replace("queries=[goal], scenarios=[extra]", "queries=[], scenarios=[]")
+    )
+    assert _cli(spec)["membership_review"] == []
+
+
+def test_membership_resolves_rebound_imports_by_key_not_id(membership_spec):
+    spec = membership_spec
+    (spec / "alternate.py").write_text(
+        "from analint import Scenario, Contract\n"
+        "from .checks import act\n"
+        "case = Scenario(action=act, id='example')\n"
+        "public = Contract(id='public', scenarios=[case])\n"
+    )
+    source = (
+        "from analint import Spec\n"
+        "from .checks import act, case as example\n"
+        "from .contracts import public as api\n"
+        "root = Spec(id='book', name='Book', actions=[act], scenarios=[example], imports=[api])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(
+        source.replace("act, case as example", "act").replace(
+            "from .contracts import public as api",
+            "from .alternate import case as example, public as api",
+        )
+    )
+    report = _cli(spec)
+    assert [(row["category"], row["key"]) for row in report["membership_review"]] == [
+        ("flows", "book/checks.py:journey"),
+        ("invariants", "book/checks.py:safe"),
+        ("queries", "book/checks.py:goal"),
+        ("scenarios", "book/checks.py:case"),
+    ]
+    assert all(row["classification"] == "removed" for row in report["membership_review"])
+
+
+@pytest.mark.parametrize("replacement", ["make_cases()", "[*generated]", "[missing]"])
+def test_membership_changed_opaque_list_keeps_uncertainty_local(membership_spec, replacement):
+    spec = membership_spec
+    source = (
+        "from analint import Spec\n"
+        "from .checks import act, case, goal\n"
+        "root = Spec(id='book', name='Book', actions=[act], scenarios=[case], queries=[goal])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(source.replace("[case]", replacement).replace("queries=[goal]", "queries=[]"))
+    rows = _cli(spec)["membership_review"]
+    assert rows[0] == _membership_row("queries", "goal", "goal-id", "spec.py:root", 3, "goal")
+    assert rows[1]["classification"] == "review"
+    assert rows[1]["key"] == "book/checks.py:case"
+    assert rows[1]["after"]["expression"] == replacement
+    assert rows[2]["classification"] == "review"
+    assert rows[2]["before"]["expression"] == "[case]"
+    assert rows[2]["after"]["expression"] == replacement
+
+
+@pytest.mark.parametrize("replacement", ["imports=[unknown]", "**options"])
+def test_membership_opaque_imports_prevent_definite_losses(membership_spec, replacement):
+    spec = membership_spec
+    entry = _membership_base(spec, _CONTRACT_ROOT)
+    entry.write_text(_CONTRACT_ROOT.replace("imports=[api, retained]", replacement))
+    rows = _cli(spec)["membership_review"]
+    assert rows and all(row["classification"] == "review" for row in rows)
+    assert {row["category"] for row in rows if "key" in row} == {
+        "scenarios",
+        "flows",
+        "invariants",
+        "queries",
+    }
+    assert any(row["category"] == "imports" and "key" not in row for row in rows)
+
+
+def test_membership_unchanged_opaque_registration_and_pure_additions(membership_spec):
+    spec = membership_spec
+    source = _CONTRACT_ROOT.replace(
+        "imports=[api, retained]", "imports=[api, retained], scenarios=[case, *generated]"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(
+        source.replace("case, *generated", "*generated, extra, case").replace("root =", "model =")
+    )
+    assert _cli(spec)["membership_review"] == []
+    entry.write_text(
+        source.replace(
+            "from .checks import", "from another_module import generated\nfrom .checks import"
+        )
+    )
+    rows = _cli(spec)["membership_review"]
+    assert len(rows) == 1
+    assert rows[0]["category"] == "scenarios"
+    assert rows[0]["classification"] == "review"
+    assert rows[0]["after"]["unresolved"][0]["references"]["generated"]["target"] == (
+        "external:another_module.generated"
+    )
+
+
+def test_membership_chained_assignments_share_declaration_identity(membership_spec):
+    spec = membership_spec
+    checks = spec / "checks.py"
+    checks.write_text(checks.read_text().replace("case: Scenario = ", "case = alias = "))
+    source = (
+        "from analint import Spec\n"
+        "from .checks import act, case, alias\n"
+        "root = model = Spec(id='book', name='Book', actions=[act], scenarios=[case, alias])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(source.replace("[case, alias]", "[alias]"))
+    assert _cli(spec)["membership_review"] == []
+    entry.write_text(source.replace("[case, alias]", "[]"))
+    assert _cli(spec)["membership_review"] == [
+        _membership_row("scenarios", "case", "example", "spec.py:root", 3, "case")
+    ]
+
+
+def test_membership_opaque_contract_list_and_direct_list_source_edit(membership_spec):
+    spec = membership_spec
+    contracts = spec / "contracts.py"
+    contracts.write_text(
+        contracts.read_text()
+        .replace("public: Contract", "generated = make_cases()\npublic: Contract")
+        .replace("scenarios=[example]", "scenarios=generated", 1)
+    )
+    entry = _membership_base(
+        spec, _CONTRACT_ROOT.replace("[api, retained]", "[api], scenarios=[case]")
+    )
+    entry.write_text(entry.read_text().replace(", scenarios=[case]", ""))
+    rows = _cli(spec)["membership_review"]
+    assert len(rows) == 1
+    assert rows[0]["key"] == "book/checks.py:case"
+    assert rows[0]["classification"] == "review"
+    assert rows[0]["after"]["owner"] == "book/contracts.py:public"
+    contracts.write_text(contracts.read_text().replace("make_cases()", "make_cases(2)"))
+    rows = _cli(spec)["membership_review"]
+    assert len(rows) == 2
+    assert rows[1]["classification"] == "review"
+    assert rows[1]["before"]["expression"] == rows[1]["after"]["expression"] == "generated"
+    assert (
+        rows[1]["after"]["unresolved"][0]["references"]["generated"]["declaration"]["expression"]
+        == "generated = make_cases(2)"
+    )
+
+
+def test_membership_deleted_declaration_has_independent_change_row(membership_spec):
+    spec = membership_spec
+    source = _CONTRACT_ROOT.replace("imports=[api, retained]", "imports=[], scenarios=[extra]")
+    entry = _membership_base(
+        spec, source.replace("from .contracts import public as api, retained, unused\n", "")
+    )
+    entry.write_text(
+        entry.read_text().replace(", extra,", ",").replace("scenarios=[extra]", "scenarios=[]")
+    )
+    checks = spec / "checks.py"
+    checks.write_text(checks.read_text().replace("extra = Scenario(action=act)\n", ""))
+    report = _cli(spec)
+    assert report["changed_checks"][0]["component"] == "declaration"
+    assert report["changed_checks"][0]["key"] == "book/checks.py:extra"
+    assert report["membership_review"] == [
+        _membership_row("scenarios", "extra", "extra", "spec.py:root", 3, "extra")
+    ]

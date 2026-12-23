@@ -169,6 +169,7 @@ def test_mcp_matches_cli(spec):
         actions.read_text()
         + "case = Scenario(action=stop, then=[guard])\n"
         + "safe = Invariant(guard)\n"
+        + "indirect = guard\nindirect_safe = Invariant(indirect)\n"
     )
     _git(spec, "commit", "-am", "scenario", "--no-gpg-sign")
     actions.write_text(actions.read_text().replace("then=[guard]", "then=[]"))
@@ -293,6 +294,10 @@ def _at(expression, line, index=None):
     return evidence
 
 
+def _chain(*keys):
+    return [{"before": key, "after": key} for key in keys]
+
+
 def test_direct_check_dependency_review_shared_values(spec):
     source = (
         "from pathlib import Path\n"
@@ -377,6 +382,157 @@ def test_direct_check_dependency_imports_and_rebinding(spec):
     ]
 
 
+@pytest.mark.parametrize("edit_predicate", [False, True])
+def test_dependency_review_follows_cross_module_values(spec, edit_predicate):
+    (spec / "domain.py").write_text("LIMIT: int = 5\n")
+    predicates = spec / "predicates.py"
+    predicates.write_text(
+        "from .domain import LIMIT as cap\n"
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "p = Box.n >= cap\n"
+    )
+    (spec / "checks.py").write_text(
+        "from . import predicates as rules\n"
+        "checks: list = [Not(rules.p)]\n"
+        "forwarded = checks\n"
+        "predicate = rules.p\n"
+    )
+    (spec / "actions.py").write_text(
+        "from .checks import forwarded as checks, predicate as check\n"
+        "LIMIT = 99\n"
+        "case = Scenario(then=checks)\n"
+        "safe = Invariant(Not(check))\n"
+    )
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "value chains", "--no-gpg-sign")
+    (spec / "domain.py").write_text("LIMIT: int = 6\n")
+    if edit_predicate:
+        predicates.write_text(
+            predicates.read_text()
+            .replace("before-executed", "after-executed")
+            .replace("as cap", "as ceiling")
+            .replace(">= cap", "> ceiling")
+        )
+    report = _cli(spec)
+    expected = []
+    for name, kind, component in (
+        ("case", "scenario", "then"),
+        ("safe", "invariant", "expression"),
+    ):
+        chain = (
+            _chain("book/checks.py:forwarded", "book/checks.py:checks")
+            if name == "case"
+            else _chain("book/checks.py:predicate")
+        )
+        if edit_predicate:
+            expected.append(
+                {
+                    **_check_row(
+                        name,
+                        kind,
+                        component,
+                        "review",
+                        {"key": "book/predicates.py:p", **_at("Box.n >= cap", 4)},
+                        {"key": "book/predicates.py:p", **_at("Box.n > ceiling", 4)},
+                    ),
+                    "chain": chain,
+                }
+            )
+        expected.append(
+            {
+                **_check_row(
+                    name,
+                    kind,
+                    component,
+                    "review",
+                    {"key": "book/domain.py:LIMIT", **_at("5", 1)},
+                    {"key": "book/domain.py:LIMIT", **_at("6", 1)},
+                ),
+                "chain": [*chain, *_chain("book/predicates.py:p")],
+            }
+        )
+    assert report["check_dependency_review"] == expected
+    assert report["changed_checks"] == []
+    assert report == impact("HEAD", spec)
+    for marker in ("before-executed", "after-executed", "executed"):
+        assert not (spec / marker).exists()
+
+
+def test_dependency_review_resolves_deep_rebinding_in_each_module(spec):
+    (spec / "domain.py").write_text("LIMIT = 5\n")
+    (spec / "other.py").write_text("LIMIT = 5\n")
+    (spec / "left.py").write_text("from .domain import LIMIT as cap\np = Box.n >= cap\n")
+    (spec / "right.py").write_text("from .other import LIMIT as cap\np = Box.n >= cap\n")
+    bridge = spec / "bridge.py"
+    bridge.write_text("from .left import p as check\nforwarded = check\n")
+    (spec / "actions.py").write_text(
+        "from . import bridge\nindirect = bridge.forwarded\nsafe = Invariant(indirect)\n"
+    )
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "value binding", "--no-gpg-sign")
+    bridge.write_text(bridge.read_text().replace(".left", ".right"))
+    report = _cli(spec)
+    chain = _chain("book/actions.py:indirect", "book/bridge.py:forwarded")
+    assert report["changed_checks"] == []
+    assert report["check_dependency_review"] == [
+        {
+            **_check_row(
+                "safe",
+                "invariant",
+                "expression",
+                "review",
+                {"key": "book/left.py:p", **_at("Box.n >= cap", 2)},
+                {"key": "book/right.py:p", **_at("Box.n >= cap", 2)},
+            ),
+            "chain": chain,
+        },
+        {
+            **_check_row(
+                "safe",
+                "invariant",
+                "expression",
+                "review",
+                {"key": "book/domain.py:LIMIT", **_at("5", 1)},
+                {"key": "book/other.py:LIMIT", **_at("5", 1)},
+            ),
+            "chain": [*chain, {"before": "book/left.py:p", "after": "book/right.py:p"}],
+        },
+    ]
+
+
+def test_dependency_review_shortest_chains_and_cycles(spec):
+    source = (
+        "leaf = 1\n"
+        "left = leaf\n"
+        "right = leaf\n"
+        "head = And(right, left)\n"
+        "longer = head\n"
+        "loop_a = And(loop_b, leaf)\n"
+        "loop_b = loop_a\n"
+        "cycle = Invariant(loop_b)\n"
+        "diamond = Invariant(And(longer, head))\n"
+        "duplicate = Scenario(then=[head, leaf, leaf])\n"
+    )
+    report = _guards(spec, source, source.replace("leaf = 1", "leaf = 2"))
+    old = {"key": "book/actions.py:leaf", **_at("1", 1)}
+    new = {"key": "book/actions.py:leaf", **_at("2", 1)}
+    assert report["changed_checks"] == []
+    assert report["check_dependency_review"] == [
+        {
+            **_check_row("cycle", "invariant", "expression", "review", old, new),
+            "chain": _chain("book/actions.py:loop_b", "book/actions.py:loop_a"),
+        },
+        {
+            **_check_row("diamond", "invariant", "expression", "review", old, new),
+            "chain": _chain("book/actions.py:head", "book/actions.py:left"),
+        },
+        _check_row("duplicate", "scenario", "then", "review", old, new),
+    ]
+    assert report == _cli(spec)
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
 @pytest.mark.parametrize(
     "kind,component,old,new,expected",
     [
@@ -392,13 +548,17 @@ def test_direct_check_dependency_imports_and_rebinding(spec):
         ("Action", "ensures", "[p, p]", "[p]", ["removed"]),
         ("Action", "explore_pre", "[p]", "[p, q]", ["review"]),
         ("Spec", "explore_states", "[]", "[p]", ["review"]),
+        ("Scenario", "expected", "Expect.FAIL", "Expect.PASS", ["reversed"]),
     ],
 )
-def test_named_whole_argument_uses_inline_loss_rules(spec, kind, component, old, new, expected):
+def test_named_whole_argument_uses_inline_loss_rules(
+    spec, kind, component, old, new, expected, forwarded
+):
     def source(value):
         return (
             f"checks = {value}\n"
-            f"shared = {kind}({component}=checks)\n"
+            + ("first: object = checks\nsecond = first\n" if forwarded else "")
+            + f"shared = {kind}({component}={'second' if forwarded else 'checks'})\n"
             f"inline = {kind}({component}={value})\n"
         )
 
@@ -409,20 +569,29 @@ def test_named_whole_argument_uses_inline_loss_rules(spec, kind, component, old,
     for row, inline in zip(indirect, direct, strict=True):
         assert row["key"] == "book/actions.py:shared"
         assert row["component"] == component
+        if forwarded:
+            assert row["chain"] == _chain("book/actions.py:second", "book/actions.py:first")
+        else:
+            assert "chain" not in row
         for side, value in (("before", old), ("after", new)):
             evidence = row[side]
             assert evidence["key"] == "book/actions.py:checks"
             assert evidence["expression"] == value
             assert evidence["line"] == 1
-            if inline[side] is None:
+            if inline[side] is None or "index" not in inline[side]:
                 assert "item" not in evidence
             else:
                 assert evidence["item"] == {**inline[side], "line": 1}
 
 
+@pytest.mark.parametrize("forwarded", [False, True])
 @pytest.mark.parametrize("literal_edit", [False, True])
-def test_named_list_with_tracked_in_place_edit_requires_review(spec, literal_edit):
-    source = "checks = [p]\nchecks.append(q)\ncase = Scenario(then=checks)\n"
+def test_named_list_with_tracked_in_place_edit_requires_review(spec, literal_edit, forwarded):
+    source = "checks = [p]\nchecks.append(q)\n" + (
+        "alias = checks\ncase = Scenario(then=alias)\n"
+        if forwarded
+        else "case = Scenario(then=checks)\n"
+    )
     updated = (
         source.replace("[p]", "[p, r]") if literal_edit else source.replace("append(q)", "pop()")
     )
@@ -440,7 +609,52 @@ def test_named_list_with_tracked_in_place_edit_requires_review(spec, literal_edi
         },
     )
     assert report["changed_checks"] == []
-    assert report["check_dependency_review"] == [{**row, "reason": "tracked_edits"}]
+    row["reason"] = "tracked_edits"
+    if forwarded:
+        row["chain"] = _chain("book/actions.py:alias")
+    assert report["check_dependency_review"] == [row]
+
+
+def test_dependency_review_reports_indirect_predicate_consumers(spec):
+    source = (
+        "p = Box.n > 0\n"
+        "indirect = p\n"
+        "act = Action(pre=[p])\n"
+        "case = Scenario(action=act, then=[indirect])\n"
+        "journey = Flow([], [act, Refused(act), Assert(indirect)])\n"
+        "safe = Invariant(indirect)\n"
+        "action_only = Scenario(action=act)\n"
+        "flow_only = Flow([], [act, Refused(act)])\n"
+        "action_alias = act\n"
+        "aliased_action = Scenario(action=action_alias)\n"
+        "def make_rule(rule): return rule\n"
+        "generated = make_rule(p)\n"
+        "dynamic = [p for n in range(1)]\n"
+        "first, second = p, p\n"
+        "unpacked = [*p]\n"
+        "opaque = Scenario(then=[generated, dynamic, first, *unpacked])\n"
+        "opaque_call = Scenario(**p)\n"
+    )
+    report = _guards(spec, source, source.replace("Box.n > 0", "Box.n > 1"))
+    assert report["changed_checks"] == []
+    assert report["check_dependency_review"] == [
+        {
+            **_check_row(
+                name,
+                kind,
+                component,
+                "review",
+                {"key": "book/actions.py:p", **_at("Box.n > 0", 1)},
+                {"key": "book/actions.py:p", **_at("Box.n > 1", 1)},
+            ),
+            "chain": _chain("book/actions.py:indirect"),
+        }
+        for name, kind, component in (
+            ("case", "scenario", "then"),
+            ("journey", "flow", "steps"),
+            ("safe", "invariant", "expression"),
+        )
+    ]
 
 
 def test_direct_check_dependency_review_ignores_out_of_scope_edits(spec):
@@ -468,11 +682,13 @@ def test_direct_check_dependency_review_ignores_out_of_scope_edits(spec):
     )
     updated = "# comment\n" + source.replace("n: int = 0", "n: int = 1").replace(
         "unused = 1", "unused = 2"
-    ).replace("Box.n > 0", "Box.n > 1").replace("Box.n <= 5", "Box.n<=5  # same predicate").replace(
-        "make_rule()\ndynamic", "make_rule(1)\ndynamic"
-    ).replace("range(1)", "range(2)").replace("pre=[p]", "pre=[indirect]").replace(
-        "Set(Box.n, 0)", "Set(Box.n, 1)"
-    ).replace("other = Inv(p)", "other = Inv(fixed)").replace("'old'", "'new'")
+    ).replace("return Box.n > 0", "return Box.n > 1").replace(
+        "Box.n <= 5", "Box.n<=5  # same predicate"
+    ).replace("make_rule()\ndynamic", "make_rule(1)\ndynamic").replace(
+        "range(1)", "range(2)"
+    ).replace("pre=[p]", "pre=[indirect]").replace("Set(Box.n, 0)", "Set(Box.n, 1)").replace(
+        "other = Inv(p)", "other = Inv(fixed)"
+    ).replace("'old'", "'new'")
     report = _guards(spec, source, updated)
     assert report["check_dependency_review"] == []
     assert report["changed_checks"] == []

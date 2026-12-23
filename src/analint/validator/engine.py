@@ -140,6 +140,7 @@ class PreparedModel:
     load_errors: list
     structural_findings: list[Finding]
     memo: ModelMemo = field(default_factory=ModelMemo, repr=False, compare=False)
+    never_fired_scope: dict | None = None
 
     @property
     def has_structural_errors(self) -> bool:
@@ -181,11 +182,13 @@ def validate(
     explain_recovery: bool = False,
     explain_invariants: bool = False,
     prove: bool = False,
+    base: str | None = None,
 ) -> ValidationResult:
     """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
     ``scenario_ids`` alone runs selected scenarios after structural validation.
     With ``checks``, it adds those scenarios to the explicit selection.
+    ``base`` scopes never_fired diagnostics to affected actions without changing selection.
     The explain_invariants option reports checks attempted in the executed examples.
     Explicit property selections limit sliced action coverage to their dependencies.
 
@@ -208,6 +211,19 @@ def validate(
     the portfolio by default. Only ``write_lock=True`` permits learning on disk."""
     prepared = prepare_model(path, what_if=extra)
     entry = resolve_entry(path) if prepared.spec is not None else None
+    if (
+        base is not None
+        and prepared.spec is not None
+        and not prepared.load_errors
+        and not prepared.has_structural_errors
+    ):
+        from analint.source_refs import affected_actions
+
+        try:
+            commit, ids = affected_actions(base, path, prepared.spec, prepared.modules)
+        except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
+            raise SelectionError(f"--base: {exc}") from exc
+        prepared.never_fired_scope = {"base": commit, "actions": ids}
     return _validate_prepared(
         prepared,
         prove=prove,
@@ -386,6 +402,7 @@ def _validate_prepared(
             fast_run,
             explain_invariants,
         )
+        result.filter_firing_notes()
         if selection is not None and lock_entry is not None and not result.load_errors:
             from analint.validator.example_constants import example_findings
 
@@ -437,6 +454,7 @@ def _run_checks(
     result = ValidationResult(
         spec_id=spec.id,
         spec_name=spec.name,
+        never_fired_scope=prepared.never_fired_scope,
         limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
         state_limits=len(spec.explore_states),
         load_errors=[str(e) for e in load_errors],

@@ -7,7 +7,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import TypedDict
 
-from analint.impact import SOURCE_LIMITATIONS, _Definition, _snapshot
+from analint.impact import SOURCE_LIMITATIONS, _Definition, _snapshot, _source_pair
 from analint.loader.python_loader import LoadError, _package_context, resolve_entry
 from analint.models.flow import step_action
 from analint.models.root import Spec
@@ -121,6 +121,17 @@ def _action_paths(
                 row["flows"].append(flow.id)
                 seen.add(id(row))
     return sorted(found.values(), key=lambda row: row["id"])
+
+
+def affected_actions(
+    base: str, path: Path, spec: Spec, modules: list[ModuleType]
+) -> tuple[str, list[str]]:
+    """Resolve edited declarations and their consumers to concrete action IDs."""
+    root, _, commit, before, after = _source_pair(base, path)
+    keys = sorted(k for k, item in after.definitions.items() if item != before.definitions.get(k))
+    paths = _action_paths(root, after.definitions, keys, spec, modules)
+    ids = {row["id"] for row in paths}
+    return commit, sorted(a.id for a in spec.actions if (a.family or a.id) in ids)
 
 
 def source_refs(

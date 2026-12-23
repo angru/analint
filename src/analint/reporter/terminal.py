@@ -149,17 +149,39 @@ def report_terminal(
         console.print("[bold]FLOWS[/bold]")
         _print_fixture_rows(chain.from_iterable(map(_flow_lines, result.flow_results)))
 
+    focused = result.never_fired_scope is not None
+    if (scope := result.never_fired_scope) is not None:
+        console.print(
+            f"\nNever fired notes filtered to {len(scope['actions'])} actions "
+            f"affected since {scope['base'][:12]} (source comparison only).",
+            markup=False,
+        )
+
+        # Large lists collapse to a count on each property. Show the IDs
+        # once so repeated gaps do not bury the actions under review.
+        missing = {
+            name
+            for item in (*result.invariant_results, *result.query_results)
+            for group in item.never_fired.values()
+            for name in group
+        }
+        if len(missing) > 3:
+            console.print(
+                "  Never fired in at least one check and root set: " + ", ".join(sorted(missing)),
+                markup=False,
+            )
+
     if result.invariant_results:
         console.print()
         console.print("[bold]INVARIANTS[/bold]")
         for ir in result.invariant_results:
-            _print_invariant(ir)
+            _print_invariant(ir, focused=focused)
 
     if result.query_results:
         console.print()
         console.print("[bold]QUERIES[/bold]")
         for qr in result.query_results:
-            _print_query(qr, explain_recovery=explain_recovery)
+            _print_query(qr, explain_recovery=explain_recovery, focused=focused)
 
     if result.induction is not None:
         console.print(
@@ -261,20 +283,23 @@ def _print_slice_dependencies(report: dict | None) -> None:
         console.print(f"           {row['member']} ← {row['from']} ({relation})", markup=False)
 
 
-def _print_never_fired(groups: dict[str, list[str]]) -> None:
+def _print_never_fired(groups: dict[str, list[str]], *, focused: bool = False) -> None:
     if not groups:
         return
     root, actions = next(iter(groups.items()))
     names = ", ".join(actions) if len(actions) <= 3 else ""
     extra = f" (+{len(groups) - 1} root sets in JSON)" if len(groups) > 1 else ""
     note = f"         ↳ never fired ({root}): {names}{extra}"
-    if not names or len(note) > console.width:
-        count = len({name for group in groups.values() for name in group})
-        note = f"         ↳ never fired in at least one root set: {count} (IDs in JSON)"
+    if not names or len(note) > console.width or (focused and extra):
+        ids = sorted({name for group in groups.values() for name in group})
+        detail = f"{len(ids)} (IDs in JSON)"
+        if focused and len(ids) <= 3:
+            detail = f"{', '.join(ids)} (roots in JSON)"
+        note = f"         ↳ never fired in at least one root set: {detail}"
     console.print(note, markup=False)
 
 
-def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
+def _print_query(qr: QueryResult, *, explain_recovery: bool = False, focused: bool = False) -> None:
     colors = {"PASS": "green", "FAIL": "red", "INCONCLUSIVE": "yellow"}
     color = colors.get(qr.status, "white")
     meta = (
@@ -283,7 +308,7 @@ def _print_query(qr: QueryResult, *, explain_recovery: bool = False) -> None:
         f"{_slice_note(qr.slice)}{_time_note(qr.elapsed_ms)}{_backend_note(qr.backend)}{_model_note(qr.model)})"
     )
     console.print(f"  [{color}]{qr.status:<4}[/{color}]  {escape(qr.query_id):<40} {meta}")
-    _print_never_fired(qr.never_fired)
+    _print_never_fired(qr.never_fired, focused=focused)
     _print_slice_dependencies(qr.slice_dependencies)
     if explain_recovery and qr.kind == "NoDeadEnd":
         if qr.model and qr.model["proof_rule"] == "local-recovery":
@@ -405,7 +430,7 @@ def _flow_lines(fr: FlowResult) -> Iterator[str]:
         yield f"         [{fcolor}]↳[/{fcolor}] {escape(message)}"
 
 
-def _print_invariant(ir: InvariantResult) -> None:
+def _print_invariant(ir: InvariantResult, *, focused: bool = False) -> None:
     colors = {"PASS": "green", "FAIL": "red", "INCONCLUSIVE": "yellow", "NOT_CHECKED": "yellow"}
     color = colors.get(ir.status, "white")
     meta = (
@@ -414,7 +439,7 @@ def _print_invariant(ir: InvariantResult) -> None:
         f"{_time_note(ir.elapsed_ms)}{_backend_note(ir.backend)}{_model_note(ir.model)})"
     )
     console.print(f"  [{color}]{ir.status:<11}[/{color}] {escape(ir.label):<40} {meta}")
-    _print_never_fired(ir.never_fired)
+    _print_never_fired(ir.never_fired, focused=focused)
     _print_slice_dependencies(ir.slice_dependencies)
     for f in ir.findings:
         fcolor = "red" if f.severity == Severity.ERROR else "yellow"

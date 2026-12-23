@@ -117,3 +117,142 @@ def test_terminal_bounds_large_lists(capsys):
     _print_query(result)
     out = capsys.readouterr().out
     assert "250 (IDs in JSON)" in out and "action_0" not in out
+
+
+def baseline(tmp_path, source=MODEL):
+    import subprocess
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
+            cwd=tmp_path,
+            text=True,
+        ).strip()
+
+    git("init", "-b", "main")
+    path = tmp_path / "spec.py"
+    path.write_text(source)
+    git("add", "spec.py")
+    git("commit", "-m", "baseline", "--no-gpg-sign")
+    return path, git("rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("flags", [("--no-fast",), ("--fast", "--compact")])
+def test_base_filters_only_notes_and_keeps_real_ids(tmp_path, flags):
+    path, commit = baseline(tmp_path)
+    source = MODEL.replace("refund = Action(", 'refund = Action(id="reverse", ')
+    # The new action is dead in the same graph as the changed one.
+    source = source.replace(
+        "example = Flow",
+        """extra = Action(pre=[Account.error], effect=[Set(Account.funded, False)])
+example = Flow""",
+    ).replace("refund, unrelated]", "refund, unrelated, extra]")
+    path.write_text(source)
+    args = (*flags, "-f", "json", "--only", "safe")
+    report = json.loads(check(path, *args, "--base", "main"))
+    assert report["never_fired_scope"] == {"base": commit, "actions": ["extra", "reverse"]}
+    assert report["queries"][0]["never_fired"] == {"canonical": ["extra", "reverse"]}
+    assert report["verdict"] == "PASS"
+    assert "never fired (canonical): extra, reverse" in check(path, "--base", "HEAD")
+    assert report["selection"] == json.loads(check(path, *args))["selection"]
+
+
+def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
+    source = MODEL.replace(
+        "pre=[Not(Account.funded)]", "pre=[Not(Account.funded), Not(Account.error)]"
+    ).replace("AlwaysHolds(empty)", "AlwaysHolds(empty, given=[Account(error=True), Other()])")
+    path, _ = baseline(tmp_path, source)
+    plain = json.loads(check(path, "-f", "json"))
+    assert "never_fired_scope" not in plain
+    assert plain["invariants"][0]["never_fired"] == {
+        "canonical": ["refund"],
+        "query:safe": ["close"],
+    }
+    args = ("--base", "HEAD", "-f", "json")
+    clean = json.loads(check(path, *args))
+    assert clean["never_fired_scope"]["actions"] == []
+    assert all("never_fired" not in x for x in clean["queries"] + clean["invariants"])
+    # Each CLI process loads a fresh entry.
+    (tmp_path / "edit").mkdir()
+    path, _ = baseline(tmp_path / "edit", source)
+    path.write_text(source.replace("refund = Action(", 'refund = Action(name="Return", '))
+    report = json.loads(check(path, *args))
+    assert report["invariants"][0]["never_fired"] == {"canonical": ["refund"]}
+    assert "never_fired" not in report["queries"][0]
+    assert "never fired (canonical): refund" in check(path, "--base", "main")
+    assert "never fired (query:safe): close" in check(path)
+
+
+def test_base_follows_shared_rules_and_parameter_bindings(tmp_path):
+    source = "from analint import Param\n" + MODEL.replace(
+        "unrelated = Action",
+        """block = Account.error
+shared = block
+n = Param("n", 1, 2)
+family = Action(params=[n], pre=[shared], effect=[Set(Account.funded, False)])
+unrelated = Action""",
+    ).replace("refund, unrelated]", "refund, unrelated, family]")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("block = Account.error", "block = Account.error == True"))
+    report = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    names = report["never_fired_scope"]["actions"]
+    assert len(names) == 2 and all(name.startswith("family(") for name in names)
+    assert report["queries"][0]["never_fired"] == {"canonical": names}
+    assert report["invariants"][0]["never_fired"] == {"canonical": names}
+
+
+def test_base_errors_and_verdict(tmp_path):
+    path, _ = baseline(tmp_path)
+    error = json.loads(check(path, "--base", "no-such-ref", "--fast", "-f", "json", code=2))
+    assert error["kind"] == "usage" and "--base" in error["error"]
+    assert not (tmp_path / "analint.lock").exists()
+
+
+def test_base_does_not_hide_failures(tmp_path):
+    path, _ = baseline(tmp_path)
+    path.write_text(
+        MODEL.replace("given=[Account(), Other()", "given=[Account(error=True), Other()")
+    )
+    report = json.loads(check(path, "--base", "HEAD", "-f", "json", code=1))
+    assert report["verdict"] == "FAIL"
+    path = tmp_path / "broken.py"
+    path.write_text("invalid ?")
+    broken = json.loads(check(path, "--base", "no-such-ref", "-f", "json", code=3))
+    assert broken["load_errors"]
+
+
+def test_base_names_short_lists_across_roots_in_partial_reports(capsys):
+    from analint.reporter.terminal import report_terminal
+    from analint.validator.run_budget import RunBudget
+
+    timer = RunBudget(10, None)
+    timer.result.never_fired_scope = {"base": "a" * 40, "actions": ["close", "refund"]}
+    item = QueryResult("safe", "AlwaysHolds")
+    item.never_fired = {
+        "canonical": ["refund", "other"],
+        "query:safe": ["close"],
+        "third": ["other"],
+    }
+    timer.result.query_results.append(item)
+    result = timer.partial()
+    assert item.never_fired == {"canonical": ["refund"], "query:safe": ["close"]}
+    report_terminal(result)
+    assert "close, refund" in " ".join(capsys.readouterr().out.split())
+
+
+def test_base_summarizes_repeated_long_lists_once(capsys):
+    from analint.reporter.base import ValidationResult
+    from analint.reporter.terminal import report_terminal
+
+    names = ["return_one", "return_two", "return_three", "return_four"]
+    result = ValidationResult("bank", "Bank")
+    result.never_fired_scope = {"base": "b" * 40, "actions": [*names, "fired_ok"]}
+    for key in ("first", "second"):
+        item = QueryResult(key, "AlwaysHolds")
+        item.never_fired = {"canonical": names}
+        result.query_results.append(item)
+    report_terminal(result)
+    text = capsys.readouterr().out
+    assert all(text.count(name) == 1 for name in names)
+    assert "fired_ok" not in text
+    assert text.count("4 (IDs in JSON)") == 2

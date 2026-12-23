@@ -268,6 +268,18 @@ class ValidationResult:
 
     limited_actions: int = 0
     state_limits: int = 0
+    never_fired_scope: dict | None = None
+
+    def filter_firing_notes(self) -> None:
+        """Narrow diagnostics only after all available root evidence is assembled."""
+        if self.never_fired_scope is not None:
+            affected = set(self.never_fired_scope["actions"])
+            for item in (*self.invariant_results, *self.query_results):
+                item.never_fired = {
+                    root: matches
+                    for root, ids in item.never_fired.items()
+                    if (matches := [name for name in ids if name in affected])
+                }
 
     @property
     def limited_passes(self) -> int:

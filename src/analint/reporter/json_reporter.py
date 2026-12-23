@@ -54,6 +54,11 @@ def result_to_dict(
         "spec": {"id": result.spec_id, "name": result.spec_name},
         "verdict": verdict.value,
         "passed": verdict == "PASS",
+        **(
+            {"never_fired_scope": result.never_fired_scope}
+            if result.never_fired_scope is not None
+            else {}
+        ),
         **({"induction": result.induction} if result.induction is not None else {}),
         **({"interruption": result.interruption} if result.interruption is not None else {}),
         **(

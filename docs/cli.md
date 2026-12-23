@@ -22,6 +22,7 @@ and verification. Each invocation sees the current spec declarations.
 | Option | Meaning |
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
+| `--base REV` | Filter only `never_fired` notes to actions affected by changes since a local Git commit |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -440,14 +441,20 @@ excluded transitions and proofs without exact firing evidence. A missing note
 does not guarantee that each input value was tried, or that any action
 succeeded. Use a multi-step flow with the relevant inputs to test the change.
 
-To focus on an action found via `impact --base main` or `refs --actions`:
+For a rule change, run `analint check . --base main -f json`. This still
+runs the full requested selection, with the same verdict and lock behavior.
+Only `never_fired` lists are filtered. Each list retains its original root
+set and empty lists disappear. The terminal names short lists next to each
+property and summarizes longer lists once across all checks. JSON includes
+`never_fired_scope.base` (resolved commit) and `never_fired_scope.actions`
+(concrete IDs considered, including parameter bindings).
 
-```bash
-analint check . -f json | jq --arg action refund '
-  (.invariants[], .queries[]) as $check
-  | ($check.never_fired // {}) | to_entries[]
-  | select(.value | index($action)) | [$check.id, .key]'
-```
+The comparison follows the same local source declarations as `impact` and
+the registered consumers of shared rules as in `refs --actions`. It reads Git
+objects without executing the base or running its checks. An existing gap
+can appear again. Source paths can include unchanged behavior and miss
+dynamic declarations, loops or separate `--what-if` files. Compare the scope
+with the diff and rerun without `--base` for all notes.
 
 ### Limit elapsed time
 

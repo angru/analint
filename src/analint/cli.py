@@ -91,6 +91,9 @@ def check(
     format: OutputFormat = typer.Option(
         OutputFormat.terminal, "--format", "-f", help="Output format: terminal or json"
     ),
+    base: str | None = typer.Option(
+        None, "--base", help="Limit never_fired notes to actions affected since a Git revision."
+    ),
     checks: list[str] | None = typer.Option(
         None,
         "--only",
@@ -196,6 +199,7 @@ def check(
                 validate,
                 path,
                 checks=checks,
+                base=base,
                 scenario_ids=scenario or None,
                 tags=tag or None,
                 extra=what_if,

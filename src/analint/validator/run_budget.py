@@ -121,6 +121,7 @@ class RunBudget:
             ):
                 completed = {getattr(item, f"{kind}_id") for item in done}
                 pending.extend(f"{kind}:{item.id}" for item in selected if item.id not in completed)
+        result.filter_firing_notes()
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

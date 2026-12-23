@@ -3,6 +3,10 @@
  * state bits and the following odd levels are their next-state copies.
  * Each arena owns its unique table, operation cache, and resource limits.
  */
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#include <sys/mman.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,7 +25,6 @@ typedef struct {
     Node *nodes;
     Ref *unique;
     Entry *cache;
-    double *counts;
     uint32_t count, capacity, buckets, cache_mask, limit, dimensions;
     uint32_t ticks;
     int exhausted;
@@ -33,7 +36,6 @@ static _Thread_local Arena *arena;
 #define nodes (arena->nodes)
 #define unique (arena->unique)
 #define cache (arena->cache)
-#define counts (arena->counts)
 #define count (arena->count)
 #define capacity (arena->capacity)
 #define buckets (arena->buckets)
@@ -80,16 +82,48 @@ static uint64_t hash(uint32_t a, uint32_t b, uint32_t c)
                UINT64_C(0x517cc1b727220a95) * c);
 }
 
+/* On macOS, malloc can retain hundreds of MiB of freed tables across
+ * successive arenas. Give large tables their own mapping so releasing
+ * them also releases the pages. Keep small allocations on the heap. */
+#ifdef __APPLE__
+#define MAPPED_BYTES (1024u * 1024u)
+#endif
+
+static void *table_alloc(size_t bytes)
+{
+#ifdef __APPLE__
+    if (bytes >= MAPPED_BYTES) {
+        void *p = mmap(NULL, bytes, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANON, -1, 0);
+        return p == MAP_FAILED ? NULL : p;
+    }
+#endif
+    return calloc(1, bytes);
+}
+
+static void table_free(void *p, size_t bytes)
+{
+#ifdef __APPLE__
+    if (bytes >= MAPPED_BYTES) {
+        if (p)
+            munmap(p, bytes);
+        return;
+    }
+#else
+    (void)bytes;
+#endif
+    free(p);
+}
+
 void bdd_free(Arena *owner)
 {
     if (!owner)
         return;
     Arena *previous = arena;
     arena = owner;
-    free(counts);
-    free(cache);
-    free(unique);
-    free(nodes);
+    table_free(cache, (cache_mask + 1u) * sizeof(*cache));
+    table_free(unique, buckets * sizeof(*unique));
+    table_free(nodes, capacity * sizeof(*nodes));
     arena = previous == owner ? NULL : previous;
     free(owner);
 }
@@ -114,9 +148,9 @@ Arena *bdd_init(uint32_t bits, uint32_t max_nodes, double seconds)
         cache_size *= 2;
     cache_mask = cache_size - 1;
     count = 1;
-    nodes = malloc(capacity * sizeof(*nodes));
-    unique = calloc(buckets, sizeof(*unique));
-    cache = calloc(cache_size, sizeof(*cache));
+    nodes = table_alloc(capacity * sizeof(*nodes));
+    unique = table_alloc(buckets * sizeof(*unique));
+    cache = table_alloc(cache_size * sizeof(*cache));
     if (!nodes || !unique || !cache) {
         bdd_free(owner);
         return NULL;
@@ -142,6 +176,21 @@ int bdd_exhausted(int poll_deadline)
     return exhausted;
 }
 
+static Node *grow_nodes(size_t bytes)
+{
+#ifdef __APPLE__
+    if (bytes >= MAPPED_BYTES) {
+        Node *expanded = table_alloc(bytes);
+        if (expanded) {
+            memcpy(expanded, nodes, count * sizeof(*nodes));
+            table_free(nodes, capacity * sizeof(*nodes));
+        }
+        return expanded;
+    }
+#endif
+    return realloc(nodes, bytes);
+}
+
 static int grow(void)
 {
     uint32_t new_capacity = capacity * 2;
@@ -149,14 +198,16 @@ static int grow(void)
         new_capacity = limit;
     if (new_capacity == capacity)
         return 0;
-    Node *expanded = realloc(nodes, new_capacity * sizeof(*nodes));
-    if (!expanded)
-        return 0;
-    nodes = expanded;
-    Ref *table = calloc(2 * buckets, sizeof(*table));
+    Ref *table = table_alloc(2 * buckets * sizeof(*table));
     if (!table)
         return 0;
-    free(unique);
+    Node *expanded = grow_nodes(new_capacity * sizeof(*nodes));
+    if (!expanded) {
+        table_free(table, 2 * buckets * sizeof(*table));
+        return 0;
+    }
+    nodes = expanded;
+    table_free(unique, buckets * sizeof(*unique));
     unique = table;
     buckets *= 2;
     capacity = new_capacity;
@@ -504,16 +555,18 @@ static double power2(double value, uint32_t exponent)
     return value;
 }
 
-static double cardinality(Ref set, uint32_t from)
+static double cardinality(Ref set, uint32_t from, double *counts)
 {
     if (stopped())
         return 0;
     if (set < 2)
         return power2(set, dimensions - from);
     uint32_t at = level(set) / 2;
-    if (counts[set] < 0)
-        counts[set] = cardinality(child(set, 2 * at, 0), at + 1) +
-                      cardinality(child(set, 2 * at, 1), at + 1);
+    /* Every reduced nonterminal has a satisfying assignment, so zero
+     * denotes an unvisited entry in the zero-filled scratch table. */
+    if (!counts[set])
+        counts[set] = cardinality(child(set, 2 * at, 0), at + 1, counts) +
+                      cardinality(child(set, 2 * at, 1), at + 1, counts);
     return power2(counts[set], at - from);
 }
 
@@ -523,16 +576,16 @@ double bdd_cardinality(Ref set)
         resource_limit();
         return 0;
     }
-    counts = malloc(2 * count * sizeof(*counts));
+    /* Children were interned before their parents. Include both signs
+     * of the root, but no nodes created later in the same arena. */
+    size_t bytes = ((set | 1u) + 1u) * sizeof(double);
+    double *counts = table_alloc(bytes);
     if (!counts) {
         resource_limit();
         return 0;
     }
-    for (uint32_t i = 0; i < 2 * count && !stopped(); ++i)
-        counts[i] = -1;
-    double result = cardinality(set, 0);
-    free(counts);
-    counts = NULL;
+    double result = cardinality(set, 0, counts);
+    table_free(counts, bytes);
     return result;
 }
 

@@ -44,6 +44,16 @@ counts, bound symbolic operations, detect fallback to explicit exploration
 and guard against repeated proofs when a query combines previously checked
 starting states.
 
+For native BDD memory changes, measure peak resident memory with
+`/usr/bin/time -l` on macOS (bytes) or `/usr/bin/time -v` on Linux (KiB).
+Python allocation tracing misses the C tables. Warm the native build first,
+then alternate fresh baseline and candidate processes on the same model,
+interpreter and route lock. Compare median wall time and peak memory.
+Run `analint check PATH --locked --explain-work -f json` on both builds
+and compare reports excluding timing fields. Check graph reuse, fallbacks,
+state counts and traces as well as verdicts. Repeat with `--prove` when
+the model uses induction.
+
 The **TLC conformance** and **Benchmark models** jobs use Temurin Java 17 and the
 official TLA+ 1.7.4 JAR, verified against its pinned SHA-256. Their preflight fails
 if Java or the JAR is unavailable; unsupported model exports may still skip

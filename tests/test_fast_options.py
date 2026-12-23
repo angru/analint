@@ -334,6 +334,30 @@ def test_symbolic_graph_survives_time_spent_in_stock(monkeypatch):
     ]
 
 
+def test_native_growth_preserves_old_refs_and_exact_counts():
+    # Equality with all left bits first forces the arena to grow repeatedly,
+    # including the move from heap storage to mapped tables on macOS.
+    width = 16
+    bdd = BDD(load(), 2 * width)
+    early = bdd.var(0)
+    initial_bytes = bdd.memory()
+    equal = 1
+    for bit in range(width):
+        left = bdd.var(2 * bit)
+        right = bdd.var(2 * (width + bit))
+        equal = bdd.both(equal, bdd.ite(left, right, right ^ 1))
+    bdd.ensure()
+    assert bdd.memory() > initial_bytes
+    total = 1 << (2 * width)
+    assert bdd.cardinality(equal) == 1 << width
+    assert bdd.cardinality(equal ^ 1) == total - (1 << width)
+    assert bdd.cardinality(early) == total // 2
+    assert bdd.cardinality(bdd.both(early, equal)) == 1 << (width - 1)
+    assert bdd.var(0) == early
+    assert bdd.cardinality(0) == 0
+    assert bdd.cardinality(1) == total
+
+
 def test_circuit_pair_loop_stops_at_the_native_limit(monkeypatch):
     bdd = BDD(load(), 1)
     circuits = Circuits(bdd, {}, frozenset())

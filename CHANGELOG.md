@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- The native BDD engine returns large tables directly to macOS when an
+  arena grows or expires. State counting now allocates scratch space only
+  up to the requested root and initializes entries on demand.
+
 ## [0.17.0] — 2026-12-23
 
 ### Added

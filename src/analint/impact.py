@@ -1083,6 +1083,32 @@ def _direct_check_reads(
         yield from _direct_check_reads(snapshot, owner, child)
 
 
+def _retained_value_pairs(
+    before: _Snapshot,
+    after: _Snapshot,
+    old_owner: str,
+    new_owner: str,
+    previous: ast.expr,
+    current: ast.expr,
+    whole: bool,
+) -> Iterator[tuple[str, str, bool]]:
+    old_reads = dict(_direct_check_reads(before, old_owner, previous))
+    new_reads = dict(_direct_check_reads(after, new_owner, current))
+    shared = old_reads.keys() & new_reads.keys()
+    pairs = {(old_reads[name], new_reads[name]) for name in shared}
+    # An alias may be renamed while retaining the same source declaration.
+    retained = {old_reads[name] for name in old_reads.keys() - shared} & {
+        new_reads[name] for name in new_reads.keys() - shared
+    }
+    pairs.update((key, key) for key in retained)
+    whole_pair = (
+        _registration_target(before, old_owner, previous),
+        _registration_target(after, new_owner, current),
+    )
+    for old_key, new_key in sorted(pairs):
+        yield old_key, new_key, whole and (old_key, new_key) == whole_pair
+
+
 def _dependency_changes(
     before: _Snapshot,
     after: _Snapshot,
@@ -1091,24 +1117,34 @@ def _dependency_changes(
     current: ast.expr,
     component: str,
 ) -> Iterator[dict]:
-    old_reads = dict(_direct_check_reads(before, owner, previous))
-    new_reads = dict(_direct_check_reads(after, owner, current))
-    shared = old_reads.keys() & new_reads.keys()
-    pairs = {(old_reads[name], new_reads[name]) for name in shared}
-    # An alias may be renamed while retaining the same source declaration.
-    retained = {old_reads[name] for name in old_reads.keys() - shared} & {
-        new_reads[name] for name in new_reads.keys() - shared
-    }
-    pairs.update((key, key) for key in retained)
-    whole = (
-        _registration_target(before, owner, previous),
-        _registration_target(after, owner, current),
+    # Breadth-first traversal preserves direct evidence and selects one shortest
+    # chain in declaration-key order, even when aliases form diamonds or cycles.
+    pending: deque[tuple[str, str, bool, list[tuple[str, str]]]] = deque(
+        (old_key, new_key, whole, [])
+        for old_key, new_key, whole in _retained_value_pairs(
+            before, after, owner, owner, previous, current, True
+        )
     )
-    for old_key, new_key in sorted(pairs):
+    visited: set[tuple[str, str]] = set()
+    while pending:
+        old_key, new_key, whole, chain = pending.popleft()
+        pair = (old_key, new_key)
+        if pair in visited:
+            continue
+        visited.add(pair)
         old, new = before.definitions[old_key], after.definitions[new_key]
         old_value = _dependency_value(before, old_key)
         new_value = _dependency_value(after, new_key)
         assert old_value is not None and new_value is not None
+        tracked = old.body != _syntax(old.node) or new.body != _syntax(new.node)
+        next_chain = [*chain, pair]
+        pending.extend(
+            (left, right, forwarded, next_chain)
+            for left, right, forwarded in _retained_value_pairs(
+                before, after, old_key, new_key, old_value, new_value, whole and not tracked
+            )
+            if (left, right) not in visited
+        )
         if (
             old_key == new_key
             and _syntax(old_value) == _syntax(new_value)
@@ -1120,8 +1156,7 @@ def _dependency_changes(
         for definition, evidence in ((old, old_evidence), (new, new_evidence)):
             if definition.edits:
                 evidence["edits"] = [_evidence(edit) for edit in definition.edits]
-        tracked = old.body != _syntax(old.node) or new.body != _syntax(new.node)
-        if old_key == new_key and (old_key, new_key) == whole and not tracked:
+        if old_key == new_key and whole and not tracked:
             changes = _component_changes(old_value, new_value, component)
         else:
             changes = iter([("review", None, None)])
@@ -1129,6 +1164,11 @@ def _dependency_changes(
             yield {
                 "classification": classification,
                 **({"reason": "tracked_edits"} if tracked else {}),
+                **(
+                    {"chain": [{"before": left, "after": right} for left, right in chain]}
+                    if chain
+                    else {}
+                ),
                 "before": {
                     **old_evidence,
                     **({"item": old_item} if old_item and "index" in old_item else {}),
@@ -1503,7 +1543,8 @@ def impact(base: str, path: Path) -> dict:
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
             "Membership review covers one explicit Spec and its directly imported Contracts.",
-            "Check dependency review covers directly named values retained in matched checks.",
+            "Check dependency review follows retained chains of simple module-level values."
+            " Generated expressions, model declarations and opaque unpackings remain outside its scope.",
             "Review candidates do not prove a behavior change.",
         ],
         "loop_review": _loop_review(before, after),

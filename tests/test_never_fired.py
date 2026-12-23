@@ -171,6 +171,8 @@ def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
     args = ("--base", "HEAD", "-f", "json")
     clean = json.loads(check(path, *args))
     assert clean["never_fired_scope"]["actions"] == []
+    assert "warning" not in clean["never_fired_scope"]
+    assert "without --base" not in check(path, "--base", "HEAD")
     assert all("never_fired" not in x for x in clean["queries"] + clean["invariants"])
     # Each CLI process loads a fresh entry.
     (tmp_path / "edit").mkdir()
@@ -344,3 +346,72 @@ spec = Spec(id="s", name="S", initial=Initial(), actions=[first, second],
     probe = path.with_name("probe.py")
     probe.write_text(witness)
     check(path, "--what-if", str(probe), "--only", "probe")
+
+
+ORDER = """
+from analint import Action, AlwaysHolds, Entity, Implies, Not, Set, Spec
+class Order(Entity):
+    open: bool = False
+    approved: bool = False
+    paid: bool = False
+
+start = Action(pre=[Not(Order.open)], effect=[Set(Order.open, True)])
+approve = Action(pre=[Order.open], effect=[Set(Order.approved, True)])
+pay = Action(pre=[Order.approved, Not(Order.paid)], effect=[Set(Order.paid, True)])
+safe = AlwaysHolds(Implies(Order.paid, Order.approved))
+spec = Spec(id="s", name="S", actions=[start, approve, pay], queries=[safe])
+"""
+
+
+@pytest.mark.parametrize("kind", ["limit", "loop", "branch", "factory", "mixed"])
+def test_base_warns_about_unattributed_changes_without_changing_checks(tmp_path, kind):
+    old = ORDER
+    if kind in ("loop", "mixed"):
+        old = old.replace("approve = Action", "for i in [1]:\n    approve = Action")
+    elif kind == "branch":
+        old = old.replace("approve = Action", "if True:\n    approve = Action")
+    elif kind == "factory":
+        old = (
+            old.replace("approve = Action", "def make():\n    return Action")
+            .replace("start, approve, pay", "start, make(), pay")
+            .replace("return Action(", 'return Action(id="approve", ')
+        )
+    path, _ = baseline(tmp_path, old)
+    new = old.replace("pre=[Order.open]", "pre=[Order.open, Order.paid]")
+    if kind == "limit":
+        new = old.replace("queries=[safe]", "queries=[safe], explore_states=[Not(Order.approved)]")
+    if kind == "mixed":
+        new = new.replace("pay = Action(", 'pay = Action(name="Pay", ')
+    path.write_text(new)
+    args = ("--only", "safe", "-f", "json")
+    plain = json.loads(check(path, *args, "--fast"))
+    lock = (tmp_path / "analint.lock").read_bytes()
+    focused = json.loads(check(path, *args, "--base", "HEAD", "--locked"))
+    assert focused["verdict"] == plain["verdict"] == "PASS"
+    assert focused["selection"] == plain["selection"]
+    assert plain["queries"][0]["never_fired"] == {"canonical": ["approve", "pay"]}
+    assert focused["summary"] == plain["summary"]
+    assert (tmp_path / "analint.lock").read_bytes() == lock
+    assert "without --base" in focused["never_fired_scope"]["warning"]
+    assert "without --base" in " ".join(check(path, "--base", "HEAD").split())
+
+
+def test_base_direct_registration_of_existing_action(tmp_path):
+    source = MODEL.replace("close, refund, unrelated", "close, unrelated").replace(
+        "flows=[example]", "flows=[]"
+    )
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("close, unrelated", "close, refund, unrelated"))
+    report = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert report["never_fired_scope"]["actions"] == ["refund"]
+    assert report["queries"][0]["never_fired"] == {"canonical": ["refund"]}
+
+
+def test_base_is_not_a_downstream_reachability_diff(tmp_path):
+    path, _ = baseline(tmp_path, ORDER)
+    path.write_text(ORDER.replace("pre=[Order.open]", "pre=[Order.open, Order.paid]"))
+    plain = json.loads(check(path, "-f", "json"))
+    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert plain["queries"][0]["never_fired"] == {"canonical": ["approve", "pay"]}
+    assert focused["queries"][0]["never_fired"] == {"canonical": ["approve"]}
+    assert "warning" not in focused["never_fired_scope"]

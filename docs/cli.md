@@ -456,6 +456,16 @@ can appear again. Source paths can include unchanged behavior and miss
 dynamic declarations, loops or separate `--what-if` files. Compare the scope
 with the diff and rerun without `--base` for all notes.
 
+**Unreleased (#263).** Adding a named action to an explicit `actions=[...]`
+list in a `Spec` or `Contract` includes it in the filter. When edits fall
+outside the action graph (for example a changed loop or `explore_states`),
+the terminal and `never_fired_scope.warning` recommend running without
+`--base`. This advisory leaves `--strict` and the verdict unchanged.
+
+An edit to `approve` may stop both `approve` and a later `pay` from firing.
+The source filter can show only `approve`. Omit `--base` to see downstream
+gaps even when there is no warning.
+
 ### Limit elapsed time
 
 ```bash

@@ -69,7 +69,9 @@ An empty list of writers alone cannot establish that an input is external.
 Run `analint check PATH --base main -f json` with the actual base revision.
 It runs the same checks and filters `never_fired` notes to actions linked
 to edited declarations. Compare `never_fired_scope.actions` with the diff.
-If the source graph missed an action, rerun without `--base`. Report the
+Rerun without `--base` if an action is missing, `never_fired_scope.warning`
+is present or downstream reachability matters. Tightening `approve` can
+prevent `pay` from firing even though only `approve` is listed. Report the
 action and root set for each gap. Even a passing flow can start somewhere
 the property's exploration never reached.
 

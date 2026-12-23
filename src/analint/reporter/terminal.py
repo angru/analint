@@ -157,6 +157,9 @@ def report_terminal(
             markup=False,
         )
 
+        if warning := scope.get("warning"):
+            console.print(f"  Warning — {warning}", markup=False, style="yellow")
+
         # Large lists collapse to a count on each property. Show the IDs
         # once so repeated gaps do not bury the actions under review.
         missing = {

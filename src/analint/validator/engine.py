@@ -217,13 +217,12 @@ def validate(
         and not prepared.load_errors
         and not prepared.has_structural_errors
     ):
-        from analint.source_refs import affected_actions
+        from analint.source_refs import firing_scope
 
         try:
-            commit, ids = affected_actions(base, path, prepared.spec, prepared.modules)
+            prepared.never_fired_scope = firing_scope(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
             raise SelectionError(f"--base: {exc}") from exc
-        prepared.never_fired_scope = {"base": commit, "actions": ids}
     return _validate_prepared(
         prepared,
         prove=prove,

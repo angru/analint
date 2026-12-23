@@ -216,8 +216,10 @@ explains the proof scope and lock inventory.
 When reviewing a Git change, use `analint check PATH --base main -f json`
 with the actual base revision. Only `never_fired` notes are filtered. Check
 `never_fired_scope.actions` against the diff, including shared rules. If a
-changed action is missing or the option is unavailable, inspect the unfiltered
-report. For each gap, name the action and root set, then try a multi-step flow
+changed action is missing, `never_fired_scope.warning` is present or the option
+is unavailable, inspect the unfiltered report. Always omit `--base` to check
+downstream reachability. Tightening `approve` can stop `pay` from firing even
+when only `approve` is listed. Name the action and root set, then try a multi-step flow
 with the relevant inputs. A missing note cannot prove the changed branch ran.
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.

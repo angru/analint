@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import ast
 from collections import defaultdict, deque
 from pathlib import Path
 from types import ModuleType
 from typing import TypedDict
 
-from analint.impact import SOURCE_LIMITATIONS, _Definition, _snapshot, _source_pair
+from analint.impact import (
+    SOURCE_LIMITATIONS,
+    _Definition,
+    _loop_review,
+    _snapshot,
+    _source_pair,
+    _statement_changes,
+)
 from analint.loader.python_loader import LoadError, _package_context, resolve_entry
 from analint.models.flow import step_action
 from analint.models.param import _binding_owners
@@ -125,14 +133,70 @@ def _action_paths(
     return sorted(found.values(), key=lambda row: row["id"]), concrete
 
 
-def affected_actions(
-    base: str, path: Path, spec: Spec, modules: list[ModuleType]
-) -> tuple[str, list[str]]:
-    """Resolve edited declarations and their consumers to concrete action IDs."""
+def _registration(key: str, definition: _Definition) -> tuple[set[str], str] | None:
+    """Separate an explicit action list from the rest of a Spec or Contract."""
+    node = definition.node
+    if not isinstance(node, ast.Assign | ast.AnnAssign) or not isinstance(node.value, ast.Call):
+        return None
+    call = node.value
+    if not isinstance(call.func, ast.Name) or call.func.id not in {"Spec", "Contract"}:
+        return None
+    names = set()
+    other = []
+    for kw in call.keywords:
+        if kw.arg != "actions":
+            other.append(kw)
+            continue
+        if not isinstance(kw.value, ast.List | ast.Tuple):
+            return None
+        for item in kw.value.elts:
+            if not isinstance(item, ast.Name):
+                return None
+            names.add(definition.imports.get(item.id, f"{key.rpartition(':')[0]}:{item.id}"))
+    return names, ast.dump(ast.Call(func=call.func, args=call.args, keywords=other))
+
+
+def firing_scope(base: str, path: Path, spec: Spec, modules: list[ModuleType]) -> dict:
+    """Scope notes by source links and expose edits outside those links."""
     root, _, commit, before, after = _source_pair(base, path)
-    keys = sorted(k for k, item in after.definitions.items() if item != before.definitions.get(k))
-    _, concrete = _action_paths(root, after.definitions, keys, spec, modules)
-    return commit, sorted(concrete)
+    old, new = before.definitions, after.definitions
+    changed = {k for k in old.keys() | new.keys() if old.get(k) != new.get(k)}
+    pending = changed.copy()
+    seeds = changed & new.keys()
+    for key in changed & old.keys() & new.keys():
+        prev, current = _registration(key, old[key]), _registration(key, new[key])
+        if prev is None or current is None:
+            continue
+        added = current[0] - prev[0]
+        seeds.update(added)
+        if added and prev[0] <= current[0] and prev[1] == current[1]:
+            pending.remove(key)
+            pending.update(added)
+
+    paths, concrete = _action_paths(root, new, sorted(seeds), spec, modules)
+    # A shortest path can hide a second edited dependency of the same action.
+    seen = set()
+    stack = [row["chain"][-1]["id"] for row in paths]
+    while stack:
+        key = stack.pop()
+        if key not in seen:
+            seen.add(key)
+            stack.extend(new[key].reads)
+
+    reasons = []
+    if pending - seen:
+        reasons.append("declarations outside the action graph")
+    if _loop_review(before, after):
+        reasons.append("top-level loops")
+    if _statement_changes(before.statements, after.statements):
+        reasons.append("top-level statements")
+    scope = {"base": commit, "actions": sorted(concrete)}
+    if reasons:
+        scope["warning"] = (
+            f"Coverage filter may miss changes to {', '.join(reasons)}. "
+            "Rerun without --base to review all firing gaps."
+        )
+    return scope
 
 
 def source_refs(

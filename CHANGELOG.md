@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- `check --base` includes newly listed actions and warns when source edits
+  cannot be attributed to actions. The verdict stays unchanged (#263).
+
 ## [0.18.0] — 2026-12-23
 
 ### Added

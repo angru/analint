@@ -448,7 +448,7 @@ def _slice_note(piece: dict | None) -> str:
         return ""
     if piece.get("per_action"):
         return f", {piece['slices']} action slices"
-    if piece.get("fields") == ["*"]:
+    if piece.get("per_action") is False or piece.get("fields") == ["*"]:
         return ", whole model"
     if piece.get("restorable_flags"):
         return f", slice of {piece['actions']} actions with reversible disablers omitted"

@@ -72,3 +72,22 @@ def test_supplementary_roots_keep_distinct_terminal_locks(fast):
     [result] = validate_spec(spec, fast=fast).query_results
 
     assert result.status == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("supplementary", "dead", "note", "verdict"),
+    [
+        (False, False, "whole model", "PASS"),
+        (True, False, "2 action slices", "PASS"),
+        (True, True, "3 action slices", "FAIL"),
+    ],
+)
+def test_fast_coverage_terminal_report(supplementary, dead, note, verdict, capsys):
+    from analint.reporter.terminal import report_terminal
+
+    result = validate_spec(coverage_spec(supplementary=supplementary, dead=dead), fast=True)
+    report_terminal(result)
+
+    output = " ".join(capsys.readouterr().out.split())
+    assert note in output
+    assert f"→ {verdict}" in output

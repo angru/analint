@@ -808,8 +808,16 @@ class FastRun:
                 and piece.key[1:] == used.key[1:]
             )
             if extra is not None and piece.key != used.key and not same_graph:
+                # A switch to a smaller graph can still use an unspent retry.
                 return self._run(
-                    analysis, piece, initials, location, decide, whole=False, probe=probe
+                    analysis,
+                    piece,
+                    initials,
+                    location,
+                    decide,
+                    whole=False,
+                    probe=probe,
+                    retry_after_build=retry_after_build,
                 )
             if not speculative and isinstance(exc, LimitReached):
                 self._warn_limit(location, str(exc), strict=strict)

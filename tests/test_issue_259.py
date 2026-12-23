@@ -76,3 +76,37 @@ def test_query_retry_keeps_defects_and_respects_limits(monkeypatch, failure):
             stage["stage"] == "closure_cache_hit" and stage["location"] == "query:ready"
             for stage in result.exploration_work["stages"]
         )
+
+
+@pytest.mark.parametrize(
+    ("failures", "sizes", "backend"),
+    [
+        ([native.Unsupported, native.LimitReached], [2, 1, 1], "bdd"),
+        ([native.LimitReached] * 3, [2, 2, 1], "stock"),
+    ],
+)
+def test_whole_graph_passes_only_an_unused_retry_to_the_slice(
+    monkeypatch, failures, sizes, backend
+):
+    class State(Entity):
+        ready: bool = False
+        other: bool = False
+
+    advance = Action(id="advance", effect=[Set(State.ready, True)])
+    unrelated = Action(id="unrelated", effect=[Set(State.other, True)])
+    query = NoDeadEnd(State.ready == True, id="ready")  # noqa: E712
+    spec = Spec(id="ready", name="Ready", actions=[advance, unrelated], queries=[query])
+    original = check._query_result
+    attempts = []
+
+    def decide(graph, *args, **kwargs):
+        attempts.append(len(graph.spec.actions))
+        if len(attempts) <= len(failures):
+            raise failures[len(attempts) - 1]("test failure")
+        return original(graph, *args, **kwargs)
+
+    monkeypatch.setattr(check, "_query_result", decide)
+    result = validate_spec(spec, fast=True)
+    (row,) = result.query_results
+    assert (row.status, row.backend) == ("PASS", backend)
+    assert attempts == sizes

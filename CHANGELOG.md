@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.3] — 2026-12-23
+
 ### Fixed
 
 - A query can reuse its own completed BDD reachability graph when temporary

@@ -5,6 +5,15 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.17.3
+
+Existing specifications and 0.17.x route locks work unchanged. A query
+can retry its decision with the completed reachable states under the
+original deadline. If a focused `DeadActions` check with `given_any` now
+passes, look in `model_findings` for violations of unselected invariants.
+Select the invariant with another `--only` to include it in the verdict.
+See [selection and diagnostic scope](cli.md#selecting-checks-over-one-model).
+
 ## Migrating to 0.17.2
 
 Existing specifications and 0.17.x route locks work unchanged.

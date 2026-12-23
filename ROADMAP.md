@@ -1,9 +1,9 @@
 # analint roadmap
 
-**0.17.2** isolates safety query starts during induction and reuses
-change-rule proofs in focused `DeadActions` checks.
+**0.17.3** reuses computed reachability data in focused queries and keeps
+unselected invariants diagnostic during `DeadActions` checks.
 [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.17.2/) · [Changelog](CHANGELOG.md)
+[PyPI](https://pypi.org/project/analint/0.17.3/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

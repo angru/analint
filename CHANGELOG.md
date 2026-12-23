@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- A query can reuse its own completed BDD reachability graph when temporary
+  nodes leave too little room to decide the property. This avoids unnecessary
+  action enumeration in focused checks ([#259](https://github.com/angru/analint/issues/259)).
+
 ## [0.17.2] — 2026-12-23
 
 ### Fixed

@@ -743,6 +743,7 @@ class FastRun:
         probe: BDDAttempt | None = None,
         inputs: _GraphInputs | None = None,
         speculative: bool = False,
+        retry_after_build: bool = False,
     ) -> tuple[Any, Graph, Slice] | None:
         deadline = probe.deadline if probe is not None else None
         strict = probe is not None and probe.strict
@@ -782,9 +783,15 @@ class FastRun:
             if isinstance(exc, LimitReached):
                 # Interrupted native operations can leave partial tables.
                 self.cache.pop((inputs or self._graph_inputs(analysis, used, initials))[0], None)
-                if reused and not speculative and (deadline is None or monotonic() < deadline):
-                    # Earlier checks used up the limit. Retry on a new arena, so
-                    # that an answer doesn't depend on the order of the checks.
+                if (
+                    (reused or retry_after_build)
+                    and not speculative
+                    and not isinstance(exc, RouteDeadline)
+                    and (deadline is None or monotonic() < deadline)
+                ):
+                    # Earlier checks or saturation itself can fill the arena.
+                    # Keep the completed closure alive for import into a fresh
+                    # arena. Retry the decision once under the original deadline.
                     return self._run(
                         analysis,
                         piece,
@@ -1174,6 +1181,7 @@ class FastRun:
             f"query:{query.id}",
             decide,
             whole=canonical and not isinstance(query, Reachable),
+            retry_after_build=True,
             probe=probe,
         )
         if attempt is None:

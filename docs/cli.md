@@ -261,7 +261,10 @@ still check smaller slices symbolically. When a root or a single unambiguous
 edge supplies a witness, the backend can replay it without restricting all
 event relations to the reached states. For longer paths it meets a bounded
 forward prefix with backward layers in the reached states, then replays a
-shortest path from an admissible root. If a native BDD limit forces fallback,
+shortest path from an admissible root. If the query hits a native BDD limit
+after reachability is complete, the engine can transfer the reached states
+to a fresh arena and retry the decision once within the same route deadline.
+If a native BDD limit forces fallback,
 analint prints one stderr notice per run and records a `fast.limit_reached`
 finding with the check location and reason. With a lock in use or being
 learned, BDD resource limits and inference timeouts are informational so a

@@ -256,3 +256,50 @@ def test_base_summarizes_repeated_long_lists_once(capsys):
     assert all(text.count(name) == 1 for name in names)
     assert "fired_ok" not in text
     assert text.count("4 (IDs in JSON)") == 2
+
+
+@pytest.fixture(params=[True, False], ids=["direct-binding", "expanded-family"])
+def changed_guard(tmp_path, request):
+    # A separate action can share the family name. Only the concrete IDs must be unique.
+    bind = ".bind(n=1)"
+    bound = request.param
+    source = f"""
+from analint import Action, AlwaysHolds, Entity, Initial, Not, Param, Scenario, Set, Spec
+class Gate(Entity):
+    locked: bool = True
+    open: bool = False
+guard = Gate.locked == False
+n = Param("n", 1, 2)
+fire = Action(id="fire", params=[n], pre=[guard], effect=[Set(Gate.open, True)]){bind if bound else ""}
+other = Action(id="fire", pre=[Not(Gate.locked)], effect=[Set(Gate.open, True)])
+example = Scenario(given=[Gate(locked=False)], action=fire{"" if bound else bind})
+extra = Scenario(given=[Gate(locked=False)], action=other)
+q = AlwaysHolds(Not(Gate.open))
+spec = Spec(id="s", name="S", initial=Initial(), actions=[fire, other],
+            scenarios=[example, extra], queries=[q])
+"""
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("Gate.locked == False", "Gate.locked != True"))
+    return path, ["fire(n=1)"] if bound else ["fire(n=1)", "fire(n=2)"]
+
+
+@pytest.mark.parametrize("engine", ["--fast", "--no-fast"])
+def test_base_resolves_registered_bindings_without_id_collisions(changed_guard, engine):
+    path, expected = changed_guard
+    report = json.loads(check(path, engine, "--strict", "--base", "HEAD", "-f", "json"))
+    assert report["never_fired_scope"]["actions"] == expected
+    assert report["queries"][0]["never_fired"] == {"canonical": expected}
+
+
+def test_mutate_uses_the_same_concrete_actions_and_replays_direct_binding(changed_guard):
+    path, expected = changed_guard
+    result = CliRunner().invoke(app, ["mutate", "-p", str(path), "--base", "HEAD", "-f", "json"])
+    assert result.exit_code == 0, result.exception
+    report = json.loads(result.output)
+    assert report["actions"] == expected
+    assert {row["source"]["id"] for row in report["review"]} == {"spec.py:fire"}
+    if len(expected) == 1:
+        witness = next(row["flow"]["python"] for row in report["review"] if "flow" in row)
+        probe = path.with_name("probe.py")
+        probe.write_text(witness)
+        check(path, "--what-if", str(probe), "--only", "probe")

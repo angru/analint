@@ -46,8 +46,8 @@ def _action_paths(
     keys: list[str],
     spec: Spec,
     modules: list[ModuleType],
-) -> list[_ActionPath]:
-    """One shortest path per registered declaration, including action families."""
+) -> tuple[list[_ActionPath], dict[str, _ActionPath]]:
+    """One path per declaration, also indexed by concrete registered action ID."""
     declared = {id(action): action for action in spec._declared_actions}
     bindings = {}
     groups = {}
@@ -107,7 +107,8 @@ def _action_paths(
     families = {a.id: a for a in spec._declared_actions if a.params}
     by_action = {}
     for action in spec.actions:
-        declaration = families.get(action.family, action)
+        # A binding registered on its own is itself the declaration.
+        declaration = declared.get(id(action)) or families.get(action.family, action)
         if id(declaration) in found:
             by_action[id(action)] = found[id(declaration)]
     for scenario in spec.scenarios:
@@ -120,7 +121,8 @@ def _action_paths(
             if row is not None and id(row) not in seen:
                 row["flows"].append(flow.id)
                 seen.add(id(row))
-    return sorted(found.values(), key=lambda row: row["id"])
+    concrete = {a.id: by_action[id(a)] for a in spec.actions if id(a) in by_action}
+    return sorted(found.values(), key=lambda row: row["id"]), concrete
 
 
 def affected_actions(
@@ -129,9 +131,8 @@ def affected_actions(
     """Resolve edited declarations and their consumers to concrete action IDs."""
     root, _, commit, before, after = _source_pair(base, path)
     keys = sorted(k for k, item in after.definitions.items() if item != before.definitions.get(k))
-    paths = _action_paths(root, after.definitions, keys, spec, modules)
-    ids = {row["id"] for row in paths}
-    return commit, sorted(a.id for a in spec.actions if (a.family or a.id) in ids)
+    _, concrete = _action_paths(root, after.definitions, keys, spec, modules)
+    return commit, sorted(concrete)
 
 
 def source_refs(
@@ -193,10 +194,11 @@ def source_refs(
         return {**report, "to": to, "chain": [location(k) for k in chain]}
 
     if model is not None:
+        paths, _ = _action_paths(root, definitions, [key], *model)
         return {
             **report,
             "definition": location(key),
-            "actions": _action_paths(root, definitions, [key], *model),
+            "actions": paths,
         }
 
     definition = definitions[key]

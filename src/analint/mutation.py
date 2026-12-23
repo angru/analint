@@ -101,10 +101,12 @@ def _snippet(spec: Spec, bindings: dict, start: Flow | Scenario, flow: Flow) -> 
         return ref(value)
 
     def call(action: Action) -> str:
-        if not action.family:
+        if not action.family or any(a is action for a in spec._declared_actions):
             return ref(action)
-        family = next(a for a in spec._declared_actions if a.id == action.family)
-        if id(family) not in bindings:
+        family = next(
+            (a for a in spec._declared_actions if a.params and a.id == action.family), None
+        )
+        if family is None or id(family) not in bindings:
             return ref(action)
         args = ", ".join(f"{k}={literal(v)}" for k, v in (action._bindings or {}).items())
         return f"{ref(family)}.bind({args})"
@@ -383,11 +385,13 @@ def mutate(
         if base is not None:
             return {"error": str(exc)}
         definitions, keys = {}, []
-    paths = _action_paths(root, definitions, keys, spec, prepared.modules)
-    locations = {p["id"]: p["chain"][-1] for p in paths}
-    wanted = set(locations if base is not None else names)
-    actions = [a for a in spec.actions if a.id in wanted or (a.family and a.family in wanted)]
-    if base is None:
+    _, paths = _action_paths(root, definitions, keys, spec, prepared.modules)
+    locations = {key: p["chain"][-1] for key, p in paths.items()}
+    if base is not None:
+        actions = [a for a in spec.actions if a.id in locations]
+    else:
+        wanted = set(names)
+        actions = [a for a in spec.actions if a.id in wanted or (a.family and a.family in wanted)]
         unknown = wanted - {a.id for a in actions} - {a.family for a in actions}
         if unknown:
             return {"error": f"Unknown action(s): {', '.join(sorted(unknown))}"}
@@ -416,7 +420,7 @@ def mutate(
     selection = None
     if base is not None and not full:
         changes = Changes(before.definitions, definitions, entities)
-        selection = {a.id: changes.select(locations[a.family or a.id]["id"], a) for a in actions}
+        selection = {a.id: changes.select(locations[a.id]["id"], a) for a in actions}
         actions = [a for a in actions if selection[a.id]]
     with prepared.memo.activate():
         report = experiment(
@@ -431,7 +435,6 @@ def mutate(
             loop_review=_loop_review(before, after),
             statement_review=_statement_changes(before.statements, after.statements),
         )
-    sources = {a.id: locations.get(a.family or a.id) for a in actions}
     for row in report["review"]:
-        row["source"] = sources[row["action"]]
+        row["source"] = locations.get(row["action"])
     return report

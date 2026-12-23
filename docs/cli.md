@@ -77,7 +77,7 @@ Read `induction.properties` by qualified ID, such as `invariant:small`.
 
 | Status | Meaning |
 | --- | --- |
-| `proved` | The property holds at every checked root and the surviving properties together are preserved by every accepted step. |
+| `proved` | The property holds at every root in its scope and every accepted step preserves it together with its supporting lemmas. |
 | `not_proved` | A root fails, a hypothetical step breaks the property, or the solver could not decide in time. |
 | `unsupported` | A required translation, initial state or solver was unavailable. |
 
@@ -87,10 +87,16 @@ If a missing fact rules out that state, try a helper invariant with `--what-if`.
 It must itself survive induction. After any failed proof the checker retries
 the remaining properties without the failed assumption.
 
-The proof covers the canonical initial states and all query-owned roots together.
-Consequently a query can lose its proof at a root belonging to another query.
-The report names that root. Only selected properties can serve as lemmas in
-a focused check. Include helpers with repeated `--only` options.
+An `AlwaysHolds` or `Unreachable` query starts at its own `given`, `given_any`
+or `initial`. Without one it starts at the canonical roots. Adding a separate
+query that starts with an open door therefore leaves a closed-door query's
+starting conditions unchanged. Invariants still cover the canonical roots
+and all supplementary query roots, as in ordinary validation.
+`induction.roots` counts the starts collected across the selected scopes.
+
+A selected property can help prove another only if it holds at **every**
+root of the target and survives induction there with all its dependencies.
+Use repeated `--only` options to include helpers in a focused check.
 Scenario and flow fixtures are checked separately.
 
 The step uses mathematical integers subject to declared field constraints,

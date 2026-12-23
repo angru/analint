@@ -35,23 +35,74 @@ _STEP_MS = 5000
 _TOTAL_SECONDS = 120
 
 
-def _roots(spec: Spec) -> tuple[list[dict], list[str]]:
-    # Every lemma is shared, so even query-specific roots must satisfy it.
-    roots, error = build_canonical_initials(spec)
-    if not roots:
+def _roots(spec: Spec, selection: Selection) -> tuple[list[dict], list[str], dict[str, range]]:
+    canonical, error = build_canonical_initials(spec)
+    if not canonical:
         raise Unsupported(error or "empty initial relation")
-    result = list(roots)
+    roots = list(canonical)
     sources = [f"canonical root {n + 1}" for n in range(len(roots))]
+    scopes: dict[str, range] = {}
+    selected = {id(query) for query in selection.queries}
     for query in spec.queries:
+        safety = id(query) in selected and isinstance(query, (AlwaysHolds, Unreachable))
+        if not selection.invariants and not safety:
+            continue
+        indices = range(len(canonical))
         if query.given or query.given_any or query.initial is not None:
             extra, error = resolve_query_initials(
-                query, spec, intern=False, canonical=(roots, None)
+                query, spec, intern=False, canonical=(canonical, None)
             )
             if not extra:
                 raise Unsupported(error or f"no roots for {query.id}")
-            result.extend(extra)
+            indices = range(len(roots), len(roots) + len(extra))
+            roots.extend(extra)
             sources.extend(f"query:{query.id} root {n + 1}" for n in range(len(extra)))
-    return result, sources
+        if safety:
+            scopes[f"query:{query.id}"] = indices
+    # Ordinary invariant checks include supplementary query starts.
+    for inv in selection.invariants:
+        scopes[f"invariant:{inv.id}"] = range(len(roots))
+    return roots, sources, scopes
+
+
+def _base_cases(
+    goals: dict[str, Predicate],
+    roots: list[dict],
+    sources: list[str],
+    scopes: dict[str, range],
+    rows: dict[str, dict],
+) -> dict[frozenset[str], list[str]]:
+    """Group obligations by the lemmas true at every root in their scope."""
+    excluded: list[set[str]] = [set() for _ in roots]
+    for key, predicate in goals.items():
+        for i, context in enumerate(roots):
+            try:
+                if evaluate(predicate, context):
+                    continue
+            except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as exc:
+                if i in scopes[key]:
+                    rows.setdefault(key, {"status": "unsupported", "reason": str(exc)})
+            else:
+                if i in scopes[key]:
+                    rows.setdefault(
+                        key,
+                        {
+                            "status": "not_proved",
+                            "reason": f"false at {sources[i]}",
+                            "root": sources[i],
+                        },
+                    )
+            excluded[i].add(key)
+
+    groups: dict[frozenset[str], list[str]] = {}
+    eligible: dict[range, frozenset[str]] = {}
+    for key, indices in scopes.items():
+        if key in rows:
+            continue
+        if indices not in eligible:
+            eligible[indices] = frozenset(goals).difference(*(excluded[i] for i in indices))
+        groups.setdefault(eligible[indices], []).append(key)
+    return groups
 
 
 def _relation(
@@ -121,10 +172,15 @@ def _values(model: Any, frame: Frame, variables: set[Var]) -> dict:
 
 
 def _prove(
-    analysis: SliceAnalysis, roots: list[dict], properties: dict[str, Predicate], deadline: float
-) -> dict:
-    import z3
-
+    analysis: SliceAnalysis,
+    roots: list[dict],
+    goals: dict[str, Predicate],
+    deadline: float,
+    groups: dict[frozenset[str], list[str]],
+    rows: dict[str, dict],
+) -> None:
+    needed = frozenset().union(*groups)
+    properties = {k: p for k, p in goals.items() if k in needed}
     reads: dict[str, set[Var]] = {}
     for key, predicate in properties.items():
         reads[key] = set()
@@ -133,6 +189,28 @@ def _prove(
     candidates = {
         key: (rel.pre.term(p).holds(), rel.post.term(p).holds()) for key, p in properties.items()
     }
+    # The transition relation is independent of root values. Reuse a proof
+    # only as a whole inductive conjunction whose entire base holds here.
+    proofs: list[set[str]] = []
+    for eligible in sorted(groups, key=len):
+        known = set().union(*(proof for proof in proofs if proof <= eligible))
+        local = {k: v for k, v in candidates.items() if k in eligible}
+        result = _induct(analysis, rel, reads, local, known, deadline)
+        proofs.append({k for k, row in result.items() if row["status"] == "proved"})
+        for key in groups[eligible]:
+            rows[key] = result[key]
+
+
+def _induct(
+    analysis: SliceAnalysis,
+    rel: Relation,
+    reads: dict[str, set[Var]],
+    candidates: dict[str, tuple[Any, Any]],
+    known: set[str],
+    deadline: float,
+) -> dict:
+    import z3
+
     writers = [(_action_writes(a), a, edge) for a, edge in zip(rel.actions, rel.edges, strict=True)]
     result = {}
     # Houdini: a failed lemma may have hidden a counterexample to another.
@@ -142,6 +220,8 @@ def _prove(
         solver.add(rel.domain, *(before for before, _ in candidates.values()))
         removed = set()
         for key, (_, after) in candidates.items():
+            if key in known:
+                continue
             for writes, action, edge in writers:
                 if reads[key].isdisjoint(writes):
                     continue
@@ -199,34 +279,23 @@ def prove_safety(spec: Spec, selection: Selection) -> dict:
         )
         if any(not _has_plain_copy(cls) or cls in dispatch_table for cls in spec.entities):
             raise Unsupported("custom entity snapshot behaviour")
-        roots, sources = _roots(unbounded)
+        roots, sources, scopes = _roots(unbounded, selection)
         report["roots"] = len(roots)
         analysis = SliceAnalysis(unbounded)
         if not analysis.sliceable:
             raise Unsupported("cannot establish the full writer set")
-        for key, predicate in goals.items():
-            for source, context in zip(sources, roots, strict=True):
-                try:
-                    valid = evaluate(predicate, context)
-                except (ValueError, KeyError, TypeError, ArithmeticError, AttributeError) as exc:
-                    rows[key] = {"status": "unsupported", "reason": str(exc)}
-                    break
-                if not valid:
-                    rows[key] = {
-                        "status": "not_proved",
-                        "reason": f"false at {source}",
-                        "root": source,
-                    }
-                    break
-        candidates = {k: p for k, p in goals.items() if k not in rows}
-        if candidates:
+        groups = _base_cases(goals, roots, sources, scopes, rows)
+        if groups:
             try:
-                rows.update(_prove(analysis, roots, candidates, deadline))
+                _prove(analysis, roots, goals, deadline, groups, rows)
             except (Unsupported, _Unsliceable):
-                # Isolate unsupported fragments. Proving alone can only lose lemmas.
-                for key, predicate in candidates.items():
+                # Isolate unsupported fragments and foreign root layouts.
+                for key in goals:
+                    if key in rows:
+                        continue
+                    own = [roots[i] for i in scopes[key]]
                     try:
-                        rows.update(_prove(analysis, roots, {key: predicate}, deadline))
+                        _prove(analysis, own, goals, deadline, {frozenset([key]): [key]}, rows)
                     except (Unsupported, _Unsliceable) as exc:
                         rows[key] = {"status": "unsupported", "reason": str(exc)}
     except (ImportError, Unsupported, TimeoutError) as exc:

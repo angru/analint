@@ -206,6 +206,8 @@ flow beyond the limit, even if it fired elsewhere in the graph.
 
 When available, try `analint check PATH --prove -f json` with `analint[smt]`.
 Review `induction.properties` and `induction.lost` separately from the verdict.
+Safety queries use their own starts or the canonical defaults. Invariants
+also cover other queries’ starts. Include needed helpers with `--only`.
 Reproduce a hypothetical step from a declared root before reporting a bug.
 Try a missing helper invariant with `--what-if` and check its own proof.
 The [CLI guide](https://angru.github.io/analint/cli/#inductive-safety-proofs)

@@ -15,6 +15,7 @@ from analint import (
     AlwaysHolds,
     Entity,
     Field,
+    Initial,
     Invariant,
     Reachable,
     Set,
@@ -164,6 +165,50 @@ def test_helper_must_hold_at_other_queries_roots(solver):
     assert rows["invariant:guarded"]["action"] == "cross"
 
 
+@pytest.mark.parametrize("focused", [False, True])
+def test_query_proofs_use_local_lemmas_despite_an_unrelated_root(solver, focused):
+    cross = Action(id="cross", pre=[Pair.y == 1], effect=[Set(Pair.x, 1)])
+    guarded = Unreachable(Pair.x == 1, id="guarded", given=[Pair()])
+    helper = AlwaysHolds(Pair.y == 0, id="frozen", initial=Initial(given=[Pair()]))
+    canonical = AlwaysHolds(Pair.x == 0, id="canonical")
+    other = Reachable(Pair.x == 1, id="other", given=[Pair(y=1)])
+    spec = Spec(
+        id="pair", name="Pair", actions=[cross], queries=[guarded, helper, canonical, other]
+    )
+    checks = ["guarded", "frozen", "canonical"] if focused else None
+    result = validate_spec(spec, checks=checks, prove=True)
+    assert result.verdict == "PASS"
+    assert {k: v["status"] for k, v in result.induction["properties"].items()} == {
+        "query:guarded": "proved",
+        "query:frozen": "proved",
+        "query:canonical": "proved",
+    }
+    alone = validate_spec(spec, checks=["guarded"], prove=True)
+    assert alone.induction["properties"]["query:guarded"]["action"] == "cross"
+
+
+def test_local_lemma_cannot_escape_to_another_query_or_invariant(solver):
+    cross = Action(id="cross", pre=[Pair.y == 1], effect=[Set(Pair.x, 1)])
+    spec = Spec(
+        id="pair",
+        name="Pair",
+        actions=[cross],
+        invariants=[Invariant(Pair.x == 0, id="all")],
+        queries=[
+            AlwaysHolds(Pair.y == 0, id="frozen"),
+            AlwaysHolds(Pair.x == 0, id="local"),
+            AlwaysHolds(Pair.x == 0, id="mixed", given_any=[[Pair()], [Pair(y=1)]]),
+            Unreachable(Pair.y == 1, id="bad", given_any=[[Pair()], [Pair(y=1)]]),
+        ],
+    )
+    result = validate_spec(spec, prove=True)
+    rows = result.induction["properties"]
+    assert rows["query:frozen"]["status"] == rows["query:local"]["status"] == "proved"
+    assert rows["query:mixed"]["action"] == rows["invariant:all"]["action"] == "cross"
+    assert rows["query:bad"]["root"] == "query:bad root 2"
+    assert result.verdict == "FAIL"
+
+
 def test_unsupported_text_writer_cannot_be_ignored(solver):
     class State(Entity):
         word: str = "ok"
@@ -282,7 +327,12 @@ def test_randomized_induction_never_proves_a_stock_counterexample(solver):
             actions=actions,
             queries=[
                 AlwaysHolds(Pair.x <= bound, id="upper"),
-                Unreachable(Pair.y < -bound, id="lower"),
+                Unreachable(Pair.y < -bound, id="lower", given=[Pair(y=rng.randint(-2, 2))]),
+                AlwaysHolds(
+                    Pair.x != 3,
+                    id="mixed",
+                    given_any=[[Pair()], [Pair(x=rng.randint(-2, 3), y=1)]],
+                ),
             ],
             invariants=[Invariant(Pair.x + Pair.y <= bound, id="sum")],
         )
@@ -291,6 +341,7 @@ def test_randomized_induction_never_proves_a_stock_counterexample(solver):
             status = {
                 "query:upper": exact.query_results[0].status,
                 "query:lower": exact.query_results[1].status,
+                "query:mixed": exact.query_results[2].status,
                 "invariant:sum": exact.invariant_results[0].status,
             }[key]
             assert status in ("PASS", "FAIL")

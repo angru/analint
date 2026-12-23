@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Induction now checks safety queries from their declared starts and only
+  shares lemmas valid for the target starts. Invariants retain their full
+  scope ([#257](https://github.com/angru/analint/issues/257)).
+
 ## [0.17.1] — 2026-12-23
 
 ### Changed

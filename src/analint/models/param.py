@@ -373,6 +373,16 @@ def _bound_actions(action: Action) -> dict[tuple, Action]:
     return memo[1]
 
 
+def _binding_owners(declarations: list[Action]) -> dict[int, Action]:
+    """Resolve existing instances by identity, even when families share a name."""
+    return {
+        id(bound): family
+        for family in declarations
+        if family.params
+        for bound in _bound_actions(family).values()
+    }
+
+
 def _where_holds(action: Action, binding: Binding) -> bool:
     if not action.where:
         return True

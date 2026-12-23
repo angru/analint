@@ -303,3 +303,44 @@ def test_mutate_uses_the_same_concrete_actions_and_replays_direct_binding(change
         probe = path.with_name("probe.py")
         probe.write_text(witness)
         check(path, "--what-if", str(probe), "--only", "probe")
+
+
+@pytest.mark.parametrize("changed", ["first", "second"])
+def test_disjoint_families_with_one_name_preserve_selection_and_witness(tmp_path, changed):
+    source = """
+from analint import Action, AlwaysHolds, Entity, Initial, Not, Param, Scenario, Set, Spec
+class Gate(Entity):
+    locked: bool = True
+    open: bool = False
+first_guard = Not(Gate.locked)
+second_guard = Not(Gate.locked)
+first = Action(id="fire", params=[Param("n", 1, 2)], pre=[first_guard], effect=[Set(Gate.open, True)])
+second = Action(id="fire", params=[Param("n", 3, 4)], pre=[second_guard], effect=[Set(Gate.open, True)])
+a = Scenario(given=[Gate(locked=False)], action=first.bind(n=1))
+b = Scenario(given=[Gate(locked=False)], action=second.bind(n=3))
+q = AlwaysHolds(Not(Gate.open))
+spec = Spec(id="s", name="S", initial=Initial(), actions=[first, second],
+            scenarios=[a, b], queries=[q])
+"""
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace(
+            f"{changed}_guard = Not(Gate.locked)", f"{changed}_guard = Gate.locked != True"
+        )
+    )
+    expected = [f"fire(n={n})" for n in ((1, 2) if changed == "first" else (3, 4))]
+    report = json.loads(check(path, "--strict", "--base", "HEAD", "-f", "json"))
+    assert report["never_fired_scope"]["actions"] == expected
+    assert report["queries"][0]["never_fired"] == {"canonical": expected}
+    result = CliRunner().invoke(
+        app, ["mutate", "-p", str(path), "--base", "HEAD", "--full", "-f", "json"]
+    )
+    assert result.exit_code == 0, result.exception
+    report = json.loads(result.output)
+    assert report["actions"] == expected
+    assert {row["source"]["id"] for row in report["review"]} == {f"spec.py:{changed}"}
+    witness = next(row["flow"]["python"] for row in report["review"] if "flow" in row)
+    assert f"{changed}.bind(" in witness
+    probe = path.with_name("probe.py")
+    probe.write_text(witness)
+    check(path, "--what-if", str(probe), "--only", "probe")

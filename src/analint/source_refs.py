@@ -10,6 +10,7 @@ from typing import TypedDict
 from analint.impact import SOURCE_LIMITATIONS, _Definition, _snapshot, _source_pair
 from analint.loader.python_loader import LoadError, _package_context, resolve_entry
 from analint.models.flow import step_action
+from analint.models.param import _binding_owners
 from analint.models.root import Spec
 
 
@@ -104,11 +105,10 @@ def _action_paths(
                 pending.append(user)
 
     # Join bound steps by object identity, exactly as model refs does.
-    families = {a.id: a for a in spec._declared_actions if a.params}
+    owners = _binding_owners(spec._declared_actions)
     by_action = {}
     for action in spec.actions:
-        # A binding registered on its own is itself the declaration.
-        declaration = declared.get(id(action)) or families.get(action.family, action)
+        declaration = owners.get(id(action), action)
         if id(declaration) in found:
             by_action[id(action)] = found[id(declaration)]
     for scenario in spec.scenarios:

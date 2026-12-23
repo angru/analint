@@ -16,6 +16,7 @@ from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
 from analint.models.entity import EntityMeta
 from analint.models.flow import Assert, Flow, Refused, step_action
+from analint.models.param import _binding_owners
 from analint.models.predicate import Not, _Eq
 from analint.models.quantifier import Present
 from analint.models.root import Spec
@@ -100,12 +101,10 @@ def _snippet(spec: Spec, bindings: dict, start: Flow | Scenario, flow: Flow) -> 
             return repr(value)
         return ref(value)
 
+    owners = _binding_owners(spec._declared_actions)
+
     def call(action: Action) -> str:
-        if not action.family or any(a is action for a in spec._declared_actions):
-            return ref(action)
-        family = next(
-            (a for a in spec._declared_actions if a.params and a.id == action.family), None
-        )
+        family = owners.get(id(action))
         if family is None or id(family) not in bindings:
             return ref(action)
         args = ", ".join(f"{k}={literal(v)}" for k, v in (action._bindings or {}).items())

@@ -138,7 +138,7 @@ def _declared_names(node: ast.stmt) -> list[str]:
 
 
 def _reads(
-    node: ast.stmt, module: Path, imports: dict[str, str]
+    node: ast.AST, module: Path, imports: dict[str, str]
 ) -> tuple[dict[str, set[int]], dict[str, set[str]]]:
     # Avoid attributing a parameter or comprehension binding to a module constant.
     local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)}
@@ -1026,19 +1026,23 @@ _VALUE_CALLS = {
 _DYNAMIC_EXPRESSIONS = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
+def _imported_dsl_name(snapshot: _Snapshot, owner: str, func: ast.expr) -> str:
+    spelling = ast.unparse(func)
+    external = snapshot.external_imports[owner.rpartition(":")[0]]
+    for alias, source in external.items():
+        if spelling == alias or spelling.startswith(alias + "."):
+            qualified = source + spelling[len(alias) :]
+            return qualified.rpartition(".")[2] if qualified.startswith("analint.") else ""
+    return _dsl_name(func)
+
+
 def _value_call(snapshot: _Snapshot, owner: str, func: ast.expr) -> bool:
     """Recognize value constructors, including explicitly imported DSL aliases."""
     target = _registration_target(snapshot, owner, func)
     if target is not None and target in snapshot.definitions:
         # A snapshot of a named Python class is also a directly written value.
         return isinstance(snapshot.definitions[target].node, ast.ClassDef)
-    spelling = ast.unparse(func)
-    external = snapshot.external_imports[owner.rpartition(":")[0]]
-    for alias, source in external.items():
-        if spelling == alias or spelling.startswith(alias + "."):
-            qualified = source + spelling[len(alias) :]
-            return qualified.startswith("analint.") and qualified.rpartition(".")[2] in _VALUE_CALLS
-    return _dsl_name(func) in _VALUE_CALLS
+    return _imported_dsl_name(snapshot, owner, func) in _VALUE_CALLS
 
 
 def _dependency_value(snapshot: _Snapshot, key: str) -> ast.expr | None:
@@ -1363,6 +1367,266 @@ def _membership_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
     return rows
 
 
+def _review_components(call: ast.Call, kind: str, fields: set[str]) -> dict[str, list[ast.expr]]:
+    """Keep written inputs separate even when another argument is unpacked."""
+    positional = _CHECK_POSITIONAL.get(kind, ())
+    components: dict[str, list[ast.expr]] = {}
+    for index, value in enumerate(call.args):
+        if index >= len(positional) or isinstance(value, ast.Starred):
+            components["declaration"] = call.args[index:]
+            break
+        if positional[index] in fields:
+            components[positional[index]] = [value]
+    for kw in call.keywords:
+        if kw.arg is None:
+            components.setdefault("declaration", []).append(kw.value)
+        elif kw.arg in fields:
+            components[kw.arg] = [kw.value]
+    return components
+
+
+def _review_source(snapshot: _Snapshot, key: str) -> tuple[list[ast.AST], bool]:
+    """Return local value/helper source, stopping at named model declarations."""
+    declaration = snapshot.definitions.get(key)
+    if declaration is None:
+        return [], False
+    node = declaration.node
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return [node], True
+    if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+        value = node.value
+        if isinstance(value, ast.Call) and _imported_dsl_name(snapshot, key, value.func) in (
+            *_CHECK_POSITIONAL,
+            "Contract",
+            "Scope",
+            "Lifecycle",
+            "Param",
+            "Bound",
+        ):
+            return [], False
+        return [value], isinstance(node, ast.Assign) and not all(
+            isinstance(target, ast.Name) for target in node.targets
+        )
+    return [], False
+
+
+def _opaque_reads(
+    snapshot: _Snapshot, owner: str, nodes: Sequence[ast.AST], opaque: bool
+) -> tuple[dict[str, tuple[str, bool]], list[str]]:
+    """Find source reads and the syntax at which static value comparison stops."""
+    if not nodes:
+        return {}, []
+    module = Path(owner.rpartition(":")[0])
+    imports = snapshot.definitions[owner].imports
+    references: dict[str, tuple[str, bool]] = {}
+    opaque_parts = []
+
+    def visit(node: ast.AST, uncertain: bool, allowed: set[str]) -> None:
+        kind = _imported_dsl_name(snapshot, owner, node.func) if isinstance(node, ast.Call) else ""
+        model = kind in (*_CHECK_POSITIONAL, "Contract")
+        generated = (
+            isinstance(node, (*_DYNAMIC_EXPRESSIONS, ast.Starred))
+            or (isinstance(node, ast.keyword) and node.arg is None)
+            or (isinstance(node, ast.Dict) and None in node.keys)
+            or (
+                isinstance(node, ast.Call)
+                and not model
+                and not _value_call(snapshot, owner, node.func)
+            )
+        )
+        if generated and not uncertain:
+            opaque_parts.append(_syntax(node))
+        uncertain = uncertain or generated
+        if isinstance(node, ast.Name | ast.Attribute):
+            target = _registration_target(snapshot, owner, node)
+            if target is not None and target in allowed:
+                spelling = ast.unparse(node)
+                previous = references.get(spelling)
+                references[spelling] = (target, uncertain or bool(previous and previous[1]))
+                return
+        children: Iterator[ast.AST] | list[ast.AST]
+        if isinstance(node, ast.Call):
+            if model:
+                fields = set(_check_defaults(kind)) if kind in _CHECK_POSITIONAL else set()
+                if kind in ("Spec", "Contract"):
+                    fields.update(_MEMBERSHIP_KINDS)
+                for component, values in _review_components(node, kind, fields).items():
+                    for value in values:
+                        visit(value, uncertain or component == "declaration", allowed)
+                return
+            children = [*node.args, *node.keywords]
+            if generated:
+                children = [node.func, *children]
+        else:
+            children = ast.iter_child_nodes(node)
+        for child in children:
+            visit(child, uncertain, allowed)
+
+    for node in nodes:
+        reads, _ = _reads(node, module, imports)
+        visit(node, opaque, set(reads))
+    return references, sorted(opaque_parts)
+
+
+def _opaque_pairs(
+    old: dict[str, tuple[str, bool]], new: dict[str, tuple[str, bool]]
+) -> Iterator[tuple[str, str, bool]]:
+    shared = old.keys() & new.keys()
+    pairs: dict[tuple[str, str], bool] = {}
+    for name in shared:
+        left, old_opaque = old[name]
+        right, new_opaque = new[name]
+        pairs[left, right] = pairs.get((left, right), False) or old_opaque or new_opaque
+    # Also retain a dependency whose spelling changed, as in an import alias rename.
+    old_targets = {key for key, _ in old.values()} - {old[n][0] for n in shared}
+    new_targets = {key for key, _ in new.values()} - {new[n][0] for n in shared}
+    opaque_targets = {key for key, opaque in (*old.values(), *new.values()) if opaque}
+    for key in old_targets & new_targets:
+        pairs[key, key] = key in opaque_targets
+    for (left, right), opaque in sorted(pairs.items()):
+        yield left, right, opaque
+
+
+def _opaque_dependency_changes(
+    before: _Snapshot,
+    after: _Snapshot,
+    old_owner: str,
+    new_owner: str,
+    previous: Sequence[ast.AST],
+    current: Sequence[ast.AST],
+    opaque: bool,
+) -> Iterator[dict]:
+    old_reads, _ = _opaque_reads(before, old_owner, previous, opaque)
+    new_reads, _ = _opaque_reads(after, new_owner, current, opaque)
+    pending = deque(
+        (left, right, uncertain, [])
+        for left, right, uncertain in _opaque_pairs(old_reads, new_reads)
+    )
+    visited: set[tuple[str, str, bool]] = set()
+    reported: set[tuple[str, str]] = set()
+    while pending:
+        left, right, uncertain, chain = pending.popleft()
+        if (left, right, uncertain) in visited:
+            continue
+        visited.add((left, right, uncertain))
+        old_nodes, old_opaque = _review_source(before, left)
+        new_nodes, new_opaque = _review_source(after, right)
+        if not old_nodes and not new_nodes:
+            continue
+        uncertain = uncertain or old_opaque or new_opaque
+        old, new = before.definitions.get(left), after.definitions.get(right)
+        # Include already tracked literal edits on opaque paths. Module-level
+        # loops have their own review and remain outside this traversal.
+        old_edits = [edit for edit in old.edits if not isinstance(edit, ast.For)] if old else []
+        new_edits = [edit for edit in new.edits if not isinstance(edit, ast.For)] if new else []
+        if uncertain:
+            old_nodes.extend(old_edits)
+            new_nodes.extend(new_edits)
+        old_reads, old_parts = _opaque_reads(before, left, old_nodes, uncertain)
+        new_reads, new_parts = _opaque_reads(after, right, new_nodes, uncertain)
+        next_chain = [*chain, {"before": left, "after": right}]
+        pending.extend(
+            (a, b, dynamic, next_chain) for a, b, dynamic in _opaque_pairs(old_reads, new_reads)
+        )
+        # A mixed literal may contain an unchanged opaque input alongside
+        # edited static assertions. Compare only the opaque regions there.
+        changed = (
+            left != right
+            or _syntax(old.node if old else None) != _syntax(new.node if new else None)
+            or [_syntax(edit) for edit in old_edits] != [_syntax(edit) for edit in new_edits]
+            if uncertain
+            else old_parts != new_parts or (left != right and bool(old_parts or new_parts))
+        )
+        if changed and (left, right) not in reported:
+            reported.add((left, right))
+            yield {
+                "classification": "review",
+                "reason": "opaque_dependency",
+                "before": _opaque_evidence(left, old, old_edits),
+                "after": _opaque_evidence(right, new, new_edits),
+                "chain": chain,
+            }
+
+
+def _opaque_evidence(
+    key: str, definition: _Definition | None, edits: list[ast.stmt]
+) -> dict | None:
+    if definition is None:
+        return None
+    return {
+        "key": key,
+        **(_evidence(definition.node) or {}),
+        **({"edits": [_evidence(edit) for edit in edits]} if edits else {}),
+    }
+
+
+def _unresolved_check_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    rows = []
+
+    def compare(
+        old_owner: str,
+        new_owner: str,
+        old: ast.Call,
+        new: ast.Call,
+        fields: set[str],
+        *,
+        registration: bool = False,
+        unpacking: bool = True,
+    ) -> None:
+        kind = _dsl_name(old.func)
+        previous = _review_components(old, kind, fields)
+        current = _review_components(new, kind, fields)
+        arguments = _check_arguments(old) if kind in _CHECK_POSITIONAL else {}
+        identity = _check_identity(old_owner, old, arguments)
+        for component in sorted(previous.keys() & current.keys()):
+            if component == "declaration" and not unpacking:
+                continue
+            rows.extend(
+                {**identity, "component": component, **change}
+                for change in _opaque_dependency_changes(
+                    before,
+                    after,
+                    old_owner,
+                    new_owner,
+                    previous[component],
+                    current[component],
+                    registration or component == "declaration",
+                )
+            )
+
+    for key in sorted(before.definitions.keys() & after.definitions.keys()):
+        old = _check_call(key, before.definitions[key])
+        new = _check_call(key, after.definitions[key])
+        if old is not None and new is not None and _dsl_name(old.func) == _dsl_name(new.func):
+            compare(key, key, old, new, set(_check_defaults(_dsl_name(old.func))))
+
+    previous, current = _composed_membership(before), _composed_membership(after)
+    if previous is not None and current is not None:
+        owners = set()
+        for slot in sorted(previous.keys() & current.keys()):
+            old_reg, new_reg = previous[slot], current[slot]
+            if not old_reg.evidence or not new_reg.evidence:
+                continue
+            owners.add((old_reg.evidence["owner"], new_reg.evidence["owner"]))
+        for old_owner, new_owner in sorted(owners):
+            old = _named_call(old_owner, before.definitions[old_owner])
+            new = _named_call(new_owner, after.definitions[new_owner])
+            assert old is not None and new is not None
+            fields = set(_MEMBERSHIP_KINDS)
+            if _dsl_name(old.func) == "Contract":
+                fields.remove("imports")
+            compare(
+                old_owner,
+                new_owner,
+                old,
+                new,
+                fields,
+                registration=True,
+                unpacking=_dsl_name(old.func) == "Contract" or old_owner != new_owner,
+            )
+    return rows
+
+
 def _statement_changes(
     before: dict[str, list[ast.stmt]], after: dict[str, list[ast.stmt]]
 ) -> list[dict]:
@@ -1530,6 +1794,7 @@ def impact(base: str, path: Path) -> dict:
         inventory = changed_checks(before, after)
         dependency_review = _check_dependency_review(before, after)
         membership = _membership_review(before, after)
+        unresolved = _unresolved_check_review(before, after)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
     return {
@@ -1545,6 +1810,8 @@ def impact(base: str, path: Path) -> dict:
             "Membership review covers one explicit Spec and its directly imported Contracts.",
             "Check dependency review follows retained chains of simple module-level values."
             " Generated expressions, model declarations and opaque unpackings remain outside its scope.",
+            "Unresolved check review follows local source dependencies behind opaque inputs."
+            " It does not evaluate helpers or generated membership.",
             "Review candidates do not prove a behavior change.",
         ],
         "loop_review": _loop_review(before, after),
@@ -1552,5 +1819,6 @@ def impact(base: str, path: Path) -> dict:
         "changed_checks": inventory,
         "check_dependency_review": dependency_review,
         "membership_review": membership,
+        "unresolved_check_review": unresolved,
         **_changes(before.definitions, after.definitions),
     }

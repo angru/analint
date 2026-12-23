@@ -2143,3 +2143,259 @@ def test_membership_deleted_declaration_has_independent_change_row(membership_sp
     assert report["membership_review"] == [
         _membership_row("scenarios", "extra", "extra", "spec.py:root", 3, "extra")
     ]
+
+
+@pytest.mark.parametrize(
+    "expression,chain",
+    [
+        ("make_rule()", []),
+        ("p", ["p"]),
+        ("forwarded", ["forwarded", "p"]),
+    ],
+)
+def test_unresolved_check_helper_body(spec, expression, chain):
+    source = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "def make_rule():\n"
+        "    return Box.n > 0\n"
+        "p = make_rule()\n"
+        "forwarded = p\n"
+        f"safe = Invariant({expression}, id='safety')\n"
+    )
+    report = _guards(
+        spec, source, source.replace("before-executed", "after-executed").replace("> 0", ">= 0")
+    )
+    assert report["changed_checks"] == report["check_dependency_review"] == []
+    assert report["unresolved_check_review"] == [
+        {
+            **_check_row(
+                "safe",
+                "invariant",
+                "expression",
+                "review",
+                {
+                    "key": "book/actions.py:make_rule",
+                    **_at("def make_rule():\n    return Box.n > 0", 3),
+                },
+                {
+                    "key": "book/actions.py:make_rule",
+                    **_at("def make_rule():\n    return Box.n >= 0", 3),
+                },
+                check_id="safety",
+            ),
+            "reason": "opaque_dependency",
+            "chain": _chain(*(f"book/actions.py:{name}" for name in chain)),
+        }
+    ]
+    assert report == impact("HEAD", spec)
+    for marker in ("before-executed", "after-executed", "executed"):
+        assert not (spec / marker).exists()
+
+
+@pytest.mark.parametrize("contract", [False, True])
+def test_unresolved_generated_registrations(spec, contract):
+    (spec / "actions.py").write_text(
+        "from analint import Scenario\n"
+        "def make_cases():\n"
+        "    return [Scenario(expected=Expect.FAIL)]\n"
+        "cases = make_cases()\n"
+    )
+    (spec / "contracts.py").write_text(
+        "from .actions import cases\n"
+        "public = Contract(scenarios=cases)\n"
+        "unused = Contract(scenarios=cases)\n"
+    )
+    source = (
+        "from .contracts import public\nmodel = Spec(imports=[public])\n"
+        if contract
+        else "from .actions import cases\nmodel = Spec(scenarios=cases)\n"
+    )
+    entry = _membership_base(spec, source)
+    actions = spec / "actions.py"
+    actions.write_text(actions.read_text().replace("Expect.FAIL", "Expect.PASS"))
+    report = _cli(spec)
+    assert report["changed_checks"] == report["check_dependency_review"] == []
+    assert report["membership_review"] == []
+    [row] = report["unresolved_check_review"]
+    assert row["key"] == ("book/contracts.py:public" if contract else "book/spec.py:model")
+    assert row["component"] == "scenarios"
+    assert row["classification"] == "review"
+    assert row["chain"] == _chain("book/actions.py:cases")
+    assert row["before"] == {
+        "key": "book/actions.py:make_cases",
+        **_at("def make_cases():\n    return [Scenario(expected=Expect.FAIL)]", 2),
+    }
+    assert row["after"] == {
+        "key": "book/actions.py:make_cases",
+        **_at("def make_cases():\n    return [Scenario(expected=Expect.PASS)]", 2),
+    }
+    assert report == impact("HEAD", entry)
+
+
+def test_unresolved_imported_inputs_cycles_and_generated_assertions(spec):
+    (spec / "domain.py").write_text("LIMIT = 5\n")
+    (spec / "helpers.py").write_text(
+        "from . import domain as rules\n"
+        "def make_rule(): return Box.n >= rules.LIMIT\n"
+        "def other(): return make_rule()\n"
+        "def cycle(): return [cycle(), other(), make_rule()]\n"
+    )
+    (spec / "actions.py").write_text(
+        "from .helpers import cycle, make_rule\n"
+        "LIMIT = 100\n"
+        "generated = [make_rule() for LIMIT in range(2)]\n"
+        "case = Scenario(then=[*generated, *cycle(), make_rule(), make_rule()])\n"
+        "safe = Invariant(make_rule())\n"
+    )
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "generated assertions", "--no-gpg-sign")
+    (spec / "domain.py").write_text("# moved\nLIMIT = 4\n")
+    report = _cli(spec)
+    assert report["changed_checks"] == report["check_dependency_review"] == []
+    rows = report["unresolved_check_review"]
+    assert [(row["id"], row["component"]) for row in rows] == [
+        ("case", "then"),
+        ("safe", "expression"),
+    ]
+    for row in rows:
+        assert row["chain"] == _chain("book/helpers.py:make_rule")
+        assert row["before"] == {"key": "book/domain.py:LIMIT", **_at("LIMIT = 5", 1)}
+        assert row["after"] == {"key": "book/domain.py:LIMIT", **_at("LIMIT = 4", 2)}
+        assert row["classification"] == "review"
+    assert report == impact("HEAD", spec)
+
+
+def test_unresolved_generated_assertion_list_inputs(spec):
+    source = (
+        "limits = [1, 2]\n"
+        "generated = [Box.n >= limit for limit in limits]\n"
+        "case = Scenario(then=generated)\n"
+    )
+    report = _guards(spec, source, source.replace("[1, 2]", "[1]"))
+    [row] = report["unresolved_check_review"]
+    assert row["component"] == "then"
+    assert row["chain"] == _chain("book/actions.py:generated")
+    assert row["before"] == {"key": "book/actions.py:limits", **_at("limits = [1, 2]", 1)}
+    assert row["after"] == {"key": "book/actions.py:limits", **_at("limits = [1]", 1)}
+    assert row["classification"] == "review"
+
+
+def test_unresolved_helper_input_rebinding(spec):
+    (spec / "domain.py").write_text("LIMIT = 5\n")
+    (spec / "other.py").write_text("LIMIT = 5\n")
+    helpers = spec / "helpers.py"
+    helpers.write_text("from .domain import LIMIT as limit\ndef rule(): return Box.n > limit\n")
+    (spec / "actions.py").write_text("from .helpers import rule\nsafe = Invariant(rule())\n")
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "helper import", "--no-gpg-sign")
+    helpers.write_text(helpers.read_text().replace(".domain", ".other"))
+    [row] = _cli(spec)["unresolved_check_review"]
+    assert row["chain"] == _chain("book/helpers.py:rule")
+    assert row["before"] == {"key": "book/domain.py:LIMIT", **_at("LIMIT = 5", 1)}
+    assert row["after"] == {"key": "book/other.py:LIMIT", **_at("LIMIT = 5", 1)}
+
+
+def test_unresolved_starred_list_tracked_edit(spec):
+    source = (
+        "assertions = [Box.n > 0]\n"
+        "assertions.append(Box.n < 2)\n"
+        "case = Scenario(then=[*assertions])\n"
+    )
+    [row] = _guards(spec, source, source.replace("append(Box.n < 2)", "pop()"))[
+        "unresolved_check_review"
+    ]
+    assert row["component"] == "then"
+    assert row["classification"] == "review"
+    assert row["before"]["edits"] == [_at("assertions.append(Box.n < 2)", 2)]
+    assert row["after"]["edits"] == [_at("assertions.pop()", 2)]
+
+
+def test_unresolved_explicit_action_checks_are_independent(spec):
+    source = (
+        "def rule(): return Box.n > 0\n"
+        "def other(): return Box.n < 2\n"
+        "options = {}\n"
+        "act = Action(post=[rule()], ensures=[other()], pre=[other()], **options)\n"
+        "case = Scenario(action=act)\n"
+        "journey = Flow([], [Refused(act)])\n"
+    )
+    rows = _guards(spec, source, source.replace("return Box.n > 0", "return Box.n >= 0"))[
+        "unresolved_check_review"
+    ]
+    assert [(row["id"], row["component"]) for row in rows] == [("act", "post")]
+
+
+def test_unresolved_unpacking_and_explicit_components(spec):
+    source = (
+        "class Box(Entity): n: int\n"
+        "defaults = {'n': 1}\n"
+        "def make_options(): return {'expected': Expect.FAIL}\n"
+        "options = make_options()\n"
+        "fixtures = [Box(**defaults)]\n"
+        "case = Scenario(given=[Box(**defaults)], **options)\n"
+        "query = Reachable(True, given=fixtures)\n"
+        "assertions = [Box.n > 0]\n"
+        "safe = Invariant(*assertions)\n"
+    )
+    report = _guards(
+        spec,
+        source,
+        source.replace("'n': 1", "'n': 2")
+        .replace("Expect.FAIL", "Expect.PASS")
+        .replace("Box.n > 0", "Box.n >= 0"),
+    )
+    rows = report["unresolved_check_review"]
+    assert [(row["id"], row["component"], row["after"]["key"]) for row in rows] == [
+        ("case", "declaration", "book/actions.py:make_options"),
+        ("case", "given", "book/actions.py:defaults"),
+        ("query", "given", "book/actions.py:defaults"),
+        ("safe", "declaration", "book/actions.py:assertions"),
+    ]
+    assert rows[0]["chain"] == _chain("book/actions.py:options")
+    assert rows[2]["chain"] == _chain("book/actions.py:fixtures")
+    assert all(row["classification"] == "review" for row in rows)
+
+
+def test_unresolved_registration_options_review_once(spec):
+    source = (
+        "def options(): return {'scenarios': []}\n"
+        "api = Contract(**options())\n"
+        "model = Spec(imports=[api], **options())\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(source.replace("'scenarios': []", "'scenarios': [example]"))
+    rows = _cli(spec)["unresolved_check_review"]
+    assert [(row["key"], row["component"]) for row in rows] == [
+        ("book/spec.py:model", "declaration"),
+        ("book/spec.py:api", "declaration"),
+    ]
+
+
+def test_unresolved_review_ignores_static_additions_and_unrelated_edits(spec):
+    source = (
+        "from analint import Action as MakeAction\n"
+        "def unused(): return 1\n"
+        "def label(): return 'old'\n"
+        "def make_rule(): return Box.n > 0\n"
+        "p = Box.n > 0\n"
+        "q = Box.n > 1\n"
+        "checks = [p, make_rule()]\n"
+        "act = MakeAction(pre=[p])\n"
+        "act_alias = act\n"
+        "case = Scenario(action=act_alias, then=checks, name=label())\n"
+        "steps = [act_alias, Refused(act)]\n"
+        "journey = Flow([], [*steps, Assert(p)])\n"
+        "safe = Invariant(make_rule(), label=label())\n"
+    )
+    report = _guards(
+        spec,
+        source,
+        "# moved\n"
+        + source.replace("return 1", "return 2")
+        .replace("'old'", "'new'")
+        .replace("return Box.n > 0", "return ( Box.n > 0 )")
+        .replace("checks = [p, make_rule()]", "checks = [q, make_rule(), p]")
+        .replace("pre=[p]", "pre=[q]"),
+    )
+    assert report["unresolved_check_review"] == []

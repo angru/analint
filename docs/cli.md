@@ -1215,6 +1215,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
 | `check_dependency_review` | Review candidates for edits to named values retained in the checked components of matched declarations, including chains of value definitions. |
 | `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
+| `unresolved_check_review` | Changed local source dependencies behind opaque check inputs or registrations, including helper bodies and generated values. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1346,6 +1347,34 @@ declarations (including imported constructor aliases), functions,
 comprehensions, generated declarations and opaque argument unpackings.
 These candidates describe source edits. Semantic weakening
 requires analysis of the model.
+
+`unresolved_check_review` follows retained local source reads through helper
+functions, assignments, comprehensions and unpacked values. For example
+`safe = Invariant(make_rule())`, or an invariant referring to a named value
+returned by that helper, receives a review candidate when the helper body or
+a local constant it reads changes. The same applies to generated assertions,
+fixtures such as `Box(**defaults)`, and constructor argument unpackings.
+Each checked component is inspected independently, including explicit
+arguments alongside unpacked arguments. The consumer scope is the same
+matched named declarations as in `check_dependency_review`.
+
+The array also covers opaque inputs to the explicit registration fields
+described below, including `Spec.imports` and the lists on directly imported
+contracts. Each row gives the consumer's declaration `key`, `kind`, `id`,
+and `component` (registration field or checked input, or `declaration`
+when argument unpacking obscures the field). The classification is always
+`review`, with `reason: "opaque_dependency"`. The `before` and `after`
+evidence gives the edited source declaration's key, expression and line
+where available. A `chain` lists intermediate declaration keys in both
+revisions from the consumer towards the edited source. Repeated reads and
+cycles are deduplicated within each component.
+
+The traversal resolves explicit local imports in each defining module. It
+ignores explicitly supplied metadata and stops at named model declarations,
+including action references in scenarios and flows. Unchanged opaque inputs
+and formatting changes alone produce no candidate. Helper results, arbitrary
+runtime membership, general constructor alias resolution and top-level loop
+analysis remain outside the scope of this inventory.
 
 `membership_review` compares explicit registration when each snapshot contains
 one identifiable top-level `Spec` declaration. It joins the root's

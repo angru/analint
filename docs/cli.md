@@ -22,7 +22,7 @@ and verification. Each invocation sees the current spec declarations.
 | Option | Meaning |
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
-| `--base REV` | Filter only `never_fired` notes to actions affected by changes since a local Git commit |
+| `--base REV` | Focus `never_fired` notes on actions affected by changes since a local Git commit, retaining other gaps separately |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -443,18 +443,30 @@ succeeded. Use a multi-step flow with the relevant inputs to test the change.
 
 For a rule change, run `analint check . --base main -f json`. This still
 runs the full requested selection, with the same verdict and lock behavior.
-Only `never_fired` lists are filtered. Each list retains its original root
-set and empty lists disappear. The terminal names short lists next to each
-property and summarizes longer lists once across all checks. JSON includes
+For each property, `never_fired` contains gaps for the selected action IDs
+and `never_fired_outside_scope` retains all other gaps. Both full and compact
+JSON retain the original root groups and omit empty lists and objects.
+Together the two groups contain all the firing evidence from an unfiltered
+check. The terminal names short focused lists next to each property and
+summarizes longer lists across checks. JSON includes
 `never_fired_scope.base` (resolved commit) and `never_fired_scope.actions`
 (concrete IDs considered, including parameter bindings).
 
 The comparison follows the same local source declarations as `impact` and
 the registered consumers of shared rules as in `refs --actions`. It reads Git
-objects without executing the base or running its checks. An existing gap
-can appear again. Source paths can include unchanged behavior and miss
-dynamic declarations, loops or separate `--what-if` files. Compare the scope
-with the diff and rerun without `--base` for all notes.
+objects without executing the base or running its checks, and ignores
+formatting, comments and line shifts. A gap can predate
+the change; an unchanged downstream action can also stop firing because an
+earlier action or exploration limit changed. Source paths can include
+unchanged behavior and miss registration changes, dynamic declarations,
+loops, downstream actions or separate `--what-if` files. Compare the scope
+with the diff and review both groups. If the comparison detects syntax edits
+but selects no registered actions, the terminal and optional JSON
+`never_fired_scope_note` report the unresolved selection, even without gaps.
+With edits, the terminal previews short outside lists or counts distinct
+outside IDs across checks with a JSON pointer. For a comparison with no
+detected edits, it only counts outside IDs, if any. These are informational
+notes and do not affect the verdict or `--strict`.
 
 ### Limit elapsed time
 

@@ -141,6 +141,7 @@ class PreparedModel:
     structural_findings: list[Finding]
     memo: ModelMemo = field(default_factory=ModelMemo, repr=False, compare=False)
     never_fired_scope: dict | None = None
+    never_fired_scope_note: str | None = None
 
     @property
     def has_structural_errors(self) -> bool:
@@ -220,10 +221,14 @@ def validate(
         from analint.source_refs import affected_actions
 
         try:
-            commit, ids = affected_actions(base, path, prepared.spec, prepared.modules)
+            commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
             raise SelectionError(f"--base: {exc}") from exc
         prepared.never_fired_scope = {"base": commit, "actions": ids}
+        if edited and not ids:
+            prepared.never_fired_scope_note = (
+                "The source comparison could not link edits to registered actions."
+            )
     return _validate_prepared(
         prepared,
         prove=prove,
@@ -455,6 +460,7 @@ def _run_checks(
         spec_id=spec.id,
         spec_name=spec.name,
         never_fired_scope=prepared.never_fired_scope,
+        never_fired_scope_note=prepared.never_fired_scope_note,
         limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
         state_limits=len(spec.explore_states),
         load_errors=[str(e) for e in load_errors],

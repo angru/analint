@@ -92,7 +92,7 @@ def check(
         OutputFormat.terminal, "--format", "-f", help="Output format: terminal or json"
     ),
     base: str | None = typer.Option(
-        None, "--base", help="Limit never_fired notes to actions affected since a Git revision."
+        None, "--base", help="Focus never_fired notes on actions affected since a Git revision."
     ),
     checks: list[str] | None = typer.Option(
         None,

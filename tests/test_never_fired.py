@@ -137,6 +137,36 @@ def baseline(tmp_path, source=MODEL):
     return path, git("rev-parse", "HEAD")
 
 
+def assert_partition(plain, focused):
+    for key in ("verdict", "passed", "summary", "structural", "exploration", "selection"):
+        assert focused.get(key) == plain.get(key)
+    for kind in ("queries", "invariants"):
+        assert [row["id"] for row in focused[kind]] == [row["id"] for row in plain[kind]]
+        for original, row in zip(plain[kind], focused[kind], strict=True):
+            for key in (
+                "status",
+                "states_explored",
+                "trace",
+                "findings",
+                "backend",
+                "slice",
+                "exploration_limited",
+            ):
+                assert row.get(key) == original.get(key)
+            actual = original.get("never_fired", {})
+            inside = row.get("never_fired", {})
+            outside = row.get("never_fired_outside_scope", {})
+            assert "never_fired_outside_scope" not in original
+            assert actual.keys() == inside.keys() | outside.keys()
+            selected = focused["never_fired_scope"]["actions"]
+            for root, ids in actual.items():
+                assert inside.get(root, []) == [name for name in ids if name in selected]
+                assert outside.get(root, []) == [name for name in ids if name not in selected]
+            for key in ("never_fired", "never_fired_outside_scope"):
+                if key in row:
+                    assert row[key] and all(row[key].values())
+
+
 @pytest.mark.parametrize("flags", [("--no-fast",), ("--fast", "--compact")])
 def test_base_filters_only_notes_and_keeps_real_ids(tmp_path, flags):
     path, commit = baseline(tmp_path)
@@ -154,7 +184,7 @@ example = Flow""",
     assert report["queries"][0]["never_fired"] == {"canonical": ["extra", "reverse"]}
     assert report["verdict"] == "PASS"
     assert "never fired (canonical): extra, reverse" in check(path, "--base", "HEAD")
-    assert report["selection"] == json.loads(check(path, *args))["selection"]
+    assert_partition(json.loads(check(path, *args)), report)
 
 
 def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
@@ -172,6 +202,8 @@ def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
     clean = json.loads(check(path, *args))
     assert clean["never_fired_scope"]["actions"] == []
     assert all("never_fired" not in x for x in clean["queries"] + clean["invariants"])
+    assert "never_fired_scope_note" not in clean
+    assert_partition(plain, clean)
     # Each CLI process loads a fresh entry.
     (tmp_path / "edit").mkdir()
     path, _ = baseline(tmp_path / "edit", source)
@@ -179,8 +211,193 @@ def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
     report = json.loads(check(path, *args))
     assert report["invariants"][0]["never_fired"] == {"canonical": ["refund"]}
     assert "never_fired" not in report["queries"][0]
+    assert report["queries"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
+    assert report["invariants"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
+    assert_partition(json.loads(check(path, "-f", "json")), report)
     assert "never fired (canonical): refund" in check(path, "--base", "main")
     assert "never fired (query:safe): close" in check(path)
+
+
+ORDER_MODEL = """
+from analint import (Action, AlwaysHolds, And, Entity, Implies, Invariant,
+                     Not, Scenario, Set, Spec)
+
+class Order(Entity):
+    open: bool = False
+    approved: bool = False
+    paid: bool = False
+
+start = Action(pre=[Not(Order.open)], effect=[Set(Order.open, True)])
+approve = Action(pre=[Order.open], effect=[Set(Order.approved, True)])
+pay = Action(pre=[Order.approved, Not(Order.paid)], effect=[Set(Order.paid, True)])
+safe = AlwaysHolds(Implies(Order.paid, Order.approved))
+invariant = Invariant(Implies(Order.paid, And(Order.approved, Order.open)))
+start_example = Scenario(action=start, given=[Order()])
+approve_example = Scenario(action=approve, given=[Order(open=True, approved=True, paid=True)])
+pay_example = Scenario(action=pay, given=[Order(open=True, approved=True)])
+spec = Spec(id="orders", name="Orders", actions=[start, approve, pay],
+            queries=[safe], invariants=[invariant],
+            scenarios=[start_example, approve_example, pay_example])
+"""
+
+LIMITED_ORDER = ORDER_MODEL.replace(
+    "queries=[safe]", "explore_states=[Not(Order.approved)], queries=[safe]"
+)
+APPROVE = "approve = Action(pre=[Order.open], effect=[Set(Order.approved, True)])"
+
+
+@pytest.mark.parametrize("engine", ["--no-fast", "--fast"])
+@pytest.mark.parametrize("compact", [[], ["--compact"]])
+def test_base_preserves_gaps_from_changed_state_limits(tmp_path, engine, compact):
+    path, commit = baseline(tmp_path, ORDER_MODEL)
+    path.write_text(LIMITED_ORDER)
+    args = (engine, *compact, "-f", "json", "--strict")
+    plain = json.loads(check(path, *args))
+    lock = path.with_name("analint.lock")
+    before = lock.read_bytes() if engine == "--fast" else None
+    report = json.loads(check(path, *args, "--base", "HEAD"))
+    assert report["verdict"] == "PASS"
+    assert report["never_fired_scope"] == {"base": commit, "actions": []}
+    assert "could not link edits to registered actions" in report["never_fired_scope_note"]
+    for kind in ("queries", "invariants"):
+        assert plain[kind][0]["never_fired"] == {"canonical": ["approve", "pay"]}
+        assert report[kind][0]["never_fired_outside_scope"] == plain[kind][0]["never_fired"]
+    assert_partition(plain, report)
+    if engine == "--fast":
+        assert lock.read_bytes() == before
+        args = ("--locked", *compact, "-f", "json", "--strict", "--only", "safe")
+        assert_partition(
+            json.loads(check(path, *args)), json.loads(check(path, *args, "--base", "HEAD"))
+        )
+        assert lock.read_bytes() == before
+    else:
+        assert not lock.exists()
+    terminal = " ".join(check(path, engine, "--base", "HEAD", "--strict").split())
+    assert "could not link edits to registered actions" in terminal
+    assert "Never fired outside scope: approve, pay" in terminal
+    assert "gaps can predate the change" in terminal
+
+
+@pytest.mark.parametrize("engine", ["--no-fast", "--fast"])
+@pytest.mark.parametrize("change", ["registration", "guard", "loop", "if", "factory"])
+def test_base_preserves_downstream_and_dynamically_registered_gaps(tmp_path, engine, change):
+    source = ORDER_MODEL
+    selected = ["approve"] if change == "guard" else []
+    if change == "registration":
+        source = LIMITED_ORDER.replace("actions=[start, approve, pay]", "actions=[start, pay]")
+        source = source.replace(
+            "start_example, approve_example, pay_example", "start_example, pay_example"
+        )
+        edited = LIMITED_ORDER
+    else:
+        if change == "loop":
+            source = source.replace(APPROVE, "for name in ['approve']:\n    " + APPROVE)
+        elif change == "if":
+            source = source.replace(APPROVE, "if True:\n    " + APPROVE)
+        elif change == "factory":
+            source = source.replace(
+                APPROVE,
+                "def make_approve():\n    return "
+                + APPROVE.replace("approve = Action(", 'Action(id="approve", '),
+            ).replace("actions=[start, approve, pay]", "actions=[start, make_approve(), pay]")
+            source = source.replace(
+                "approve_example = Scenario(action=approve, given=[Order(open=True, approved=True, paid=True)])\n",
+                "",
+            ).replace("start_example, approve_example, pay_example", "start_example, pay_example")
+        edited = source.replace("pre=[Order.open]", "pre=[Order.open, Order.paid]")
+    path, commit = baseline(tmp_path, source)
+    path.write_text(edited)
+    args = (engine, "-f", "json")
+    plain = json.loads(check(path, *args))
+    report = json.loads(check(path, *args, "--base", "HEAD"))
+    assert report["verdict"] == "PASS"
+    assert report["never_fired_scope"] == {"base": commit, "actions": selected}
+    assert ("never_fired_scope_note" in report) == (not selected)
+    for kind in ("queries", "invariants"):
+        assert plain[kind][0]["never_fired"] == {"canonical": ["approve", "pay"]}
+    assert_partition(plain, report)
+    strict_code = 1 if change == "factory" else 0
+    assert_partition(
+        json.loads(check(path, *args, "--strict", code=strict_code)),
+        json.loads(check(path, *args, "--strict", "--base", "HEAD", code=strict_code)),
+    )
+    terminal = " ".join(check(path, engine, "--base", "HEAD").split())
+    if selected:
+        assert "never fired (canonical): approve" in terminal
+        assert "Never fired outside scope: pay" in terminal
+    else:
+        assert "could not link edits to registered actions" in terminal
+        assert "Never fired outside scope: approve, pay" in terminal
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "statement"])
+def test_base_discloses_unlinked_edits_even_without_gaps(tmp_path, change):
+    source = ORDER_MODEL
+    edited = source
+    if change == "added":
+        edited += "\nlocal_note = 1\n"
+    elif change == "removed":
+        source += "\nlocal_note = 1\n"
+    else:
+        source += "\nif True:\n    local_note = 1\n"
+        edited += "\nif True:\n    local_note = 2\n"
+    path, _ = baseline(tmp_path, source)
+    path.write_text(edited)
+    for compact in ([], ["--compact"]):
+        args = ("--strict", "-f", "json", *compact)
+        report = json.loads(check(path, *args, "--base", "HEAD"))
+        assert report["never_fired_scope"]["actions"] == []
+        assert "could not link edits to registered actions" in report["never_fired_scope_note"]
+        assert_partition(json.loads(check(path, *args)), report)
+        assert all(
+            "never_fired_outside_scope" not in row
+            for row in report["queries"] + report["invariants"]
+        )
+    terminal = " ".join(check(path, "--base", "HEAD", "--strict").split())
+    assert "could not link edits to registered actions" in terminal
+    assert "Never fired outside scope:" not in terminal
+
+
+@pytest.mark.parametrize("comment_only", [False, True])
+def test_base_clean_source_comparison_reports_neutral_distinct_count(tmp_path, comment_only):
+    path, _ = baseline(tmp_path, LIMITED_ORDER)
+    if comment_only:
+        path.write_text(
+            "# A comment shifts every line\n"
+            + LIMITED_ORDER.replace("Order.open]", "Order.open  ]")
+        )
+    args = ("--strict", "-f", "json")
+    report = json.loads(check(path, *args, "--base", "HEAD"))
+    assert report["never_fired_scope"]["actions"] == []
+    assert "never_fired_scope_note" not in report
+    assert_partition(json.loads(check(path, *args)), report)
+    terminal = " ".join(check(path, "--base", "HEAD", "--strict").split())
+    assert terminal.count("Never fired outside scope: 2 distinct action IDs") == 1
+    assert "never_fired_outside_scope in JSON" in terminal
+    assert "could not link" not in terminal and "gaps can predate" not in terminal
+
+
+def test_base_preserves_suppression_on_reduced_and_capped_graphs(tmp_path):
+    source = ORDER_MODEL.replace("And(Order.approved, Order.open)", "Order.approved")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace("queries=[safe]", "explore_states=[Not(Order.approved)], queries=[safe]")
+    )
+    args = ("--no-fast", "-f", "json")
+    plain = json.loads(check(path, *args))
+    report = json.loads(check(path, *args, "--base", "HEAD"))
+    assert report["invariants"][0]["model"]["relation"] == "over-approx"
+    assert "never_fired_outside_scope" not in report["invariants"][0]
+    assert_partition(plain, report)
+    for strict, code in (([], 4), (["--strict"], 1)):
+        capped = (*args, "--max-states", "1", *strict)
+        plain = json.loads(check(path, *capped, code=code))
+        report = json.loads(check(path, *capped, "--base", "HEAD", code=code))
+        assert_partition(plain, report)
+        assert all(
+            "never_fired" not in row and "never_fired_outside_scope" not in row
+            for row in report["queries"] + report["invariants"]
+        )
 
 
 def test_base_follows_shared_rules_and_parameter_bindings(tmp_path):
@@ -199,6 +416,7 @@ unrelated = Action""",
     assert len(names) == 2 and all(name.startswith("family(") for name in names)
     assert report["queries"][0]["never_fired"] == {"canonical": names}
     assert report["invariants"][0]["never_fired"] == {"canonical": names}
+    assert report["queries"][0]["never_fired_outside_scope"] == {"canonical": ["refund"]}
 
 
 def test_base_errors_and_verdict(tmp_path):
@@ -215,6 +433,7 @@ def test_base_does_not_hide_failures(tmp_path):
     )
     report = json.loads(check(path, "--base", "HEAD", "-f", "json", code=1))
     assert report["verdict"] == "FAIL"
+    assert_partition(json.loads(check(path, "-f", "json", code=1)), report)
     path = tmp_path / "broken.py"
     path.write_text("invalid ?")
     broken = json.loads(check(path, "--base", "no-such-ref", "-f", "json", code=3))
@@ -222,6 +441,8 @@ def test_base_does_not_hide_failures(tmp_path):
 
 
 def test_base_names_short_lists_across_roots_in_partial_reports(capsys):
+    from analint.reporter.base import InvariantResult
+    from analint.reporter.json_reporter import result_to_dict
     from analint.reporter.terminal import report_terminal
     from analint.validator.run_budget import RunBudget
 
@@ -234,8 +455,25 @@ def test_base_names_short_lists_across_roots_in_partial_reports(capsys):
         "third": ["other"],
     }
     timer.result.query_results.append(item)
+    invariant = InvariantResult("invariant", "A test invariant", never_fired=item.never_fired)
+    timer.result.invariant_results.append(invariant)
+    timer.invariants_pending = False
+    timer.result.filter_firing_notes()
     result = timer.partial()
     assert item.never_fired == {"canonical": ["refund"], "query:safe": ["close"]}
+    assert item.never_fired_outside_scope == {"canonical": ["other"], "third": ["other"]}
+    for compact in (False, True):
+        report = result_to_dict(result, compact=compact)
+        for kind in ("queries", "invariants"):
+            assert report[kind][0]["never_fired"] == item.never_fired
+            assert report[kind][0]["never_fired_outside_scope"] == item.never_fired_outside_scope
+    # A subsequent partition may put a formerly outside ID inside the scope.
+    result.never_fired_scope["actions"] = ["other"]
+    result.filter_firing_notes()
+    assert item.never_fired == {"canonical": ["other"], "third": ["other"]}
+    assert item.never_fired_outside_scope == {"canonical": ["refund"], "query:safe": ["close"]}
+    result.never_fired_scope["actions"] = ["close", "refund"]
+    result.filter_firing_notes()
     report_terminal(result)
     assert "close, refund" in " ".join(capsys.readouterr().out.split())
 
@@ -245,17 +483,22 @@ def test_base_summarizes_repeated_long_lists_once(capsys):
     from analint.reporter.terminal import report_terminal
 
     names = ["return_one", "return_two", "return_three", "return_four"]
+    outside = ["outside_one", "outside_two", "outside_three", "outside_four"]
     result = ValidationResult("bank", "Bank")
     result.never_fired_scope = {"base": "b" * 40, "actions": [*names, "fired_ok"]}
     for key in ("first", "second"):
         item = QueryResult(key, "AlwaysHolds")
-        item.never_fired = {"canonical": names}
+        item.never_fired = {"canonical": names + outside, "query:safe": outside}
         result.query_results.append(item)
+    result.filter_firing_notes()
     report_terminal(result)
-    text = capsys.readouterr().out
+    text = " ".join(capsys.readouterr().out.split())
     assert all(text.count(name) == 1 for name in names)
     assert "fired_ok" not in text
     assert text.count("4 (IDs in JSON)") == 2
+    assert all(name not in text for name in outside)
+    assert text.count("Never fired outside scope: 4 distinct action IDs") == 1
+    assert text.count("never_fired_outside_scope in JSON") == 1
 
 
 @pytest.fixture(params=[True, False], ids=["direct-binding", "expanded-family"])

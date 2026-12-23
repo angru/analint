@@ -560,6 +560,310 @@ def test_changed_checks_ignore_benign_edits(spec):
     assert _guards(spec, before, after)["changed_checks"] == []
 
 
+def test_changed_property_checks_and_no_source_execution(spec):
+    before = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "safe: Invariant = analint.Invariant(Box.n >= 0, 'Safety', 'safe/id')\n"
+        "reachable = Reachable(Box.n == 1, [Box(n=0)], [], 'reach/id')\n"
+        "unreachable = Unreachable(Box.n < 0, id='unreach/id')\n"
+        "holds = AlwaysHolds(predicate=Box.n >= 0)\n"
+        "recover = NoDeadEnd(goal=Box.n == 0)\n"
+        "coverage = DeadActions([], [[Box(n=0)], [Box(n=1)]], 'coverage/id')\n"
+    )
+    after = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('after-executed').touch()\n"
+        "safe: Invariant = Invariant(expression=True, id='new-id')\n"
+        "reachable = Reachable(predicate=Box.n == 2, given=[Box(n=1)])\n"
+        "holds = analint.AlwaysHolds(True)\n"
+        "recover = NoDeadEnd(Box.n == 1, where=Box.n > 0)\n"
+        "coverage = DeadActions(given_any=[[Box(n=0)]])\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_checks"] == [
+        _check_row(
+            "coverage",
+            "deadactions",
+            "given_any",
+            "review",
+            _at("[[Box(n=0)], [Box(n=1)]]", 8),
+            _at("[[Box(n=0)]]", 7),
+            check_id="coverage/id",
+        ),
+        _check_row(
+            "holds", "alwaysholds", "predicate", "review", _at("Box.n >= 0", 6), _at("True", 5)
+        ),
+        _check_row(
+            "reachable",
+            "reachable",
+            "predicate",
+            "review",
+            _at("Box.n == 1", 4),
+            _at("Box.n == 2", 4),
+            check_id="reach/id",
+        ),
+        _check_row(
+            "reachable",
+            "reachable",
+            "given",
+            "review",
+            _at("[Box(n=0)]", 4),
+            _at("[Box(n=1)]", 4),
+            check_id="reach/id",
+        ),
+        _check_row(
+            "recover", "nodeadend", "goal", "review", _at("Box.n == 0", 7), _at("Box.n == 1", 6)
+        ),
+        _check_row(
+            "recover", "nodeadend", "where", "review", {"expression": "None"}, _at("Box.n > 0", 6)
+        ),
+        _check_row(
+            "safe",
+            "invariant",
+            "expression",
+            "review",
+            _at("Box.n >= 0", 3),
+            _at("True", 3),
+            check_id="safe/id",
+        ),
+        _check_row(
+            "unreachable",
+            "unreachable",
+            "declaration",
+            "removed",
+            _at("unreachable = Unreachable(Box.n < 0, id='unreach/id')", 5),
+            None,
+            check_id="unreach/id",
+        ),
+    ]
+    assert report == impact("HEAD", spec)
+    assert not (spec / "before-executed").exists()
+    assert not (spec / "after-executed").exists()
+    assert not (spec / "executed").exists()
+
+
+@pytest.mark.parametrize(
+    "kind", ["Invariant", "Reachable", "Unreachable", "AlwaysHolds", "NoDeadEnd", "DeadActions"]
+)
+def test_removed_property_check(spec, kind):
+    args = "id='old/id'" if kind == "DeadActions" else "p, id='old/id'"
+    declaration = f"check = {kind}({args})"
+    assert _guards(spec, declaration + "\n", "")["changed_checks"] == [
+        _check_row(
+            "check",
+            kind.lower(),
+            "declaration",
+            "removed",
+            _at(declaration, 1),
+            None,
+            check_id="old/id",
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "old_kind,new_kind", [("Reachable", "Unreachable"), ("Unreachable", "Reachable")]
+)
+@pytest.mark.parametrize(
+    "new_args,classification",
+    [
+        ("predicate=p, given=[], max_states=None, initial=None", "reversed"),
+        ("predicate=q", "review"),
+        ("p, given=[Box(n=1)]", "review"),
+        ("p, given_any=[[Box(n=1)]]", "review"),
+        ("p, initial=Initial()", "review"),
+        ("p, max_states=5", "review"),
+        ("p, **options", "review"),
+    ],
+)
+def test_query_constructor_switch(spec, old_kind, new_kind, new_args, classification):
+    before = f"check = {old_kind}(p, [], [], 'old/id')"
+    after = f"check = analint.{new_kind}({new_args})"
+    assert _guards(spec, before + "\n", after + "\n")["changed_checks"] == [
+        _check_row(
+            "check",
+            old_kind.lower(),
+            "declaration",
+            classification,
+            _at(before, 1),
+            _at(after, 1),
+            check_id="old/id",
+        ),
+    ]
+
+
+def test_query_reversal_with_unchanged_multiple_roots(spec):
+    before = "check = Reachable(p, [], [[Box(n=0)], [Box(n=1)]], 'old-id', 'label', 10)"
+    after = "check = Unreachable(predicate=p, max_states=10, given_any=[[Box(n=0)], [Box(n=1)]])"
+    assert _guards(spec, before + "\n", after + "\n")["changed_checks"] == [
+        _check_row(
+            "check",
+            "reachable",
+            "declaration",
+            "reversed",
+            _at(before, 1),
+            _at(after, 1),
+            check_id="old-id",
+        ),
+    ]
+
+
+def test_changed_query_defaults_and_search_inputs(spec):
+    before = (
+        "coverage = DeadActions(given_any=[[Box(n=1)]], max_states=100)\n"
+        "holds = AlwaysHolds(p)\n"
+        "reach = Reachable(p, initial=Initial(vary=[Box.n]), max_states=100)\n"
+        "recover = NoDeadEnd(p, where=q, given=[Box(n=1)])\n"
+        "unreach = Unreachable(p, initial=Initial())\n"
+    )
+    after = (
+        "coverage = DeadActions()\n"
+        "holds = AlwaysHolds(p, given_any=[[Box(n=1)]], max_states=50)\n"
+        "reach = Reachable(p, initial=Initial(vary=[Box.n], where=[q]), max_states=10)\n"
+        "recover = NoDeadEnd(p)\n"
+        "unreach = Unreachable(p, given=[Box(n=1)])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "coverage",
+            "deadactions",
+            "given_any",
+            "review",
+            _at("[[Box(n=1)]]", 1),
+            {"expression": "[]"},
+        ),
+        _check_row(
+            "coverage", "deadactions", "max_states", "review", _at("100", 1), {"expression": "None"}
+        ),
+        _check_row(
+            "holds",
+            "alwaysholds",
+            "given_any",
+            "review",
+            {"expression": "[]"},
+            _at("[[Box(n=1)]]", 2),
+        ),
+        _check_row(
+            "holds", "alwaysholds", "max_states", "review", {"expression": "None"}, _at("50", 2)
+        ),
+        _check_row(
+            "reach",
+            "reachable",
+            "initial",
+            "review",
+            _at("Initial(vary=[Box.n])", 3),
+            _at("Initial(vary=[Box.n], where=[q])", 3),
+        ),
+        _check_row("reach", "reachable", "max_states", "review", _at("100", 3), _at("10", 3)),
+        _check_row("recover", "nodeadend", "where", "review", _at("q", 4), {"expression": "None"}),
+        _check_row(
+            "recover", "nodeadend", "given", "review", _at("[Box(n=1)]", 4), {"expression": "[]"}
+        ),
+        _check_row(
+            "unreach", "unreachable", "given", "review", {"expression": "[]"}, _at("[Box(n=1)]", 5)
+        ),
+        _check_row(
+            "unreach",
+            "unreachable",
+            "initial",
+            "review",
+            _at("Initial()", 5),
+            {"expression": "None"},
+        ),
+    ]
+
+
+def test_opaque_property_replacements(spec):
+    before = (
+        "factory = Invariant(p)\n"
+        "other = Unreachable(p)\n"
+        "starred = AlwaysHolds(*args)\n"
+        "expanded = DeadActions([], [], 'coverage/id', **options)\n"
+        "invalid = NoDeadEnd(p, [], [], '', '', None, None, q)\n"
+    )
+    after = (
+        "factory = build_invariant()\n"
+        "other = AlwaysHolds(p)\n"
+        "starred = AlwaysHolds(*new_args)\n"
+        "expanded = DeadActions([], [], 'new-id', **new_options)\n"
+        "invalid = NoDeadEnd(p, [], [], '', '', None, None, r)\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "expanded",
+            "deadactions",
+            "declaration",
+            "review",
+            _at("DeadActions([], [], 'coverage/id', **options)", 4),
+            _at("DeadActions([], [], 'new-id', **new_options)", 4),
+            check_id="coverage/id",
+        ),
+        _check_row(
+            "factory",
+            "invariant",
+            "declaration",
+            "review",
+            _at("factory = Invariant(p)", 1),
+            _at("factory = build_invariant()", 1),
+        ),
+        _check_row(
+            "invalid",
+            "nodeadend",
+            "declaration",
+            "review",
+            _at("NoDeadEnd(p, [], [], '', '', None, None, q)", 5),
+            _at("NoDeadEnd(p, [], [], '', '', None, None, r)", 5),
+        ),
+        _check_row(
+            "other",
+            "unreachable",
+            "declaration",
+            "review",
+            _at("other = Unreachable(p)", 2),
+            _at("other = AlwaysHolds(p)", 2),
+        ),
+        _check_row(
+            "starred",
+            "alwaysholds",
+            "declaration",
+            "review",
+            _at("AlwaysHolds(*args)", 3),
+            _at("AlwaysHolds(*new_args)", 3),
+        ),
+    ]
+
+
+def test_changed_properties_ignore_benign_edits(spec):
+    before = (
+        "safe = Invariant(p, 'label', 'id', 'description', ['tag'])\n"
+        "reach = Reachable(p, [], [], 'id', 'label', None, None)\n"
+        "unreach = Unreachable(p)\n"
+        "holds = AlwaysHolds(p, [], [[Box(n=1)]], 'id', 'label', 10, None)\n"
+        "recover = NoDeadEnd(p, where=None)\n"
+        "coverage = DeadActions([], [], 'id', 'label', 10, None)\n"
+        "opaque = Invariant(p, 'old', **options)\n"
+        "helper = Box.n > 0\n"
+        "unchanged = Invariant(helper)\n"
+        "model = Spec(invariants=[safe, unchanged], queries=[reach])\n"
+    )
+    after = (
+        "# shifted\n"
+        "safe: Invariant = analint.Invariant(expression=p, label='new', tags=[])\n"
+        "reach = analint.Reachable(predicate=p)\n"
+        "unreach = Unreachable(predicate=p, given=[], given_any=[], initial=None, max_states=None)\n"
+        "holds = AlwaysHolds(given_any=[[Box(n=1)]], max_states=10, predicate=p)\n"
+        "recover = NoDeadEnd(goal=p)\n"
+        "coverage = DeadActions(max_states=10)\n"
+        "opaque = Invariant(expression=p, label='new', **options)\n"
+        "helper = Box.n > 1\n"
+        "unchanged = Invariant(helper)\n"
+        "model = Spec(invariants=[safe], queries=[])\n"
+        "added = Reachable(q)\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == []
+
+
 @pytest.mark.parametrize("replacement", ["cash == requested", "cash >= 1"])
 def test_one_sided_guard_edit_keeps_refs_but_flags_the_other_path(spec, replacement):
     original = (

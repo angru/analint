@@ -293,8 +293,11 @@ def build_server() -> Any:
 
         Reports changed declarations, lost references and unchanged consumers for
         review. `comparison_review` flags one-sided edits to similar action
-        preconditions. `changed_checks` reports removed, reversed and edited
-        scenario expectations and flow steps. Run check separately to verify behaviour.
+        preconditions. `changed_checks` reviews removed, reversed and edited
+        scenario expectations, flow steps, invariant expressions and all five query
+        types, including starting states, selectors and budgets. It covers direct
+        declarations only. Generated checks, registration, helper edits and Action
+        and Spec fields require separate review. Run check to verify behaviour.
         """
         return source_impact(base, Path(path))
 

@@ -1272,9 +1272,10 @@ The inventory compares top-level assignments and annotated assignments to named 
 `Scenario`, `Flow`, `Invariant`, `Reachable`, `Unreachable`, `AlwaysHolds`,
 `NoDeadEnd`, `DeadActions`, `Action` and `Spec` calls. Constructors can be bare,
 `analint.`-qualified, or explicitly imported as `from analint import Reachable as Goal`
-or `import analint as a` followed by `a.Reachable(...)`. They resolve in the
-declaring module of each revision. Arbitrary Python aliases and re-exports
-are outside this scope. The inventory inspects
+or `import analint as a` followed by `a.Reachable(...)`. Direct imports from
+Analint submodules also work, with or without aliases. They resolve in the
+declaring module of each revision. Declarations through arbitrary Python aliases
+or local re-exports are outside the inventory. The inventory inspects
 scenario expectations, assertions, actions and starting snapshots, and flow
 snapshots and ordered steps.
 It also inspects invariant expressions, query predicates and goals,

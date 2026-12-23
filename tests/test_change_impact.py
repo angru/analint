@@ -1082,11 +1082,14 @@ def test_removed_property_check(spec, kind):
 )
 @pytest.mark.parametrize("alias", ["Goal", "Reachable"])
 @pytest.mark.parametrize("changed_predicate", [False, True])
-def test_imported_query_constructor_switch(spec, old_kind, new_kind, alias, changed_predicate):
+@pytest.mark.parametrize("module", ["analint", "analint.models.query"])
+def test_imported_query_constructor_switch(
+    spec, old_kind, new_kind, alias, changed_predicate, module
+):
     declaration = f"goal = {alias}(Box.done == True, [], [], 'goal/id')"
     replacement = declaration.replace("== True", "== False") if changed_predicate else declaration
     before = (
-        f"from analint import {old_kind} as {alias}\n"
+        f"from {module} import {old_kind} as {alias}\n"
         "from pathlib import Path\n"
         "Path(__file__).with_name('before-executed').touch()\n"
         f"{declaration}\n"
@@ -1206,6 +1209,7 @@ def test_aliased_scenario_flow_action_spec_and_coverage(spec):
     "import_line,constructor",
     [
         ("from unrelated import Reachable", "Reachable"),
+        ("from analint_extra.models.query import Reachable", "Reachable"),
         ("from unrelated import Other as Reachable", "Reachable"),
         ("import unrelated as analint", "analint.Reachable"),
         ("import unrelated as a", "a.Reachable"),
@@ -2189,6 +2193,48 @@ def test_aliased_membership_and_harmless_constructor_renames(spec):
         _membership_row("queries", "opaque", None, "contracts.py:public", 3, "opaque"),
         _membership_row("scenarios", "case", "case", "spec.py:root", 4, "case"),
     ]
+
+
+def test_bare_submodule_constructor_imports_preserve_check_and_membership_inventory(spec):
+    checks = spec / "checks.py"
+    source = (
+        "from analint.models.query import Reachable\ngoal = Reachable(True, [], [], 'goal-id')\n"
+    )
+    checks.write_text(source)
+    contracts = spec / "contracts.py"
+    contract_source = (
+        "from analint.models.contract import Contract\n"
+        "from .checks import goal\n"
+        "public = Contract(queries=[goal])\n"
+    )
+    contracts.write_text(contract_source)
+    _membership_base(
+        spec,
+        "from analint.models.root import Spec\n"
+        "from .contracts import public\n"
+        "root = Spec(imports=[public])\n",
+    )
+    checks.write_text(source.replace("True", "False"))
+    contracts.write_text(contract_source.replace("queries=[goal]", "queries=[]"))
+    report = _cli(spec)
+    assert report["changed_checks"] == [
+        {
+            **_check_row(
+                "goal",
+                "reachable",
+                "predicate",
+                "review",
+                _at("True", 2),
+                _at("False", 2),
+                check_id="goal-id",
+            ),
+            "key": "book/checks.py:goal",
+        }
+    ]
+    assert report["membership_review"] == [
+        _membership_row("queries", "goal", "goal-id", "contracts.py:public", 3, "goal"),
+    ]
+    assert report["check_dependency_review"] == report["unresolved_check_review"] == []
 
 
 def test_opaque_membership_uses_resolved_named_constructor(spec):

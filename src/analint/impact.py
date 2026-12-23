@@ -487,8 +487,8 @@ def _constructor_kind(snapshot: _Snapshot, key: str, func: ast.expr) -> str:
     external = snapshot.external_imports[key.rpartition(":")[0]]
     if name in external:
         qualified = external[name] + suffix
-        if qualified.startswith("analint.") and qualified.count(".") == 1:
-            return qualified.split(".")[1]
+        if qualified.startswith("analint."):
+            return qualified.rpartition(".")[2]
         return ""
     if name != "analint" and any(alias.startswith(name + ".") for alias in external):
         return ""

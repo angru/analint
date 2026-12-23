@@ -302,6 +302,7 @@ def build_server() -> Any:
         It resolves bare, analint-qualified and explicitly imported constructors
         per declaring module, including from analint import Reachable as Goal
         and import analint as a with a.Reachable(...), also for Spec and Contract.
+        Direct imports from Analint submodules work with or without aliases.
         `check_dependency_review` follows retained chains of named values in
         matched checks, including explicit local import aliases and module
         attributes. Whole named arguments forwarded through pure aliases use

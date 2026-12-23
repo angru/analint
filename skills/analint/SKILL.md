@@ -143,8 +143,8 @@ analint check PATH --format json
 Compare the loaded inventory again using the same entry and analint version.
 List added and removed IDs by kind for actions, scenarios, flows, queries
 and invariants. Equal totals can hide replacements. Inspect `loop_review`
-when present. Its `before` and `after` lines locate edits to module-level
-loops outside the declaration graph. An empty impact report cannot establish
+and `statement_review` when present. Their `before` and `after` lines locate
+edits to module-level statements outside the declaration graph. An empty impact report cannot establish
 membership. Compare generated scenarios by `given`, `action`, `then` and
 `expected`, and flows by `given` and `steps`. Flag previously distinct
 examples that now match even if both IDs survive. Explain intended changes
@@ -152,7 +152,8 @@ and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
 When available, finish a rule change with `analint mutate --base main -p PATH -f json`.
 This focuses on changed items. With generated rules, inspect `loop_review`
-and use `--full` if supported or `--action ID` for direct selection.
+and `statement_review`. Use `--full` for all items of affected actions or
+`--action ID` to select an action missing from the source graph.
 Check the fixture and expected
 outcome before trying `flow.python` via `--what-if`. A missing chain leaves
 reachability open. Rerun mutation and full validation after adding a check.

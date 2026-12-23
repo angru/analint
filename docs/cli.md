@@ -1109,7 +1109,9 @@ If an unpack cannot be resolved, the whole affected part is reviewed.
 A new enum used only by a new field does not invalidate unrelated rules.
 
 This is a static estimate. Dynamic code can hide dependencies. An ambiguous
-match can include extra items. Inspect `actions` and `loop_review` in JSON.
+match can include extra items. Passing a shared list to a helper or assigning
+an alias can allow reordering, so the selector reviews the affected part as
+a whole. Inspect `actions`, `loop_review` and `statement_review` in JSON.
 Use `--base REV --full` to try every item of every affected action, including
 unchanged items. Both modes inherit the source graph's import and generation
 limits. Use repeatable `--action ID` to select individual actions or families
@@ -1181,12 +1183,13 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
+| `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
 
-Each `loop_review` item gives the repository-relative `path` and lists of
+Each `loop_review` or `statement_review` item gives the repository-relative `path` and lists of
 starting lines in `before` and `after`. An empty `before` indicates an insertion.
 An empty `after` indicates a removal. The comparison uses the syntax of the
-loops in source order. Comments, formatting and line shifts alone produce
+statements in source order. Comments, formatting and line shifts alone produce
 no hint. Loops inside functions or classes belong to those declarations.
 Changing only a value read by an unchanged loop can still change its output.
 

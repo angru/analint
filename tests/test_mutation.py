@@ -289,6 +289,55 @@ def test_in_place_edits_prevent_guessing_indices(tmp_path, operation):
     assert len(_selected(entry)) == (9 if "+=" in operation else 7)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "if True:\n    common.reverse()",
+        "for _ in range(1):\n    common.reverse()",
+        "def reorder(items):\n    items.reverse()\nreorder(common)",
+        "alias = common\nalias.reverse()",
+        "common[0], common[1] = common[1], common[0]",
+    ],
+)
+def test_indirect_reordering_cannot_hide_a_changed_guard(tmp_path, change):
+    source = dedent(_GATES).replace("gates =", change + "\ngates =")
+    entry = _baseline(tmp_path, source, source.replace("limit = 3", "limit = 4"))
+    assert _selected(entry) == {
+        f"{action}.pre.{i}" for action, count in (("enter", 4), ("leave", 3)) for i in range(count)
+    }
+
+
+@pytest.mark.parametrize(
+    "access", ["from shared_gate import common as gates", "import shared_gate as g"]
+)
+def test_foreign_mutation_invalidates_literal_indices(tmp_path, access):
+    shared = tmp_path / "shared_gate.py"
+    source, _ = dedent(_GATES).split("gates =")
+    shared.write_text(source)
+    target = "gates" if access.startswith("from") else "g.common"
+    main = f"""from analint import Action, Spec
+{access}
+{target}.reverse()
+enter = Action(pre=[*{target}])
+spec = Spec(id="s", name="S", actions=[enter])
+"""
+    entry = _baseline(tmp_path, main, main)
+    shared.write_text(source.replace("limit = 3", "limit = 4"))
+    assert _selected(entry) == {"enter.pre.0", "enter.pre.1"}
+
+
+def test_statement_only_edit_is_visible_even_without_a_declaration_change(tmp_path):
+    source = dedent(_GATES).replace(
+        "gates =", "alias = common\nif True:\n    alias.reverse()\ngates ="
+    )
+    entry = _baseline(tmp_path, source, source.replace("alias.reverse()", "alias[0] = Door.n > 2"))
+    for opts in ([], ["--full"]):
+        report = json.loads(_invoke(entry, "--base", "main", *opts, "-f", "json"))
+        # _baseline also removes the guard that prevents executing the Git version.
+        assert report["statement_review"] == [{"path": "spec.py", "before": [1, 10], "after": [9]}]
+    assert "Changed statements" in _invoke(entry, "--base", "main")
+
+
 def test_dynamic_unpacking_reviews_entire_changed_part(tmp_path):
     source = _GATES.replace(
         "common = [Door.n > 0, Door.n < limit]", "common = [Door.n < n for n in (2, limit)]"

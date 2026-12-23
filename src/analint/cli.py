@@ -488,6 +488,8 @@ def mutate(
         typer.echo("Examples only. Use --properties to check surviving variants.")
     if not report["smt_available"]:
         typer.echo("Install analint[smt] to compare accepted transitions.")
+    if report.get("statement_review"):
+        typer.echo("Changed statements may affect selection. Inspect impact and use --action.")
     if report.get("loop_review"):
         typer.echo("Changed loops may affect selection. Inspect impact and use --action.")
     groups: dict[str, list[dict]] = {}

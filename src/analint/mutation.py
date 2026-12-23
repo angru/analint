@@ -10,7 +10,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
-from analint.impact import _loop_review, _snapshot, _source_pair
+from analint.impact import _loop_review, _snapshot, _source_pair, _statement_changes
 from analint.loader.python_loader import _package_context, resolve_entry
 from analint.models.action import Action
 from analint.models.effect import Add, Create, Delete, Set, Subtract
@@ -425,7 +425,12 @@ def mutate(
     if "error" in report:
         return report
     if base is not None:
-        report.update(base=commit, full=full, loop_review=_loop_review(before, after))
+        report.update(
+            base=commit,
+            full=full,
+            loop_review=_loop_review(before, after),
+            statement_review=_statement_changes(before.statements, after.statements),
+        )
     sources = {a.id: locations.get(a.family or a.id) for a in actions}
     for row in report["review"]:
         row["source"] = sources[row["action"]]

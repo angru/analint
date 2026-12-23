@@ -54,6 +54,7 @@ class _Definition:
     attributes: dict[str, set[str]] = field(compare=False)
     node: ast.stmt = field(compare=False)
     imports: dict[str, str] = field(compare=False)
+    opaque_list: bool = False
 
 
 def _conjuncts(node: ast.expr) -> Iterator[ast.expr]:
@@ -168,6 +169,30 @@ def _reads(
     return refs, attributes
 
 
+def _list_escapes(stmt: ast.stmt, module: Path, imports: dict[str, str]) -> Iterator[str]:
+    """Track references that may expose the list itself to in-place edits."""
+    safe: set[ast.expr] = set()
+    for node in ast.walk(stmt):
+        if isinstance(node, ast.List | ast.Tuple):
+            safe.update(item.value for item in node.elts if isinstance(item, ast.Starred))
+        elif isinstance(node, ast.For | ast.comprehension):
+            safe.add(node.iter)
+        elif isinstance(node, ast.Call):
+            safe.update(item.value for item in node.args if isinstance(item, ast.Starred))
+            if isinstance(node.func, ast.Name) and node.func.id == "Action":
+                safe.update(kw.value for kw in node.keywords if kw.arg in ("pre", "effect"))
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node not in safe:
+            yield imports.get(node.id, f"{module}:{node.id}")
+        elif (
+            imports
+            and isinstance(node, ast.Attribute)
+            and node not in safe
+            and isinstance(node.value, ast.Name | ast.Attribute)
+            and (source := imports.get(ast.unparse(node.value)))
+        ):
+            yield f"{source}:{node.attr}"
+
+
 def _extend_definition(
     stmt: ast.stmt, module: Path, imports: dict[str, str], definitions: dict[str, _Definition]
 ) -> None:
@@ -209,7 +234,8 @@ def _extend_definition(
 @dataclass
 class _Snapshot:
     definitions: dict[str, _Definition] = field(default_factory=dict)
-    loops: dict[str, list[ast.For | ast.While]] = field(default_factory=dict)
+    loops: dict[str, list[ast.stmt]] = field(default_factory=dict)
+    statements: dict[str, list[ast.stmt]] = field(default_factory=dict)
 
 
 def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
@@ -266,6 +292,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
     seen = set()
     snapshot = _Snapshot()
     definitions = snapshot.definitions
+    # Resolve after following imports, including uses in a different module.
+    escaped: set[str] = set()
     while pending:
         module = pending.pop()
         if module in seen:
@@ -324,10 +352,18 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                     raise ValueError(f"Missing module {item.name} in {module}:{node.lineno}")
         for node in tree.body:
             _extend_definition(node, module, imports, definitions)
+            escaped.update(_list_escapes(node, module, imports))
             if isinstance(node, (ast.For, ast.While)):
                 snapshot.loops.setdefault(str(module), []).append(node)
                 continue
-            for name in _declared_names(node):
+            names = _declared_names(node)
+            if (
+                not names
+                and not isinstance(node, (ast.Import, ast.ImportFrom))
+                and not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
+            ):
+                snapshot.statements.setdefault(str(module), []).append(node)
+            for name in names:
                 key = f"{module}:{name}"
                 if key in definitions:
                     raise ValueError(f"Ambiguous repeated declaration {key}")
@@ -343,18 +379,31 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
                     imports,
                 )
 
-    for declaration in definitions.values():
+    for key, declaration in definitions.items():
+        # A list that escapes through an alias, function or nested statement
+        # can be reordered without changing its length or its literal syntax.
+        declaration.opaque_list = (
+            key in escaped
+            and isinstance(declaration.node, ast.Assign | ast.AnnAssign)
+            and isinstance(declaration.node.value, ast.List)
+        )
         declaration.reads.intersection_update(definitions)
     return snapshot
 
 
 def _loop_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    """Locate loop edits, including those outside the declaration graph."""
+    return _statement_changes(before.loops, after.loops)
+
+
+def _statement_changes(
+    before: dict[str, list[ast.stmt]], after: dict[str, list[ast.stmt]]
+) -> list[dict]:
+    """Locate edits outside the declaration graph."""
     review = []
-    for path in sorted(before.loops.keys() | after.loops.keys()):
-        old = before.loops.get(path, [])
-        new = after.loops.get(path, [])
-        # Match syntax, not positions. Inserting a loop must not flag later loops.
+    for path in sorted(before.keys() | after.keys()):
+        old = before.get(path, [])
+        new = after.get(path, [])
+        # Match syntax, not positions. Inserting a statement must not flag later ones.
         matcher = SequenceMatcher(
             None, [ast.dump(n) for n in old], [ast.dump(n) for n in new], autojunk=False
         )
@@ -525,5 +574,6 @@ def impact(base: str, path: Path) -> dict:
             "Review candidates do not prove a behavior change.",
         ],
         "loop_review": _loop_review(before, after),
+        "statement_review": _statement_changes(before.statements, after.statements),
         **_changes(before.definitions, after.definitions),
     }

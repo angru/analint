@@ -65,6 +65,8 @@ def _write_delta(
         and isinstance(new, ast.Assign)
         and isinstance(old.value, ast.List)
         and isinstance(new.value, ast.List)
+        and not before.opaque_list
+        and not after.opaque_list
         and before.body == ast.dump(old)
         and after.body == ast.dump(new)
     ):
@@ -96,7 +98,7 @@ def _sequence(
         case _:
             return None
     definition = definitions.get(key)
-    if definition is None or definition.body != ast.dump(definition.node):
+    if definition is None or definition.opaque_list or definition.body != ast.dump(definition.node):
         return None  # A later statement may have changed the sequence.
     match definition.node:
         case ast.Assign(targets=[ast.Name()], value=ast.List() | ast.Tuple() as items):

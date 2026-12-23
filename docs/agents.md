@@ -66,6 +66,13 @@ An empty list of writers alone cannot establish that an input is external.
 
 ## Review each changed action
 
+Run `analint check PATH --base main -f json` with the actual base revision.
+It runs the same checks and filters `never_fired` notes to actions linked
+to edited declarations. Compare `never_fired_scope.actions` with the diff.
+If the source graph missed an action, rerun without `--base`. Report the
+action and root set for each gap. Even a passing flow can start somewhere
+the property's exploration never reached.
+
 Write a multi-step flow for each changed action, even after a full PASS.
 Start one step earlier. Try closing, archiving or cancelling the surrounding
 object in between. Exercise the changed action and check whether the client
@@ -79,21 +86,25 @@ refunds could produce this report:
 > With the supplied error flag set, `send → close → refund` leaves 10 in a
 > closed account. This violates `closed_is_empty`. The original check passed
 > with the flag off. Should refunds reopen the account or be refused?
-> Weakened checks — none.
+> **Changed checks** — None.
 
 ### Finish with evidence
 
 Use `analint impact --base main` and the source diff as a checklist. Report
-the tested flows, verdict and any unresolved conflicts. List every weakened
-or removed invariant, query, `ensures` or expected result, including any
-tightening of `explore_pre` or `explore_states` that narrows the search.
-Give the old rule, the new rule and the reason for each change. Explicitly
-say when none were weakened. For example, after an approved exception:
+the tested flows, verdict and any unresolved conflicts. End even a short
+answer with **Changed checks**. List each weakened, removed or reversed
+expectation by ID, with its previous meaning, replacement and reason. Include
+approved changes under the same ID, removed flow steps, invariants, queries,
+`ensures` and tighter `explore_pre` or `explore_states` limits. Write “None”
+if nothing qualifies. A report after an approved exception might end like this.
 
-> Weakened check — `closed_is_empty` previously required zero balance on
-> every closed account. It now exempts accounts awaiting refund settlement
-> because the owner approved that exception. The original trace still
-> reaches a positive balance.
+> **Changed checks**
+>
+> - `closed_is_empty` previously required zero balance on every closed account.
+>   The owner approved an exception for accounts awaiting refund settlement.
+>   The original trace still reaches a positive balance.
+> - `refund_pending` expected refusal. It now expects acceptance under the
+>   same exception. The example still verifies the credited amount.
 
 As a final review of changed rules, run [mutate](cli.md#mutate) when available.
 Use `analint mutate --base main -p PATH -f json` or select a specific action

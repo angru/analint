@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `check --base REV` filters `never_fired` notes by affected action ID, including
+  consumers of shared rules. The requested checks and verdict stay the same (#246).
+- The agent guide and skill now end change reports with an explicit inventory
+  of weakened, removed and reversed checks, including approved changes (#245).
+
+### Fixed
+
+- Text reports show whole-model coverage for `DeadActions` when all actions
+  already fired from canonical starts under `--fast` (#262).
+
 ## [0.17.3] — 2026-12-23
 
 ### Fixed

@@ -137,7 +137,7 @@ by the entry. Reuse those loaded objects rather than recreating their classes.
 ```bash
 analint impact --base main -p PATH
 analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
-analint check PATH --format json
+analint check PATH --base main --format json
 ```
 
 Compare the loaded inventory again using the same entry and analint version.
@@ -213,9 +213,12 @@ Try a missing helper invariant with `--what-if` and check its own proof.
 The [CLI guide](https://angru.github.io/analint/cli/#inductive-safety-proofs)
 explains the proof scope and lock inventory.
 
-Check each passing property's `never_fired` by root set against the changed
-action IDs. Reproduce gaps with a flow using the relevant input values.
-An absent note does not prove that the changed branch ran.
+When reviewing a Git change, use `analint check PATH --base main -f json`
+with the actual base revision. Only `never_fired` notes are filtered. Check
+`never_fired_scope.actions` against the diff, including shared rules. If a
+changed action is missing or the option is unavailable, inspect the unfiltered
+report. For each gap, name the action and root set, then try a multi-step flow
+with the relevant inputs. A missing note cannot prove the changed branch ran.
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
@@ -304,12 +307,16 @@ Summarize:
 - what model behavior changed;
 - which declaration changed, where it is used and which paths were checked;
 - added or removed IDs and any previously distinct examples that now match;
-- every weakened or removed check (invariant, query, `ensures`, expected
-  result, tighter `explore_pre` or `explore_states`). Use `impact --base`
-  and the diff to give the old rule, new rule and reason, or say “None”;
 - the final `check` verdict;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.
+
+End even a short answer with **Changed checks**. Compare `impact --base`
+and the diff. List each check you weakened, removed or reversed by ID, with
+its old expectation, new expectation and reason. Include approved changes,
+especially refusal → acceptance under an unchanged scenario ID, removed flow
+steps, invariants, queries, `ensures` and tighter exploration limits. State
+“None” if there were none.
 
 When changing analint itself, do not regenerate characterization snapshots
 mechanically. Review every graph or verdict delta first.

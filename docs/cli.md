@@ -1212,7 +1212,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
-| `changed_checks` | Previously declared scenarios, flows, invariants and queries with removed or reversed requirements, or other changes to review. |
+| `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1261,12 +1261,13 @@ fields, `reversed` for explicit PASS/FAIL or accepted/refused switches
 unchanged predicates and search inputs, and `review` for other edits, including
 reordered flow steps. Evidence in `before` and `after` contains a rendered Python
 expression, its source line when present and a zero-based list `index` for
-individual assertions and steps. A missing side is null. An implicit default
-has no source line.
+individual assertions, steps and exploration predicates. A missing side is
+null. An implicit default has no source line. A new declaration uses its new
+ID and source key.
 
-The inventory compares previously declared top-level assignments to named variables using
+The inventory compares top-level assignments and annotated assignments to named variables using
 `Scenario`, `Flow`, `Invariant`, `Reachable`, `Unreachable`, `AlwaysHolds`,
-`NoDeadEnd` and `DeadActions` calls (also with the `analint.` prefix).
+`NoDeadEnd`, `DeadActions`, `Action` and `Spec` calls (also with the `analint.` prefix).
 Constructor import aliases are outside this inventory's scope. It inspects
 scenario expectations, assertions, actions and starting snapshots, and flow
 snapshots and ordered steps.
@@ -1279,12 +1280,26 @@ ignored. A constructor switch includes the old and new declarations as evidence.
 The `reversed` classification describes the source switch between reachability
 requirements. Logical negation across multiple roots requires separate analysis.
 Adding assertions alone produces no loss hint. Adding an action or a refusal
-step produces a review hint. Dynamic expressions, shared list references and
+step to a flow produces a review hint.
+
+For actions, the inventory compares `post`, `ensures` (including `Old`
+expressions) and `explore_pre`. For the root spec, it compares
+`explore_states`, `initial` and `max_states` (default 10000).
+Dropped predicate occurrences receive `removed` and replacements receive
+`review`. Reordering identical predicates and adding postconditions or change
+rules alone are ignored. Added exploration predicates receive `review`, including
+explicit limits on newly declared actions. Changes to initial relations and
+budgets receive `review`, including restoration of defaults. For example,
+adding `explore_states=[Not(Order.approved)]` is visible even if the payment
+action itself is unchanged. Omitted, None and empty predicate lists are
+equivalent, as are unambiguous scalar predicates and singleton lists.
+
+Dynamic expressions, shared list references and
 unpacked arguments are compared as source where their contents are unknown.
 These are syntactic review candidates. The comparison cannot decide semantic
 weakening or follow changed helpers inside otherwise unchanged declarations.
-Generated checks, registration-only changes, and changes to `Action` and `Spec`
-fields require separate review. The inventory does not affect validation verdicts.
+Generated checks, registration-only changes, business guards, effects and
+event emissions require separate review. The inventory does not affect validation verdicts.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry and its explicit local imports below the entry directory. Each name

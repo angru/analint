@@ -295,9 +295,12 @@ def build_server() -> Any:
         review. `comparison_review` flags one-sided edits to similar action
         preconditions. `changed_checks` reviews removed, reversed and edited
         scenario expectations, flow steps, invariant expressions and all five query
-        types, including starting states, selectors and budgets. It covers direct
-        declarations only. Generated checks, registration, helper edits and Action
-        and Spec fields require separate review. Run check to verify behaviour.
+        types, including starting states, selectors and budgets. It also reviews
+        Action.post, Action.ensures, Action.explore_pre, Spec.explore_states,
+        Spec.initial and Spec.max_states, including added exploration limits.
+        The inventory covers direct declarations and reports syntactic evidence.
+        Generated checks, registration, helper edits, business guards, effects
+        and emissions require separate review. Run check to verify behaviour.
         """
         return source_impact(base, Path(path))
 

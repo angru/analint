@@ -5,6 +5,14 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.17.1
+
+Specifications and route locks from 0.17.0 work unchanged. The native BDD
+engine releases large tables directly on macOS. The first run after upgrading
+rebuilds the native library. If your runner uses a prewarmed native cache,
+prepare it again before running checks in a restricted environment.
+See the [0.17.0 notes](#migrating-to-0170) if upgrading from an earlier release.
+
 ## Migrating to 0.17.0
 
 Existing declarations and locks work unchanged. Install `analint[smt]` and

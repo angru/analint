@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.17.0** adds experimental inductive proofs and narrows mutation checks.
+**0.17.1** reduces memory use in the native BDD engine on macOS.
 [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.17.0/) · [Changelog](CHANGELOG.md)
+[PyPI](https://pypi.org/project/analint/0.17.1/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

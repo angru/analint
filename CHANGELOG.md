@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.1] — 2026-12-23
+
 ### Changed
 
 - The native BDD engine returns large tables directly to macOS when an

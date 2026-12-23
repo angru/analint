@@ -864,6 +864,363 @@ def test_changed_properties_ignore_benign_edits(spec):
     assert _guards(spec, before, after)["changed_checks"] == []
 
 
+def test_changed_action_and_spec_checks_without_source_execution(spec):
+    before = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "pay = Action(id='pay/id', pre=[p], effect=[Set(Box.n, 1)], emits=[Signal],\n"
+        "    post=[Box.n > 0, Box.n <= 9], ensures=[Box.n > Old(Box.n)], explore_pre=[p])\n"
+        "root = Spec(id='orders', name='Orders', actions=[pay], explore_states=[p],\n"
+        "    initial=Initial(vary=[Box.n]), max_states=50)\n"
+    )
+    after = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('after-executed').touch()\n"
+        "pay: Action = analint.Action(id='new-id', pre=[q], effect=[Set(Box.n, 2)], emits=[],\n"
+        "    post=[Box.n <= 9], ensures=[Box.n > Old(Box.n + 1)], explore_pre=[q, r])\n"
+        "root: Spec = analint.Spec(id='new-orders', name='Orders', actions=[pay],\n"
+        "    initial=Initial(vary=[Box.n], where=[q]))\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_checks"] == [
+        _check_row(
+            "pay",
+            "action",
+            "post",
+            "removed",
+            _at("Box.n > 0", 4, 0),
+            None,
+            check_id="pay/id",
+        ),
+        _check_row(
+            "pay",
+            "action",
+            "ensures",
+            "review",
+            _at("Box.n > Old(Box.n)", 4, 0),
+            _at("Box.n > Old(Box.n + 1)", 4, 0),
+            check_id="pay/id",
+        ),
+        _check_row(
+            "pay",
+            "action",
+            "explore_pre",
+            "review",
+            _at("p", 4, 0),
+            _at("q", 4, 0),
+            check_id="pay/id",
+        ),
+        _check_row(
+            "pay",
+            "action",
+            "explore_pre",
+            "review",
+            None,
+            _at("r", 4, 1),
+            check_id="pay/id",
+        ),
+        _check_row(
+            "root",
+            "spec",
+            "explore_states",
+            "removed",
+            _at("p", 5, 0),
+            None,
+            check_id="orders",
+        ),
+        _check_row(
+            "root",
+            "spec",
+            "initial",
+            "review",
+            _at("Initial(vary=[Box.n])", 6),
+            _at("Initial(vary=[Box.n], where=[q])", 6),
+            check_id="orders",
+        ),
+        _check_row(
+            "root",
+            "spec",
+            "max_states",
+            "review",
+            _at("50", 6),
+            {"expression": "10000"},
+            check_id="orders",
+        ),
+    ]
+    assert report == impact("HEAD", spec)
+    assert not (spec / "before-executed").exists()
+    assert not (spec / "after-executed").exists()
+    assert not (spec / "executed").exists()
+
+
+def test_order_exploration_limit_is_reported_without_action_edits(spec):
+    # The state restriction from test_never_fired excludes approved orders
+    # and thus the payment path, although every action declaration survives.
+    before = (
+        "from analint import Action, Entity, Not, Set, Spec\n"
+        "class Order(Entity):\n"
+        "    open: bool = False\n"
+        "    approved: bool = False\n"
+        "    paid: bool = False\n"
+        "start = Action(pre=[Not(Order.open)], effect=[Set(Order.open, True)])\n"
+        "approve = Action(pre=[Order.open], effect=[Set(Order.approved, True)])\n"
+        "pay = Action(pre=[Order.approved, Not(Order.paid)], effect=[Set(Order.paid, True)])\n"
+        "spec = Spec(id='orders', name='Orders', actions=[start, approve, pay])\n"
+    )
+    entry = spec / "spec.py"
+    entry.write_text(before)
+    _git(spec, "commit", "-am", "orders", "--no-gpg-sign")
+    entry.write_text(before.replace("actions=[", "explore_states=[Not(Order.approved)], actions=["))
+    report = _cli(spec)
+    assert report["changed"] == ["book/spec.py:spec"]
+    assert report["changed_checks"] == [
+        {
+            "kind": "spec",
+            "key": "book/spec.py:spec",
+            "id": "orders",
+            "component": "explore_states",
+            "classification": "review",
+            "before": None,
+            "after": _at("Not(Order.approved)", 9, 0),
+        }
+    ]
+    assert report == impact("HEAD", spec)
+
+
+@pytest.mark.parametrize(
+    "kind,component",
+    [
+        ("Action", "post"),
+        ("Action", "ensures"),
+        ("Action", "explore_pre"),
+        ("Spec", "explore_states"),
+    ],
+)
+def test_action_and_spec_predicate_occurrences(spec, kind, component):
+    before = (
+        f"changed = {kind}({component}=[p, p, q, r, s])\n"
+        f"extended = {kind}({component}=[p, p, q])\n"
+        f"reordered = {kind}({component}=[p, q, p])\n"
+    )
+    after = (
+        f"changed = {kind}({component}=[s, q, p, r])\n"
+        f"extended = {kind}({component}=[q, p, p, r])\n"
+        f"reordered = {kind}({component}=[p, p, q])\n"
+    )
+    expected = [
+        _check_row("changed", kind.lower(), component, "removed", _at("p", 1, 1), None),
+    ]
+    if component.startswith("explore_"):
+        expected.append(
+            _check_row("extended", kind.lower(), component, "review", None, _at("r", 2, 3))
+        )
+    assert _guards(spec, before, after)["changed_checks"] == expected
+
+
+@pytest.mark.parametrize("kind,component", [("Action", "explore_pre"), ("Spec", "explore_states")])
+@pytest.mark.parametrize("empty", ["", "None", "[]"])
+def test_new_exploration_limits_from_empty_or_default(spec, kind, component, empty):
+    old_arg = f"{component}={empty}" if empty else ""
+    before = f"limited = {kind}({old_arg})\n"
+    after = f"limited = {kind}({component}=Not(Box.flag))\n"
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("limited", kind.lower(), component, "review", None, _at("Not(Box.flag)", 1, 0))
+    ]
+
+
+def test_new_actions_with_explicit_exploration_limits(spec):
+    before = "existing = Action()\nreplaced = factory()\nswitched = Spec()\n"
+    after = (
+        "existing = Action()\n"
+        "added = analint.Action(id='new/id', post=[p], ensures=[q], explore_pre=[r, r])\n"
+        "replaced: Action = Action(explore_pre=limits(), **options)\n"
+        "unrestricted = Action(post=[p], ensures=[q], explore_pre=None)\n"
+        "switched = Action(explore_pre=[p])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "added", "action", "explore_pre", "review", None, _at("r", 2, 0), check_id="new/id"
+        ),
+        _check_row(
+            "added", "action", "explore_pre", "review", None, _at("r", 2, 1), check_id="new/id"
+        ),
+        _check_row(
+            "replaced", "action", "explore_pre", "review", {"expression": "[]"}, _at("limits()", 3)
+        ),
+        _check_row("switched", "action", "explore_pre", "review", None, _at("p", 5, 0)),
+    ]
+
+
+def test_scalar_old_change_rules(spec):
+    before = (
+        "changed = Action(ensures=Old(Box.flag))\n"
+        "deleted = Action(ensures=Old(Box.flag))\n"
+        "same = Action(ensures=Old(Box.flag))\n"
+    )
+    after = (
+        "changed = Action(ensures=Old(Not(Box.flag)))\n"
+        "deleted = Action(ensures=None)\n"
+        "same = Action(ensures=[Old(Box.flag)])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "changed",
+            "action",
+            "ensures",
+            "review",
+            _at("Old(Box.flag)", 1, 0),
+            _at("Old(Not(Box.flag))", 1, 0),
+        ),
+        _check_row("deleted", "action", "ensures", "removed", _at("Old(Box.flag)", 2, 0), None),
+    ]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_spec_initial_and_budget_defaults(spec, restore):
+    default = "root = Spec()\n"
+    custom = "root = Spec(initial=Initial(), max_states=250)\n"
+    expected = [
+        _check_row(
+            "root", "spec", "initial", "review", {"expression": "None"}, _at("Initial()", 1)
+        ),
+        _check_row("root", "spec", "max_states", "review", {"expression": "10000"}, _at("250", 1)),
+    ]
+    if restore:
+        default, custom = custom, default
+        for row in expected:
+            row["before"], row["after"] = row["after"], row["before"]
+    assert _guards(spec, default, custom)["changed_checks"] == expected
+
+
+def test_removed_and_replaced_action_and_spec_declarations(spec):
+    before = (
+        "deleted = Action(id='rule/id', post=[p])\n"
+        "generated = Action(ensures=[q])\n"
+        "limit = Action(explore_pre=[p])\n"
+        "plain = Action(pre=[p], post=None, ensures=[], explore_pre=None)\n"
+        "root = Spec(id='root/id', initial=Initial())\n"
+        "empty = Spec(initial=None, max_states=10000, explore_states=[])\n"
+    )
+    after = "generated = make_action()\nroot = make_spec()\n"
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row(
+            "deleted",
+            "action",
+            "declaration",
+            "removed",
+            _at("deleted = Action(id='rule/id', post=[p])", 1),
+            None,
+            check_id="rule/id",
+        ),
+        _check_row(
+            "generated",
+            "action",
+            "declaration",
+            "review",
+            _at("generated = Action(ensures=[q])", 2),
+            _at("generated = make_action()", 1),
+        ),
+        _check_row(
+            "limit",
+            "action",
+            "declaration",
+            "removed",
+            _at("limit = Action(explore_pre=[p])", 3),
+            None,
+        ),
+        _check_row(
+            "root",
+            "spec",
+            "declaration",
+            "review",
+            _at("root = Spec(id='root/id', initial=Initial())", 5),
+            _at("root = make_spec()", 2),
+            check_id="root/id",
+        ),
+    ]
+
+
+def test_opaque_action_and_spec_check_edits(spec):
+    before = (
+        "action = Action(post=checks, ensures=[p, *rules], explore_pre=limits(1))\n"
+        "root = Spec(explore_states=[p, *limits], initial=roots(1), max_states=budget)\n"
+        "unpacked = Action(id='old/id', **options)\n"
+        "unpacked_root = Spec(**options)\n"
+        "explicit = Action(post=[p], **options)\n"
+    )
+    after = (
+        "action = Action(post=[p, q], ensures=[p], explore_pre=None)\n"
+        "root = Spec(explore_states=[p], initial=roots(2), max_states=other_budget)\n"
+        "unpacked = Action(id='new-id', **new_options)\n"
+        "unpacked_root = Spec(explore_states=[q])\n"
+        "explicit = Action(post=[q], **options)\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("action", "action", "post", "review", _at("checks", 1), _at("[p, q]", 1)),
+        _check_row("action", "action", "ensures", "review", _at("[p, *rules]", 1), _at("[p]", 1)),
+        _check_row(
+            "action", "action", "explore_pre", "review", _at("limits(1)", 1), _at("None", 1)
+        ),
+        _check_row("explicit", "action", "post", "review", _at("p", 5, 0), _at("q", 5, 0)),
+        _check_row(
+            "root", "spec", "explore_states", "review", _at("[p, *limits]", 2), _at("[p]", 2)
+        ),
+        _check_row("root", "spec", "initial", "review", _at("roots(1)", 2), _at("roots(2)", 2)),
+        _check_row(
+            "root", "spec", "max_states", "review", _at("budget", 2), _at("other_budget", 2)
+        ),
+        _check_row(
+            "unpacked",
+            "action",
+            "declaration",
+            "review",
+            _at("Action(id='old/id', **options)", 3),
+            _at("Action(id='new-id', **new_options)", 3),
+            check_id="old/id",
+        ),
+        _check_row(
+            "unpacked_root",
+            "spec",
+            "declaration",
+            "review",
+            _at("Spec(**options)", 4),
+            _at("Spec(explore_states=[q])", 4),
+        ),
+    ]
+
+
+def test_action_and_spec_checks_ignore_benign_edits(spec):
+    before = (
+        "action = Action(id='old', name='old', description='old', tags=['old'], "
+        "params=[param], where=[p], family='old', pre=[p], effect=[e], emits=[E], "
+        "post=Box.n > 0, ensures=rule, explore_pre=Not(Box.flag))\n"
+        "root = Spec(id='old', name='old', version='1', description='old', imports=[contract], "
+        "entities=[Box], scopes=[scope], events=[E], invariants=[inv], actions=[action], "
+        "lifecycles=[lc], flows=[flow], scenarios=[case], queries=[query], explore_states=limit)\n"
+        "empty = Action(post=None, ensures=[], explore_pre=None)\n"
+        "defaults = Spec()\n"
+        "opaque = Action(**options, pre=[p], effect=[e], emits=[E], name='old', post=[q, p])\n"
+        "opaque_root = Spec(**options, actions=[action], name='old', explore_states=[p, q])\n"
+        "rule = Box.n > 0\n"
+    )
+    after = (
+        "# shifted\n"
+        "action: Action = analint.Action(explore_pre=[Not(Box.flag)], ensures=[p, rule], "
+        "post=[Box.n > 0, q], emits=[F], effect=[f], pre=[q], family='new', where=[q], "
+        "params=[other], tags=[], description='new', name='new', id='new')\n"
+        "root: Spec = analint.Spec(explore_states=[limit], queries=[], scenarios=[], flows=[], "
+        "lifecycles=[], actions=[], invariants=[], events=[], scopes=[], entities=[], imports=[], "
+        "description='new', version='2', name='new', id='new')\n"
+        "empty = Action()\n"
+        "defaults = Spec(initial=None, max_states=10_000, explore_states=None)\n"
+        "opaque = Action(emits=[F], effect=[f], pre=[q], name='new', post=[p, q, r], **options)\n"
+        "opaque_root = Spec(name='new', actions=[], explore_states=[q, p], **options)\n"
+        "rule = Box.n > 1\n"
+        "new = Action(post=[q], ensures=[q])\n"
+    )
+    assert _guards(spec, before, after)["changed_checks"] == []
+
+
 @pytest.mark.parametrize("replacement", ["cash == requested", "cash >= 1"])
 def test_one_sided_guard_edit_keeps_refs_but_flags_the_other_path(spec, replacement):
     original = (

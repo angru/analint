@@ -410,6 +410,8 @@ def _dsl_name(node: ast.expr) -> str:
 
 _QUERY_POSITIONAL = ("given", "given_any", "id", "label", "max_states", "initial")
 _CHECK_POSITIONAL = {
+    "Action": (),
+    "Spec": (),
     "Scenario": (),
     "Flow": ("given", "steps", "id", "description", "name"),
     "Invariant": ("expression", "label", "id", "description", "tags"),
@@ -419,6 +421,39 @@ _CHECK_POSITIONAL = {
     "NoDeadEnd": ("goal", *_QUERY_POSITIONAL),
     "DeadActions": _QUERY_POSITIONAL,
 }
+
+_MODEL_OTHER_FIELDS = {
+    "Action": {
+        "id",
+        "name",
+        "description",
+        "tags",
+        "pre",
+        "effect",
+        "emits",
+        "params",
+        "where",
+        "family",
+    },
+    "Spec": {
+        "id",
+        "name",
+        "description",
+        "version",
+        "imports",
+        "entities",
+        "scopes",
+        "events",
+        "invariants",
+        "actions",
+        "lifecycles",
+        "flows",
+        "scenarios",
+        "queries",
+    },
+}
+_MODEL_PREDICATES = ("post", "ensures", "explore_pre", "explore_states")
+_LIMIT_PREDICATES = ("explore_pre", "explore_states")
 
 
 def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
@@ -456,7 +491,10 @@ def _check_arguments(call: ast.Call) -> dict[str, ast.expr] | None:
     for kw in call.keywords:
         if kw.arg is None or kw.arg in result:
             return None
-        if kind not in ("Scenario", "Flow") and not (
+        if kind in _MODEL_OTHER_FIELDS:
+            if kw.arg not in _MODEL_OTHER_FIELDS[kind] and kw.arg not in _check_defaults(kind):
+                return None
+        elif kind not in ("Scenario", "Flow") and not (
             kw.arg in _CHECK_POSITIONAL[kind] or (kind == "NoDeadEnd" and kw.arg == "where")
         ):
             return None
@@ -479,7 +517,9 @@ def _syntax(node: ast.AST | None) -> str:
     return ast.dump(node) if node is not None else ""
 
 
-def _opaque_signature(call: ast.Call) -> tuple[list[str], list[str]]:
+def _opaque_signature(
+    call: ast.Call, *, compared: Sequence[str] = ()
+) -> tuple[list[str], list[str]]:
     kind = _dsl_name(call.func)
     if kind in ("Scenario", "Flow"):
         return (
@@ -492,7 +532,7 @@ def _opaque_signature(call: ast.Call) -> tuple[list[str], list[str]]:
         )
     # Compare known arguments by name, but keep the order of opaque unpackings.
     bound, remaining = _positional_prefix(call)
-    metadata = {"id", "label"}
+    metadata = _MODEL_OTHER_FIELDS.get(kind, {"id", "label"}).union(compared)
     if kind == "Invariant":
         metadata.update(("description", "tags"))
     # Moving a positional argument across *args can change the unpacked binding.
@@ -521,12 +561,16 @@ def _expectation(node: ast.expr | None) -> str | None:
 
 
 def _check_items(node: ast.expr | None, component: str) -> list[ast.expr] | None:
+    if component in _MODEL_PREDICATES and isinstance(node, ast.Constant) and node.value is None:
+        return []
     if isinstance(node, ast.List) or (component == "steps" and isinstance(node, ast.Tuple)):
         return None if any(isinstance(item, ast.Starred) for item in node.elts) else node.elts
-    if component == "then":
+    if component == "then" or component in _MODEL_PREDICATES:
         # A helper or reference may produce several assertions.
         match node:
             case ast.Compare() | ast.Constant(value=True | False):
+                return [node]
+            case ast.Call(func=func) if component == "ensures" and _dsl_name(func) == "Old":
                 return [node]
             case ast.Call(func=func) if _dsl_name(func) in (
                 "And",
@@ -679,9 +723,9 @@ def _component_changes(
             if previous != current:
                 yield "reversed", _evidence(old), _evidence(new)
             return
-    if component in ("then", "steps"):
+    if component in ("then", "steps") or component in _MODEL_PREDICATES:
         old_items, new_items = _check_items(old, component), _check_items(new, component)
-        if component == "then":
+        if component != "steps":
             # A name, attribute or subscript may refer to an entire list. An
             # occurrence inside the other version's literal list is evidence
             # of its use as a single assertion.
@@ -698,13 +742,51 @@ def _component_changes(
             ):
                 new_items = [new]
         if old_items is not None and new_items is not None:
-            yield from _sequence_changes(old_items, new_items, component)
+            if component in _MODEL_PREDICATES:
+                yield from _predicate_changes(old_items, new_items, component)
+            else:
+                yield from _sequence_changes(old_items, new_items, component)
             return
     yield "review", _evidence(old), _evidence(new)
 
 
+def _predicate_changes(
+    old: Sequence[ast.expr], new: Sequence[ast.expr], component: str
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    # Match identical occurrences first, regardless of order. Remaining items
+    # are paired in source order as review candidates for replacements.
+    by_syntax = defaultdict(deque)
+    for j, node in enumerate(new):
+        by_syntax[_syntax(node)].append(j)
+    removed = []
+    retained = set()
+    for i, node in enumerate(old):
+        matches = by_syntax[_syntax(node)]
+        if matches:
+            retained.add(matches.popleft())
+        else:
+            removed.append(i)
+    added = (j for j in range(len(new)) if j not in retained)
+    for i, j in zip_longest(removed, added):
+        if i is None and component not in _LIMIT_PREDICATES:
+            continue
+        yield (
+            "removed" if j is None else "review",
+            _evidence(old[i], i) if i is not None else None,
+            _evidence(new[j], j) if j is not None else None,
+        )
+
+
 def _check_defaults(kind: str) -> dict[str, ast.expr | None]:
     empty = ast.List(elts=[], ctx=ast.Load())
+    if kind == "Action":
+        return dict(post=empty, ensures=empty, explore_pre=empty)
+    if kind == "Spec":
+        return dict(
+            explore_states=empty,
+            initial=ast.Constant(value=None),
+            max_states=ast.Constant(value=10_000),
+        )
     if kind == "Scenario":
         return {
             "expected": ast.Attribute(
@@ -732,36 +814,92 @@ def _check_defaults(kind: str) -> dict[str, ast.expr | None]:
     return defaults
 
 
+def _has_model_checks(kind: str, arguments: dict[str, ast.expr] | None) -> bool:
+    if arguments is None:
+        return True  # Opaque unpacking may supply checks.
+    for component, default in _check_defaults(kind).items():
+        value = arguments.get(component, default)
+        if component in _MODEL_PREDICATES:
+            if _check_items(value, component) != []:
+                return True
+        elif _syntax(value) != _syntax(default):
+            return True
+    return False
+
+
+def _check_identity(key: str, call: ast.Call, arguments: dict[str, ast.expr] | None) -> dict:
+    kind = _dsl_name(call.func)
+    # A leading positional ID is still known when a later argument is opaque.
+    id_arguments = arguments or {}
+    if arguments is None and kind not in ("Scenario", "Flow"):
+        id_arguments, _ = _positional_prefix(call)
+    literal_id = next(
+        (kw.value for kw in call.keywords if kw.arg == "id"),
+        id_arguments.get("id"),
+    )
+    check_id = (
+        literal_id.value
+        if isinstance(literal_id, ast.Constant)
+        and isinstance(literal_id.value, str)
+        and literal_id.value
+        else key.rpartition(":")[2]
+    )
+    return {"kind": kind.lower(), "key": key, "id": check_id}
+
+
+def _check_component_rows(
+    identity: dict,
+    defaults: dict[str, ast.expr | None],
+    previous: dict[str, ast.expr],
+    current: dict[str, ast.expr],
+) -> Iterator[dict]:
+    for component, default in defaults.items():
+        for classification, old_evidence, new_evidence in _component_changes(
+            previous.get(component, default), current.get(component, default), component
+        ):
+            yield {
+                **identity,
+                "component": component,
+                "classification": classification,
+                "before": old_evidence,
+                "after": new_evidence,
+            }
+
+
 def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    """Inventory edits to previously declared checks using the source snapshots."""
+    """Inventory edits to declared checks and new exploration restrictions."""
     rows = []
-    for key, definition in sorted(before.definitions.items()):
+    for key in sorted(before.definitions.keys() | after.definitions.keys()):
+        definition = before.definitions.get(key)
+        replacement = after.definitions.get(key)
         old = _check_call(key, definition)
+        new = _check_call(key, replacement)
+        new_kind = _dsl_name(new.func) if new is not None else ""
+        if (
+            new is not None
+            and new_kind in _MODEL_OTHER_FIELDS
+            and (old is None or _dsl_name(old.func) != new_kind)
+        ):
+            # Report explicitly supplied exploration inputs on new declarations.
+            defaults = {
+                name: default
+                for name, default in _check_defaults(new_kind).items()
+                if name not in ("post", "ensures")
+            }
+            explicit = {kw.arg: kw.value for kw in new.keywords if kw.arg in defaults}
+            rows.extend(
+                _check_component_rows(_check_identity(key, new, {}), defaults, {}, explicit)
+            )
         if old is None:
             continue
         kind = _dsl_name(old.func)
         previous = _check_arguments(old)
-        # A leading positional ID is still known when a later argument is opaque.
-        id_arguments = previous or {}
-        if previous is None and kind not in ("Scenario", "Flow"):
-            id_arguments, _ = _positional_prefix(old)
-        literal_id = next(
-            (kw.value for kw in old.keywords if kw.arg == "id"),
-            id_arguments.get("id"),
-        )
-        check_id = (
-            literal_id.value
-            if isinstance(literal_id, ast.Constant)
-            and isinstance(literal_id.value, str)
-            and literal_id.value
-            else key.rpartition(":")[2]
-        )
-        identity = {"kind": kind.lower(), "key": key, "id": check_id}
-        replacement = after.definitions.get(key)
-        new = _check_call(key, replacement)
+        identity = _check_identity(key, old, previous)
         current = _check_arguments(new) if new is not None else None
         defaults = _check_defaults(kind)
-        if replacement is None or new is None or _dsl_name(new.func) != kind:
+        if replacement is None or new is None or new_kind != kind:
+            if kind in _MODEL_OTHER_FIELDS and not _has_model_checks(kind, previous):
+                continue
             classification = "removed" if replacement is None else "review"
             if (
                 new is not None
@@ -781,14 +919,24 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                     **identity,
                     "component": "declaration",
                     "classification": classification,
-                    "before": _evidence(definition.node),
+                    "before": _evidence(definition.node if definition else None),
                     "after": _evidence(replacement.node if replacement else None),
                 }
             )
+            continue
         elif previous is None or current is None:
             # Unknown argument expansion may supply any checked component.
-            # Ignore edits confined to explicitly supplied metadata.
-            if _opaque_signature(old) != _opaque_signature(new):
+            # Ignore edits confined to fields outside the inventory.
+            compared = []
+            if kind in _MODEL_OTHER_FIELDS:
+                # When unpacking is unchanged, explicitly supplied components
+                # on both sides can still be compared independently.
+                previous = {kw.arg: kw.value for kw in old.keywords if kw.arg in defaults}
+                current = {kw.arg: kw.value for kw in new.keywords if kw.arg in defaults}
+                compared = [name for name in defaults if name in previous and name in current]
+            if _opaque_signature(old, compared=compared) != _opaque_signature(
+                new, compared=compared
+            ):
                 rows.append(
                     {
                         **identity,
@@ -798,20 +946,11 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                         "after": _evidence(new),
                     }
                 )
-        else:
-            for component, default in defaults.items():
-                for classification, old_evidence, new_evidence in _component_changes(
-                    previous.get(component, default), current.get(component, default), component
-                ):
-                    rows.append(
-                        {
-                            **identity,
-                            "component": component,
-                            "classification": classification,
-                            "before": old_evidence,
-                            "after": new_evidence,
-                        }
-                    )
+                continue
+            if previous is None or current is None:
+                continue
+            defaults = {name: defaults[name] for name in compared}
+        rows.extend(_check_component_rows(identity, defaults, previous, current))
     return rows
 
 

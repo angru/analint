@@ -5,7 +5,19 @@ import operator
 
 import pytest
 
-from analint import Action, Add, Entity, Field, If, Old, Reachable, Set, Spec
+from analint import (
+    Action,
+    Add,
+    DeadActions,
+    Entity,
+    Field,
+    If,
+    Invariant,
+    Old,
+    Reachable,
+    Set,
+    Spec,
+)
 from analint.backends.fast import circuits
 from analint.backends.fast.check import FastRun
 from analint.backends.fast.native import BDD, load
@@ -77,10 +89,10 @@ def test_union_reuses_only_individually_proved_rules(monkeypatch, case):
     original = FastRun.ensure_rules
     requested = []
 
-    def record(self, entries, analysis, initials, source):
+    def record(self, entries, analysis, initials, source, **kwargs):
         if source == "query:combined":
             requested.extend(plan.index for plan, _ in entries)
-        result = original(self, entries, analysis, initials, source)
+        result = original(self, entries, analysis, initials, source, **kwargs)
         if source == "query:single" and case == "incomplete":
             result[1] = ([], False)
         return result
@@ -97,3 +109,42 @@ def test_union_reuses_only_individually_proved_rules(monkeypatch, case):
         if row["stage"] == "change_rule_cache_hit"
     )
     assert hits == 2 - len(requested)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_focused_dead_actions_reuses_proved_canonical_suffix(monkeypatch, broken):
+    class Ledger(Entity):
+        tier: int = 0
+        count: int = 0
+
+    post = Action(
+        id="post",
+        effect=[Set(Ledger.count, 1)],
+        ensures=[Ledger.count == 1, Ledger.tier != (1 if broken else 2)],
+    )
+    spec = Spec(
+        id="ledger",
+        name="Ledger",
+        actions=[post],
+        invariants=[Invariant(Ledger.count >= 0, id="nonnegative")],
+        queries=[DeadActions(id="live", given_any=[[Ledger(tier=1)]])],
+    )
+    original = FastRun.ensure_rules
+    sizes = []
+
+    def record(self, entries, analysis, initials, source, **kwargs):
+        sizes.append(len(initials))
+        return original(self, entries, analysis, initials, source, **kwargs)
+
+    monkeypatch.setattr(FastRun, "ensure_rules", record)
+    full = validate_spec(spec, fast=True, explain_work=True)
+    assert sizes and max(sizes) == 1
+    sizes.clear()
+    focused = validate_spec(spec, fast=True, checks=["query:live"], explain_work=True)
+    assert sizes == [1, 1]
+    assert focused.verdict == full.verdict == ("FAIL" if broken else "PASS")
+    assert focused.exploration_work and not focused.exploration_work["change_rule_fallbacks"]
+    errors = [f for f in focused.exploration_findings if f.code == Code.ENSURE_VIOLATED]
+    assert len(errors) == int(broken)
+    if broken:
+        assert "init #1" in errors[0].message

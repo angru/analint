@@ -856,6 +856,8 @@ class FastRun:
         analysis: SliceAnalysis,
         initials: list[dict],
         source: str,
+        *,
+        trimmed: bool,
     ) -> dict[int, tuple[list[Finding], bool]]:
         deadline = monotonic() + CHANGE_RULE_BDD_SECONDS
         location = f"action:{entries[0][0].action.id}"
@@ -868,7 +870,15 @@ class FastRun:
                     groups.setdefault(piece.key, (piece, []))[1].append(plan)
             for piece, plans in groups.values():
                 results.update(
-                    self._ensure_group(plans, analysis, piece, initials, source, deadline)
+                    self._ensure_group(
+                        plans,
+                        analysis,
+                        piece,
+                        initials,
+                        source,
+                        deadline=deadline,
+                        trimmed=trimmed,
+                    )
                 )
         return results
 
@@ -978,12 +988,14 @@ class FastRun:
         piece: Slice,
         initials: list[dict],
         source: str,
+        *,
+        trimmed: bool,
         deadline: float,
     ) -> dict[int, tuple[list[Finding], bool]]:
         action = plans[0].action
         location = f"action:{action.id}"
         inputs = self._graph_inputs(analysis, piece, initials)
-        multi_root = len(inputs[1]) > 1
+        multi_root = trimmed or len(inputs[1]) > 1
         work = current_work.get()
 
         def witnesses(

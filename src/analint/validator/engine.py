@@ -1189,6 +1189,7 @@ def _check_change_rules(
         proved_roots: dict[EnsurePlan, set[bytes]] = {}
         for key in sorted(symbolic_jobs, key=len):
             roots = frozenset(key)
+            prefixes: dict[int, list[dict]] = {}
             for entries, initials, source in symbolic_jobs[key]:
                 report_phase(source)
                 action = entries[0][0].action
@@ -1204,7 +1205,26 @@ def _check_change_rules(
                     else:
                         pending.append((plan, piece))
                 if pending:
-                    decisions.update(fast_run.ensure_rules(pending, analysis, initials, source))
+                    # DeadActions appends canonical starts to its declared roots.
+                    # Drop only a suffix proved for every pending rule, keeping
+                    # the original root numbers for witnesses and the entire
+                    # input for stock fallback.
+                    end = len(initials)
+                    while end and all(
+                        key[end - 1] in proved_roots.get(plan, ()) for plan, _ in pending
+                    ):
+                        end -= 1
+                    if end < len(initials) and end not in prefixes:
+                        prefixes[end] = initials[:end]
+                    decisions.update(
+                        fast_run.ensure_rules(
+                            pending,
+                            analysis,
+                            prefixes.get(end, initials),
+                            source,
+                            trimmed=end < len(initials),
+                        )
+                    )
                     for plan, _ in pending:
                         errors, complete = decisions.get(plan.index, ([], False))
                         if complete and not errors:

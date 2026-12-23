@@ -1270,8 +1270,11 @@ ID and source key.
 
 The inventory compares top-level assignments and annotated assignments to named variables using
 `Scenario`, `Flow`, `Invariant`, `Reachable`, `Unreachable`, `AlwaysHolds`,
-`NoDeadEnd`, `DeadActions`, `Action` and `Spec` calls (also with the `analint.` prefix).
-Constructor import aliases are outside this inventory's scope. It inspects
+`NoDeadEnd`, `DeadActions`, `Action` and `Spec` calls. Constructors can be bare,
+`analint.`-qualified, or explicitly imported as `from analint import Reachable as Goal`
+or `import analint as a` followed by `a.Reachable(...)`. They resolve in the
+declaring module of each revision. Arbitrary Python aliases and re-exports
+are outside this scope. The inventory inspects
 scenario expectations, assertions, actions and starting snapshots, and flow
 snapshots and ordered steps.
 It also inspects invariant expressions, query predicates and goals,
@@ -1279,7 +1282,8 @@ It also inspects invariant expressions, query predicates and goals,
 `max_states`). Changes to these components receive `review`, including newly
 supplied inputs and arguments removed to restore their defaults. Equivalent
 positional and keyword arguments, explicit defaults and metadata edits are
-ignored. A constructor switch includes the old and new declarations as evidence.
+ignored. A constructor switch includes the old and new declarations as evidence,
+with a resolved `constructor` name when aliases obscure the switch.
 The `reversed` classification describes the source switch between reachability
 requirements. Logical negation across multiple roots requires separate analysis.
 Adding assertions alone produces no loss hint. Adding an action or a refusal
@@ -1380,8 +1384,8 @@ analysis remain outside the scope of this inventory.
 one identifiable top-level `Spec` declaration. It joins the root's
 `scenarios`, `flows`, `invariants` and `queries` with the corresponding
 lists on the named `Contract` declarations in `Spec.imports`. It supports
-top-level assignments and annotated assignments using direct or
-`analint.`-qualified constructors, literal lists and tuples of named checks,
+top-level assignments and annotated assignments using the same constructor
+import forms (including for `Spec` and `Contract`), literal lists and tuples of named checks,
 and explicit local imports, including aliases and module attributes. Each
 revision's references resolve independently to repository-relative declaration
 keys. A chained assignment uses its first named target as the declaration key.

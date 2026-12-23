@@ -1213,6 +1213,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
+| `check_dependency_review` | Review candidates for edits to directly named values retained in the checked components of matched declarations. |
 | `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
@@ -1301,6 +1302,42 @@ These are syntactic review candidates. The comparison cannot decide semantic
 weakening or follow changed helpers inside otherwise unchanged declarations.
 Generated checks, business guards, effects and event emissions require
 separate review. The inventory does not affect validation verdicts.
+
+`check_dependency_review` supplements this inventory for named declarations
+of the same constructor kind present in both revisions, using the same
+constructor and argument-binding scope for the consumers. It resolves names
+and explicit local import aliases and module attributes independently in
+each snapshot. It compares retained direct reads of simple module-level
+assignments and annotated assignments, including whole checked arguments,
+items in literal lists or tuples, and names inside expressions such as
+`Assert(p)`, `Box.n >= LIMIT` and `Emitted(Signal, code=LIMIT)`.
+Binding changes to another identifiable value declaration receive `review`.
+Repeated references to the same dependency pair within a component are
+deduplicated.
+
+Whole named arguments use the same component comparison as inline
+expressions where supported. Assertion additions, additions to postconditions
+or change rules, and predicate reorderings alone produce no loss hint.
+Removals, duplicate occurrences, flow order and refusal changes, and added
+exploration restrictions follow the inline rules above. Other direct value
+edits receive `review`.
+
+Rows use the same check identity, component and classification as
+`changed_checks`. Both `before` and `after` identify the dependency's
+`key`, value `expression` and source `line`. For list or step changes,
+the affected occurrence has additional `item` evidence with its expression,
+line and index. When the source graph tracks later edits to a dependency,
+changed values or edits receive `review` with `reason: "tracked_edits"`
+and the recorded statements in `edits`; literal indices are uncertain.
+
+This comparison is limited to direct values. Standalone calls supplying a
+named value must be known DSL value constructors or directly written
+instances of identifiable local classes. The review stops at model
+declarations (including imported constructor aliases), functions,
+comprehensions, generated declarations and opaque argument unpackings.
+Further dependencies of a named value require separate review using the
+source graph. These candidates describe source edits. Semantic weakening
+requires analysis of the model.
 
 `membership_review` compares explicit registration when each snapshot contains
 one identifiable top-level `Spec` declaration. It joins the root's

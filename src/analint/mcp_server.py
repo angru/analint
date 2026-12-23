@@ -299,10 +299,17 @@ def build_server() -> Any:
         Action.post, Action.ensures, Action.explore_pre, Spec.explore_states,
         Spec.initial and Spec.max_states, including added exploration limits.
         The inventory covers direct declarations and reports syntactic evidence.
+        `check_dependency_review` compares retained direct named values in
+        matched checks, including explicit local import aliases and module
+        attributes. Whole named arguments use the inline loss rules. Direct
+        value edits and binding changes receive review; tracked in-place
+        edits include uncertainty evidence. This covers simple module-level
+        assignments and annotated assignments, without traversing further
+        helpers, functions, comprehensions, generated or model declarations.
         `membership_review` reports lost explicit scenario, flow, invariant and
         query registrations in a single Spec and its imported Contracts, with
         review candidates for changed opaque registration expressions or imports.
-        Generated checks, helper edits, business guards, effects
+        Generated checks, transitive helper edits, business guards, effects
         and emissions require separate review. Run check to verify behaviour.
         """
         return source_impact(base, Path(path))

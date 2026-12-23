@@ -311,8 +311,14 @@ def build_server() -> Any:
         `membership_review` reports lost explicit scenario, flow, invariant and
         query registrations in a single Spec and its imported Contracts, with
         review candidates for changed opaque registration expressions or imports.
-        Generated checks, function helper edits, business guards, effects
-        and emissions require separate review. Run check to verify behaviour.
+        `unresolved_check_review` follows retained local source dependencies
+        behind opaque checked inputs and explicit registrations, including helper
+        calls, comprehensions, starred values and keyword unpacking. It reports
+        changed source with component, line and dependency-chain evidence for
+        review. Explicit metadata and ordinary action references are excluded.
+        It does not evaluate helpers, generated checks or runtime membership,
+        resolve arbitrary constructor aliases or analyze top-level loops.
+        Run check to verify behaviour.
         """
         return source_impact(base, Path(path))
 

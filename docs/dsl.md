@@ -5,6 +5,15 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.18.0
+
+Existing specifications and 0.17.x route locks work unchanged. Use
+[`check --base main`](cli.md#actions-that-never-fired) to focus
+`never_fired` notes on affected actions. This option leaves the requested
+checks and verdict unchanged. Omit it to see all coverage notes.
+If you keep a local copy of the agent skill, refresh it to pick up the
+[changed checks guidance](agents.md#finish-with-evidence).
+
 ## Migrating to 0.17.3
 
 Existing specifications and 0.17.x route locks work unchanged. A query

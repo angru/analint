@@ -1,9 +1,9 @@
 # analint roadmap
 
-**0.17.3** reuses computed reachability data in focused queries and keeps
-unselected invariants diagnostic during `DeadActions` checks.
+**0.18.0** adds [`check --base REV`](docs/cli.md#actions-that-never-fired)
+to focus coverage notes on actions affected by a change.
 [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.17.3/) · [Changelog](CHANGELOG.md)
+[PyPI](https://pypi.org/project/analint/0.18.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

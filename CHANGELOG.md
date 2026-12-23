@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-23
+
 ### Added
 
 - `check --base REV` filters `never_fired` notes by affected action ID, including
@@ -18,6 +20,8 @@ All notable changes to this project are documented here. The format is based on
 
 - Text reports show whole-model coverage for `DeadActions` when all actions
   already fired from canonical starts under `--fast` (#262).
+- `mutate --base` resolves individually registered parameter bindings and
+  keeps unrelated actions that share a family name out of the selection.
 
 ## [0.17.3] — 2026-12-23
 

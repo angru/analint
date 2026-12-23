@@ -1212,7 +1212,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
-| `changed_checks` | Previously declared scenarios and flows with removed or reversed expectations, or other changes to review. |
+| `changed_checks` | Previously declared scenarios, flows, invariants and queries with removed or reversed requirements, or other changes to review. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1252,29 +1252,39 @@ same unpacked single-argument helper. Only an edit to the operator alone or
 the right operand alone qualifies. These hints can miss related conditions
 and can also flag deliberate differences. They never affect a check verdict.
 
-Each `changed_checks` row identifies the `kind` (scenario or flow), the
-repository-relative declaration `key`, its base `id` (literal ID or inferred
-name), and the changed `component`. The `classification` is `removed` for
+Each `changed_checks` row identifies the `kind` (the base constructor name in
+lowercase), the repository-relative declaration `key`, its base `id` (literal ID
+or inferred name), and the changed `component`. The `classification` is `removed` for
 deleted declarations, dropped literal list items or dropped emitted payload
 fields, `reversed` for explicit PASS/FAIL or accepted/refused switches
-(including default PASS), and `review` for other edits, including reordered
-flow steps. Evidence in `before` and `after` contains a rendered Python
+(including default PASS) and direct `Reachable`/`Unreachable` switches with
+unchanged predicates and search inputs, and `review` for other edits, including
+reordered flow steps. Evidence in `before` and `after` contains a rendered Python
 expression, its source line when present and a zero-based list `index` for
 individual assertions and steps. A missing side is null. An implicit default
 has no source line.
 
-The inventory compares top-level assignments to named variables using
-`Scenario(...)` and `Flow(...)` calls (also with the `analint.` prefix).
+The inventory compares previously declared top-level assignments to named variables using
+`Scenario`, `Flow`, `Invariant`, `Reachable`, `Unreachable`, `AlwaysHolds`,
+`NoDeadEnd` and `DeadActions` calls (also with the `analint.` prefix).
 Constructor import aliases are outside this inventory's scope. It inspects
 scenario expectations, assertions, actions and starting snapshots, and flow
 snapshots and ordered steps.
+It also inspects invariant expressions, query predicates and goals,
+`NoDeadEnd.where`, and query search inputs (`given`, `given_any`, `initial`,
+`max_states`). Changes to these components receive `review`, including newly
+supplied inputs and arguments removed to restore their defaults. Equivalent
+positional and keyword arguments, explicit defaults and metadata edits are
+ignored. A constructor switch includes the old and new declarations as evidence.
+The `reversed` classification describes the source switch between reachability
+requirements. Logical negation across multiple roots requires separate analysis.
 Adding assertions alone produces no loss hint. Adding an action or a refusal
 step produces a review hint. Dynamic expressions, shared list references and
-unpacked lists are compared as source where their contents are unknown.
+unpacked arguments are compared as source where their contents are unknown.
 These are syntactic review candidates. The comparison cannot decide semantic
 weakening or follow changed helpers inside otherwise unchanged declarations.
-Generated checks, registration-only removals and other check kinds require
-separate review. The inventory does not affect validation verdicts.
+Generated checks, registration-only changes, and changes to `Action` and `Spec`
+fields require separate review. The inventory does not affect validation verdicts.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry and its explicit local imports below the entry directory. Each name

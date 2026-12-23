@@ -408,6 +408,19 @@ def _dsl_name(node: ast.expr) -> str:
     return ""
 
 
+_QUERY_POSITIONAL = ("given", "given_any", "id", "label", "max_states", "initial")
+_CHECK_POSITIONAL = {
+    "Scenario": (),
+    "Flow": ("given", "steps", "id", "description", "name"),
+    "Invariant": ("expression", "label", "id", "description", "tags"),
+    "Reachable": ("predicate", *_QUERY_POSITIONAL),
+    "Unreachable": ("predicate", *_QUERY_POSITIONAL),
+    "AlwaysHolds": ("predicate", *_QUERY_POSITIONAL),
+    "NoDeadEnd": ("goal", *_QUERY_POSITIONAL),
+    "DeadActions": _QUERY_POSITIONAL,
+}
+
+
 def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
     if definition is None:
         return None
@@ -421,19 +434,31 @@ def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
             pass
         case _:
             return None
-    return call if _dsl_name(call.func) in ("Scenario", "Flow") else None
+    return call if _dsl_name(call.func) in _CHECK_POSITIONAL else None
+
+
+def _positional_prefix(call: ast.Call) -> tuple[dict[str, ast.expr], list[ast.expr]]:
+    positional = _CHECK_POSITIONAL[_dsl_name(call.func)]
+    bound = {}
+    for index, arg in enumerate(call.args):
+        if index >= len(positional) or isinstance(arg, ast.Starred):
+            return bound, call.args[index:]
+        bound[positional[index]] = arg
+    return bound, []
 
 
 def _check_arguments(call: ast.Call) -> dict[str, ast.expr] | None:
     """Bind the directly written arguments, leaving dynamic unpacking opaque."""
-    positional = (
-        ("given", "steps", "id", "description", "name") if (_dsl_name(call.func) == "Flow") else ()
-    )
-    if len(call.args) > len(positional) or any(isinstance(arg, ast.Starred) for arg in call.args):
+    kind = _dsl_name(call.func)
+    result, remaining = _positional_prefix(call)
+    if remaining:
         return None
-    result = dict(zip(positional, call.args, strict=False))
     for kw in call.keywords:
         if kw.arg is None or kw.arg in result:
+            return None
+        if kind not in ("Scenario", "Flow") and not (
+            kw.arg in _CHECK_POSITIONAL[kind] or (kind == "NoDeadEnd" and kw.arg == "where")
+        ):
             return None
         result[kw.arg] = kw.value
     return result
@@ -452,6 +477,37 @@ def _evidence(node: ast.AST | None, index: int | None = None) -> dict | None:
 
 def _syntax(node: ast.AST | None) -> str:
     return ast.dump(node) if node is not None else ""
+
+
+def _opaque_signature(call: ast.Call) -> tuple[list[str], list[str]]:
+    kind = _dsl_name(call.func)
+    if kind in ("Scenario", "Flow"):
+        return (
+            [_syntax(arg) for arg in call.args],
+            [
+                _syntax(kw)
+                for kw in call.keywords
+                if kw.arg not in ("id", "name", "description", "tags")
+            ],
+        )
+    # Compare known arguments by name, but keep the order of opaque unpackings.
+    bound, remaining = _positional_prefix(call)
+    metadata = {"id", "label"}
+    if kind == "Invariant":
+        metadata.update(("description", "tags"))
+    # Moving a positional argument across *args can change the unpacked binding.
+    if remaining:
+        positional = ["" if name in metadata else _syntax(value) for name, value in bound.items()]
+        keywords = []
+    else:
+        positional = []
+        keywords = [ast.keyword(arg=name, value=value) for name, value in bound.items()]
+    keywords.extend(kw for kw in call.keywords if kw.arg is not None)
+    return (
+        positional + [_syntax(arg) for arg in remaining],
+        sorted(_syntax(kw) for kw in keywords if kw.arg not in metadata)
+        + [_syntax(kw) for kw in call.keywords if kw.arg is None],
+    )
 
 
 def _expectation(node: ast.expr | None) -> str | None:
@@ -647,6 +703,35 @@ def _component_changes(
     yield "review", _evidence(old), _evidence(new)
 
 
+def _check_defaults(kind: str) -> dict[str, ast.expr | None]:
+    empty = ast.List(elts=[], ctx=ast.Load())
+    if kind == "Scenario":
+        return {
+            "expected": ast.Attribute(
+                value=ast.Name(id="Expect", ctx=ast.Load()), attr="PASS", ctx=ast.Load()
+            ),
+            "then": empty,
+            "action": None,
+            "given": empty,
+        }
+    if kind == "Flow":
+        return {"given": None, "steps": empty}
+    if kind == "Invariant":
+        return {"expression": None}
+    defaults: dict[str, ast.expr | None] = {}
+    if kind == "NoDeadEnd":
+        defaults.update(goal=None, where=ast.Constant(value=None))
+    elif kind != "DeadActions":
+        defaults["predicate"] = None
+    defaults.update(
+        given=empty,
+        given_any=empty,
+        initial=ast.Constant(value=None),
+        max_states=ast.Constant(value=None),
+    )
+    return defaults
+
+
 def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
     """Inventory edits to previously declared checks using the source snapshots."""
     rows = []
@@ -656,9 +741,13 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
             continue
         kind = _dsl_name(old.func)
         previous = _check_arguments(old)
+        # A leading positional ID is still known when a later argument is opaque.
+        id_arguments = previous or {}
+        if previous is None and kind not in ("Scenario", "Flow"):
+            id_arguments, _ = _positional_prefix(old)
         literal_id = next(
             (kw.value for kw in old.keywords if kw.arg == "id"),
-            (previous or {}).get("id"),
+            id_arguments.get("id"),
         )
         check_id = (
             literal_id.value
@@ -671,12 +760,27 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
         replacement = after.definitions.get(key)
         new = _check_call(key, replacement)
         current = _check_arguments(new) if new is not None else None
+        defaults = _check_defaults(kind)
         if replacement is None or new is None or _dsl_name(new.func) != kind:
+            classification = "removed" if replacement is None else "review"
+            if (
+                new is not None
+                and {kind, _dsl_name(new.func)} == {"Reachable", "Unreachable"}
+                and previous is not None
+                and current is not None
+                and "predicate" in previous
+                and all(
+                    _syntax(previous.get(component, default))
+                    == _syntax(current.get(component, default))
+                    for component, default in defaults.items()
+                )
+            ):
+                classification = "reversed"
             rows.append(
                 {
                     **identity,
                     "component": "declaration",
-                    "classification": "removed" if replacement is None else "review",
+                    "classification": classification,
                     "before": _evidence(definition.node),
                     "after": _evidence(replacement.node if replacement else None),
                 }
@@ -684,17 +788,7 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
         elif previous is None or current is None:
             # Unknown argument expansion may supply any checked component.
             # Ignore edits confined to explicitly supplied metadata.
-            def signature(call: ast.Call) -> tuple[list[str], list[str]]:
-                return (
-                    [_syntax(arg) for arg in call.args],
-                    [
-                        _syntax(kw)
-                        for kw in call.keywords
-                        if kw.arg not in ("id", "name", "description", "tags")
-                    ],
-                )
-
-            if signature(old) != signature(new):
+            if _opaque_signature(old) != _opaque_signature(new):
                 rows.append(
                     {
                         **identity,
@@ -705,19 +799,6 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                     }
                 )
         else:
-            empty = ast.List(elts=[], ctx=ast.Load())
-            defaults: dict[str, ast.expr | None] = (
-                {
-                    "expected": ast.Attribute(
-                        value=ast.Name(id="Expect", ctx=ast.Load()), attr="PASS", ctx=ast.Load()
-                    ),
-                    "then": empty,
-                    "action": None,
-                    "given": empty,
-                }
-                if kind == "Scenario"
-                else {"given": None, "steps": empty}
-            )
             for component, default in defaults.items():
                 for classification, old_evidence, new_evidence in _component_changes(
                     previous.get(component, default), current.get(component, default), component

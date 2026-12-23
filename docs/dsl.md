@@ -5,6 +5,18 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.17.0
+
+Existing declarations and locks work unchanged. Install `analint[smt]` and
+try [`check --prove`](cli.md#inductive-safety-proofs) for an extra safety
+check. Upgrade all readers before committing a lock from `--fast --prove`.
+Version 0.16.0 rejects the new `[proofs]` section with `--locked`.
+Review `induction.lost` separately even when validation passes.
+
+[`mutate --base`](cli.md#mutate) selects changed items within shared literal
+lists more precisely. Inspect `statement_review` and `loop_review` for changes
+outside the declaration graph.
+
 ## Migrating to 0.16.0
 
 Existing specifications and engine locks work unchanged. After a rule change,

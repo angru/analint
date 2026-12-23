@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-23
+
 ### Added
 
 - Experimental `check --prove` uses optional Z3 to check safety properties
@@ -18,6 +20,9 @@ All notable changes to this project are documented here. The format is based on
 - `mutate --base` now compares individual guards and effects unpacked from
   literal lists and tuples. Adding a field with a new enum type no longer
   selects every rule using the entity (#255).
+- `mutate --base` reviews the affected part of an action when a shared list
+  can be reordered indirectly. Both `impact` and `mutate` flag changed
+  module-level statements outside the declaration graph (#256).
 
 ## [0.16.0] — 2026-12-22
 

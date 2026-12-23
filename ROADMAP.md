@@ -1,8 +1,8 @@
 # analint roadmap
 
-**0.16.0** introduces experimental mutation checks for individual guards and
-effects. [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.16.0/) · [Changelog](CHANGELOG.md)
+**0.17.0** adds experimental inductive proofs and narrows mutation checks.
+[Review a rule change](docs/cli.md#mutate) and replay candidate flows.
+[PyPI](https://pypi.org/project/analint/0.17.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5
@@ -10,11 +10,11 @@ its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
 20 invariants, 240 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)
 
-## Current priorities (2026-12-06)
+## Current priorities (2026-12-23)
 
 1. **Evaluate inductive safety proofs.** The experimental
    [check --prove](docs/cli.md#inductive-safety-proofs) pass is available
-   on this branch. Compare its results against exhaustive exploration and
+   with the SMT extra. Compare its results against exhaustive exploration and
    investigate hypothetical steps before promoting them to examples.
    [#250](https://github.com/angru/analint/issues/250)
 

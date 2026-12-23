@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.17.2] — 2026-12-23
+
 ### Fixed
 
 - Induction now checks safety queries from their declared starts and only

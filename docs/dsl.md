@@ -5,6 +5,15 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.17.2
+
+Existing specifications and 0.17.x route locks work unchanged.
+With [`check --prove`](cli.md#inductive-safety-proofs), each safety query
+uses its declared starts or the canonical defaults. Invariants still cover
+all supplementary starts. Review any new proofs before updating the lock
+with `check --fast --prove`. Focused `DeadActions` checks can now reuse
+completed proofs for canonical starts.
+
 ## Migrating to 0.17.1
 
 Specifications and route locks from 0.17.0 work unchanged. The native BDD

@@ -54,3 +54,30 @@ def test_dead_actions_selects_actions_but_not_other_invariants(tmp_path, engine,
         assert any("up → up" in message for message in violations)
     if selection == "defect":
         assert "transition.postcondition_violated" in errors
+
+
+@pytest.mark.parametrize("engine", ["--fast", "--no-fast"])
+@pytest.mark.parametrize("focused", [False, True])
+def test_canonical_firing_cannot_hide_a_supplementary_defect(tmp_path, engine, focused):
+    entry = tmp_path / "spec.py"
+    entry.write_text(
+        """\
+from analint import Action, Add, DeadActions, Entity, Field, Spec
+
+class Counter(Entity):
+    n: int = Field(2, ge=0, le=3)
+
+up = Action(pre=[Counter.n < 3], effect=[Add(Counter.n, 1)], post=[Counter.n != 1])
+live = DeadActions(given_any=[[Counter(n=0)]])
+spec = Spec(id="counter", name="Counter", actions=[up], queries=[live])
+"""
+    )
+    args = ["--only", "live"] if focused else []
+    run = CliRunner().invoke(app, ["check", str(entry), engine, "-f", "json", *args])
+    report = json.loads(run.stdout)
+    assert report["queries"][0]["status"] == "PASS"
+    assert (run.exit_code, report["verdict"]) == (1, "FAIL")
+    assert any(
+        f["code"] == "transition.postcondition_violated" and f["location"] == "action:up"
+        for f in report["exploration"]
+    )

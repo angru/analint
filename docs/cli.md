@@ -594,8 +594,10 @@ or an exact graph already explored for diagnostic coverage. Attempt counts
 describe the graphs used by the proof itself. For
 `DeadActions`, `states_explored` sums the distinct graphs used to assess
 actions. With `given_any`, the BDD engine uses clean whole-model canonical
-coverage first. The query assesses only actions without a canonical firing
-from the supplementary roots. Other checks that use those roots still run.
+coverage first. A canonical firing suffices to show that an action is live.
+The engine still checks all actions for defects from supplementary roots.
+The query count reflects the graphs used to decide liveness. For a selected
+run, `model_coverage` also counts diagnostic explorations.
 If clean canonical coverage is unavailable, the query uses slices rooted in
 both sets. A smaller proof can complete within the state budget when the exact
 slice would cap, provided the required coverage also completes in a full run. `--no-slice`

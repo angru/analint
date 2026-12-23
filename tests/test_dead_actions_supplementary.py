@@ -2,7 +2,6 @@ import pytest
 
 from analint import Action, DeadActions, Entity, Field, Initial, Invariant, Lifecycle, Set, Spec
 from analint.validator.engine import validate_spec
-from analint.validator.slicing import SliceAnalysis
 
 
 class CoverageState(Entity):
@@ -24,11 +23,7 @@ def coverage_spec(*, supplementary: bool, dead: bool) -> Spec:
     )
 
 
-def test_fast_uses_only_canonical_graph_when_it_fires_every_action(monkeypatch, tmp_path):
-    def unexpected_slice(self, action, initials=None):
-        pytest.fail(f"unexpected per-action slice for {action.id}")
-
-    monkeypatch.setattr(SliceAnalysis, "action_slice", unexpected_slice)
+def test_fast_keeps_canonical_firing_when_the_supplementary_action_is_disabled(tmp_path):
     spec = coverage_spec(supplementary=False, dead=False)
     spec.invariants.append(Invariant(CoverageState.mode >= 0, id="valid_mode"))
     [result] = validate_spec(

@@ -1364,8 +1364,6 @@ class FastRun:
     ) -> QueryResult:
         canonical = not (query.given or query.given_any or query.initial is not None)
         summary = None
-        coverage: dict[int, Exploration] = {}
-        actions = None
         roots = initials
         if query.given_any and canonical_initials is not None:
             summary = self._whole_coverage(
@@ -1373,31 +1371,31 @@ class FastRun:
             )
             if summary is not None and not summary.findings:
                 roots = initials[: len(query.given_any)]
-                coverage = {
-                    id(action): summary
-                    for action in analysis.spec.actions
-                    if action.id in summary.fired
-                }
-                actions = tuple(
-                    action for action in analysis.spec.actions if id(action) not in coverage
-                )
             else:
                 # Preserve full diagnostic coverage when canonical verification found defects.
                 summary = None
         firing_proofs: list[dict] = []
-        coverage.update(
-            self.cover(
-                analysis,
-                roots,
-                budget,
-                cache,
-                canonical=canonical,
-                actions=actions,
-                probe=probe,
-                firing_proofs=firing_proofs if probe is None else None,
-                limit_projection_work=not canonical,
-            )
+        # A canonical firing proves liveness, but the same action can violate
+        # a postcondition on a path from a supplementary start. Check all
+        # actions there before crediting their canonical firing witnesses.
+        coverage = self.cover(
+            analysis,
+            roots,
+            budget,
+            cache,
+            canonical=canonical,
+            probe=probe,
+            firing_proofs=firing_proofs if probe is None else None,
+            limit_projection_work=not canonical,
         )
+        if summary is not None:
+            for action in analysis.spec.actions:
+                # Keep incomplete coverage visible to the fallback and report.
+                extra = coverage.get(id(action))
+                if extra is None or extra.capped or action.id in extra.excluded:
+                    continue
+                if action.id in summary.fired:
+                    coverage[id(action)] = summary
         if assessed is not None:
             assessed.update(coverage)
         return _dead_actions_result(

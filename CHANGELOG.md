@@ -16,8 +16,10 @@ All notable changes to this project are documented here. The format is based on
   action enumeration in focused checks ([#259](https://github.com/angru/analint/issues/259)).
 - Focused `DeadActions` checks with supplementary starts now keep violations
   of unselected invariants in `model_findings` even when the fast engine
-  checks canonical starts separately. Defects in covered actions still fail
-  the check ([#260](https://github.com/angru/analint/issues/260)).
+  checks canonical starts separately ([#260](https://github.com/angru/analint/issues/260)).
+- The fast engine checks actions for defects from supplementary starts even
+  if they already fired from a canonical start. This fixes a false PASS
+  when a postcondition failed only on a supplementary path.
 
 ## [0.17.2] — 2026-12-23
 

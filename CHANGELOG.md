@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `impact --base REV` reports changed scenario expectations and flow checkpoints
+  in `changed_checks`, using source evidence without executing either revision.
+
 ## [0.18.0] — 2026-12-23
 
 ### Added

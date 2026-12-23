@@ -1263,10 +1263,13 @@ expression, its source line when present and a zero-based list `index` for
 individual assertions and steps. A missing side is null. An implicit default
 has no source line.
 
-The inventory compares directly named, top-level `Scenario(...)` and
-`Flow(...)` assignments. It inspects scenario expectations, assertions,
-actions and starting snapshots, and flow snapshots and ordered steps.
-Adding assertions alone produces no loss hint. Dynamic expressions and
+The inventory compares top-level assignments to named variables using
+`Scenario(...)` and `Flow(...)` calls (also with the `analint.` prefix).
+Constructor import aliases are outside this inventory's scope. It inspects
+scenario expectations, assertions, actions and starting snapshots, and flow
+snapshots and ordered steps.
+Adding assertions alone produces no loss hint. Adding an action or a refusal
+step produces a review hint. Dynamic expressions, shared list references and
 unpacked lists are compared as source where their contents are unknown.
 These are syntactic review candidates. The comparison cannot decide semantic
 weakening or follow changed helpers inside otherwise unchanged declarations.

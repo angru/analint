@@ -468,11 +468,9 @@ def _check_items(node: ast.expr | None, component: str) -> list[ast.expr] | None
     if isinstance(node, ast.List) or (component == "steps" and isinstance(node, ast.Tuple)):
         return None if any(isinstance(item, ast.Starred) for item in node.elts) else node.elts
     if component == "then":
-        # A helper or a list-valued name may produce several assertions.
+        # A helper or reference may produce several assertions.
         match node:
-            case (
-                ast.Compare() | ast.Attribute() | ast.Subscript() | ast.Constant(value=True | False)
-            ):
+            case ast.Compare() | ast.Constant(value=True | False):
                 return [node]
             case ast.Call(func=func) if _dsl_name(func) in (
                 "And",
@@ -628,17 +626,17 @@ def _component_changes(
     if component in ("then", "steps"):
         old_items, new_items = _check_items(old, component), _check_items(new, component)
         if component == "then":
-            # A bare name can stand for a predicate or an entire list. An
+            # A name, attribute or subscript may refer to an entire list. An
             # occurrence inside the other version's literal list is evidence
             # of its use as a single assertion.
             if (
-                isinstance(old, ast.Name)
+                isinstance(old, (ast.Name, ast.Attribute, ast.Subscript))
                 and new_items is not None
                 and any(_syntax(old) == _syntax(item) for item in new_items)
             ):
                 old_items = [old]
             if (
-                isinstance(new, ast.Name)
+                isinstance(new, (ast.Name, ast.Attribute, ast.Subscript))
                 and old_items is not None
                 and any(_syntax(new) == _syntax(item) for item in old_items)
             ):

@@ -515,6 +515,19 @@ def test_deleted_and_opaque_checks(spec):
     ]
 
 
+@pytest.mark.parametrize("reference", ["rules.checks", "CHECKS[:2]", "CHECKS"])
+@pytest.mark.parametrize("extract", [True, False])
+def test_changed_then_list_reference_is_opaque(spec, reference, extract):
+    (spec / "domain.py").write_text("checks = [p, q]\n")
+    prefix = "from . import domain as rules\nCHECKS = [p, q]\n"
+    old, new = ("[p, q]", reference) if extract else (reference, "[p, q]")
+    before = prefix + f"case = Scenario(action=stop, then={old})\n"
+    after = prefix + f"case = Scenario(action=stop, then={new})\n"
+    assert _guards(spec, before, after)["changed_checks"] == [
+        _check_row("case", "scenario", "then", "review", _at(old, 3), _at(new, 3))
+    ]
+
+
 def test_changed_checks_ignore_benign_edits(spec):
     before = (
         "case = Scenario(action=stop, expected=Expect.PASS, then=Box.n == 1, name='old')\n"
@@ -522,6 +535,8 @@ def test_changed_checks_ignore_benign_edits(spec):
         "other = Scenario(action=stop, then=[p, q, p])\n"
         "opaque = Scenario(action=stop, **options, name='old')\n"
         "named = Scenario(action=stop, then=p)\n"
+        "field = Scenario(action=stop, then=Box.flag)\n"
+        "indexed = Scenario(action=stop, then=predicates[0])\n"
         "helper = Box.n > 0\n"
         "unchanged = Scenario(action=stop, then=[helper])\n"
         "model = Spec(scenarios=[case, other, unchanged])\n"
@@ -534,6 +549,8 @@ def test_changed_checks_ignore_benign_edits(spec):
         "other = Scenario(action=stop, then=[p, p, q, p])\n"
         "opaque = Scenario(action=stop, **options, name='new')\n"
         "named = Scenario(action=stop, then=[p, q])\n"
+        "field = Scenario(action=stop, then=[Box.flag, p])\n"
+        "indexed = Scenario(action=stop, then=[p, predicates[0]])\n"
         "helper = Box.n > 1\n"
         "unchanged = Scenario(action=stop, then=[helper])\n"
         "model = Spec(scenarios=[other, unchanged])\n"

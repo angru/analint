@@ -1212,6 +1212,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
+| `changed_checks` | Previously declared scenarios and flows with removed or reversed expectations, or other changes to review. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1250,6 +1251,27 @@ must match exactly (a name, field or literal) or be names supplied to the
 same unpacked single-argument helper. Only an edit to the operator alone or
 the right operand alone qualifies. These hints can miss related conditions
 and can also flag deliberate differences. They never affect a check verdict.
+
+Each `changed_checks` row identifies the `kind` (scenario or flow), the
+repository-relative declaration `key`, its base `id` (literal ID or inferred
+name), and the changed `component`. The `classification` is `removed` for
+deleted declarations, dropped literal list items or dropped emitted payload
+fields, `reversed` for explicit PASS/FAIL or accepted/refused switches
+(including default PASS), and `review` for other edits, including reordered
+flow steps. Evidence in `before` and `after` contains a rendered Python
+expression, its source line when present and a zero-based list `index` for
+individual assertions and steps. A missing side is null. An implicit default
+has no source line.
+
+The inventory compares directly named, top-level `Scenario(...)` and
+`Flow(...)` assignments. It inspects scenario expectations, assertions,
+actions and starting snapshots, and flow snapshots and ordered steps.
+Adding assertions alone produces no loss hint. Dynamic expressions and
+unpacked lists are compared as source where their contents are unknown.
+These are syntactic review candidates. The comparison cannot decide semantic
+weakening or follow changed helpers inside otherwise unchanged declarations.
+Generated checks, registration-only removals and other check kinds require
+separate review. The inventory does not affect validation verdicts.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry and its explicit local imports below the entry directory. Each name

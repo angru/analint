@@ -649,7 +649,16 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
 
 Full review restores retained uses of edited named guards and direct integer
 operands of `Set`, `Add` and `Subtract` through shared source discovery and
-binding verification. Require stable, unique module bindings before use,
+binding verification. Resolve each relevant declaration pair once and share its
+written occurrences and retained syntax matches across named discovery and
+restoration planning. Keep named candidates even when loaded-value or alignment
+verification fails. Top-level and nested guards share retained-neighbour gaps
+and order and duplicate checks. Top-level restoration must match the reported
+old and new indices, with ambiguous gaps rejected locally. Nested variadic
+operands reject mixed additions and removals in unequal gaps, and fixed
+operands require matching arity and retained positions. Effects correspond by
+verified target field, including reordered writes. Distinguish omitted effects
+from opaque arguments. Require stable, unique module bindings before use,
 unchanged singleton targets and loaded-value agreement. Replay each occurrence
 independently, preserving other current uses and checks. Keep definition
 identity, values, lines and occurrence indices in the existing restoration

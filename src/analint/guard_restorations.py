@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-from bisect import bisect_left
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
@@ -40,9 +39,11 @@ from analint.impact import (
     _MEMBERSHIP_KINDS,
     _action_items,
     _composed_membership,
+    _Constructor,
     _declared_names,
     _evidence,
     _named_call,
+    _opaque_action_arguments,
     _reads,
     _Registration,
     _registration_target,
@@ -127,12 +128,9 @@ def _direct_value(node: ast.stmt) -> ast.expr | None:
     return None
 
 
-def _opaque_action_arguments(call: ast.Call) -> bool:
-    return bool(call.args) or any(kw.arg is None for kw in call.keywords)
-
-
-def _action_call(snapshot: _Snapshot, key: str, kind: str) -> ast.Call:
-    constructor = _named_call(snapshot, key)
+def _action_call(
+    snapshot: _Snapshot, key: str, constructor: _Constructor | None, kind: str
+) -> ast.Call:
     if constructor is None or constructor.kind != "Action":
         raise _Unavailable("Both versions need a direct Action declaration.")
     call = constructor.call
@@ -146,63 +144,62 @@ def _action_call(snapshot: _Snapshot, key: str, kind: str) -> ast.Call:
     return call
 
 
-def _guard_list(call: ast.Call) -> list[ast.expr]:
-    pre = next((kw.value for kw in call.keywords if kw.arg == "pre"), None)
-    if pre is None:
-        return []
-    if not isinstance(pre, ast.List) or any(isinstance(item, ast.Starred) for item in pre.elts):
+def _rule_list(snapshot: _Snapshot, key: str, call: ast.Call, part: str) -> list[ast.expr]:
+    value = next((kw.value for kw in call.keywords if kw.arg == part), None)
+    items = _action_items(snapshot, key, value, part)
+    if part == "pre" and (items is None or (value is not None and not isinstance(value, ast.List))):
         raise _Unavailable("Both versions need an explicit pre list without unpacking.")
-    return pre.elts
-
-
-def _effect_list(snapshot: _Snapshot, key: str, call: ast.Call) -> list[ast.expr]:
-    value = next((kw.value for kw in call.keywords if kw.arg == "effect"), None)
-    items = _action_items(snapshot, key, value, "effect")
     if items is None:
         raise _Unavailable("Both versions need explicit effects without unpacking.")
     return items
 
 
-type _Alignment = tuple[dict[int, int], list[int], list[int]]
+class _Occurrences:
+    """Written occurrences and their retained syntax matches, before verification."""
 
+    def __init__(self, old: list[ast.expr], new: list[ast.expr]) -> None:
+        self.old, self.new = old, new
+        self.previous = list(map(_syntax, old))
+        self.current = list(map(_syntax, new))
+        self.retained = _retained_occurrences(self.previous, self.current)
+        self.matched = set(self.retained.values())
 
-def _alignment(old: list[ast.expr], new: list[ast.expr]) -> _Alignment:
-    """Reuse impact's matches and give each unambiguous change a current position."""
-    previous = [ast.dump(node) for node in old]
-    current = [ast.dump(node) for node in new]
-    retained = _retained_occurrences(previous, current)
-    old_anchors, new_anchors = list(retained), list(retained.values())
-    if new_anchors != sorted(new_anchors):
-        raise _Unavailable("Retained guards were reordered.")
-    # A repeated guard can make the location of a removed occurrence uncertain.
-    for keys, anchors in ((previous, old_anchors), (current, new_anchors)):
-        start = len(keys)
-        for anchor in reversed(anchors):
-            latest = next(i for i in range(start - 1, -1, -1) if keys[i] == keys[anchor])
-            if latest != anchor:
-                raise _Unavailable("Repeated guards make occurrence alignment ambiguous.")
-            start = latest
-    return retained, old_anchors, new_anchors
-
-
-def _position(
-    index: int,
-    target: int | None,
-    old_anchors: list[int],
-    new_anchors: list[int],
-    old_size: int,
-    new_size: int,
-) -> int:
-    gap = bisect_left(old_anchors, index)
-    start_old = old_anchors[gap - 1] + 1 if gap else 0
-    start_new = new_anchors[gap - 1] + 1 if gap else 0
-    end_old = old_anchors[gap] if gap < len(old_anchors) else old_size
-    end_new = new_anchors[gap] if gap < len(new_anchors) else new_size
-    if start_new == end_new and target is None:
-        return start_new
-    if end_old - start_old == end_new - start_new and target == start_new + index - start_old:
-        return target
-    raise _Unavailable("Cannot align the edited guard within its retained neighbours.")
+    def guard_pairs(
+        self, *, variadic: bool = True, nested: bool = False
+    ) -> dict[int, tuple[int, bool]]:
+        """Pair retained neighbours and unambiguous gaps; deletions use insertion indices."""
+        if list(self.retained.values()) != sorted(self.retained.values()):
+            raise _Unavailable("Retained guards were reordered.")
+        # Check that the earliest and latest possible matches agree.
+        for keys, anchors in (
+            (self.previous, list(self.retained)),
+            (self.current, list(self.retained.values())),
+        ):
+            start = len(keys)
+            for anchor in reversed(anchors):
+                latest = next(i for i in range(start - 1, -1, -1) if keys[i] == keys[anchor])
+                if latest != anchor:
+                    raise _Unavailable("Repeated guards make occurrence alignment ambiguous.")
+                start = latest
+        if not variadic:
+            if len(self.old) != len(self.new) or any(i != j for i, j in self.retained.items()):
+                raise _Unavailable("Fixed guard operands were reordered or changed arity.")
+            return {i: (i, False) for i in range(len(self.old))}
+        pairs = {}
+        anchors = [(-1, -1), *self.retained.items(), (len(self.old), len(self.new))]
+        for (i, j), (end_old, end_new) in pairwise(anchors):
+            old, new = range(i + 1, end_old), range(j + 1, end_new)
+            if new and len(old) != len(new):
+                if nested and len(self.retained) != len(self.old):
+                    raise _Unavailable(
+                        "Cannot align edited guard operands within retained neighbours."
+                    )
+            else:
+                for offset, index in enumerate(old):
+                    pairs[index] = (new.start + (offset if new else 0), not new)
+            if end_old < len(self.old):
+                pairs[end_old] = (end_new, False)
+        return pairs
 
 
 def _writes(tree: ast.Module) -> Counter[str]:
@@ -514,89 +511,62 @@ class _SourceRestorations:
             raise _Unavailable(f"Parameterized actions are outside {kind} restoration scope.")
         return action
 
-    def guards(self, key: str) -> tuple[Action, list[ast.expr], list[ast.expr], _Alignment]:
-        old_call = _action_call(self.before, key, "guard")
-        new_call = _action_call(self.after, key, "guard")
-        old, new = _guard_list(old_call), _guard_list(new_call)
-        action = self._action(key, old_call, new_call, "guard")
+    def guards(
+        self, key: str, action: Action, written: _Occurrences
+    ) -> dict[int, tuple[int, bool]]:
         file = key.rpartition(":")[0]
         if (
             type(action.pre) is not list
-            or len(new) != len(action.pre)
+            or len(written.new) != len(action.pre)
             or not all(
                 _same_value(_normalize(self._current(file, node)), loaded)
-                for node, loaded in zip(new, action.pre, strict=True)
+                for node, loaded in zip(written.new, action.pre, strict=True)
             )
         ):
             raise _Unavailable(
                 "Current pre list length or order could not be verified against runtime."
             )
-        return action, old, new, _alignment(old, new)
+        return written.guard_pairs()
 
-    def named_edits(self, part: str) -> list[dict]:
-        """Find edited definitions at retained, explicitly written rule uses."""
-        kind = "guard" if part == "pre" else "effect"
-        edits = []
-        for key in sorted(self.before.definitions.keys() & self.after.definitions.keys()):
-            file, _, name = key.rpartition(":")
-            action = self.modules.get(file, {}).get(name)
-            if (
-                type(action) is not Action
-                or id(action) not in self.actions
-                or action.params
-                or action.family
-            ):
+    def named_edits(
+        self, key: str, action: Action, part: str, written: _Occurrences
+    ) -> Iterator[dict]:
+        """Keep candidate matches even when verification will fail."""
+        old, new = written.old, written.new
+        for i, j in written.retained.items():
+            use = old[i]
+            if part == "effect":
+                try:
+                    _, _, use = self._effect_parts(self.before, key, use)
+                except _Unavailable:
+                    continue
+            spelling = _dotted_name(use)
+            if not spelling:
                 continue
-            try:
-                old_call = _action_call(self.before, key, kind)
-                new_call = _action_call(self.after, key, kind)
-                if part == "pre":
-                    old, new = _guard_list(old_call), _guard_list(new_call)
-                else:
-                    old = _effect_list(self.before, key, old_call)
-                    new = _effect_list(self.after, key, new_call)
-            except _Unavailable:
+            previous = _local_key(self.before, key, spelling)
+            current = _local_key(self.after, key, spelling)
+            a = self.before.definitions.get(previous) if previous else None
+            b = self.after.definitions.get(current) if current else None
+            if a is None and b is None:
                 continue
-            # Keep candidate matches even when order or duplicate occurrences
-            # will prevent verification of the alignment during planning.
-            retained = _retained_occurrences(list(map(_syntax, old)), list(map(_syntax, new)))
-            for i, j in retained.items():
-                use = old[i]
-                if part == "effect":
-                    try:
-                        _, _, use = self._effect_parts(self.before, key, use)
-                    except _Unavailable:
-                        continue
-                spelling = _dotted_name(use)
-                if not spelling:
-                    continue
-                previous = _local_key(self.before, key, spelling)
-                current = _local_key(self.after, key, spelling)
-                a = self.before.definitions.get(previous) if previous else None
-                b = self.after.definitions.get(current) if current else None
-                if a is None and b is None:
-                    continue
-                lhs = (_direct_value(a.node) or a.node) if a else old[i]
-                rhs = (_direct_value(b.node) or b.node) if b else new[j]
-                if previous == current and _syntax(lhs) == _syntax(rhs):
-                    continue
-                before, after = _evidence(lhs, i), _evidence(rhs, j)
-                assert before is not None and after is not None
-                if a:
-                    before["line"] = a.line
-                if b:
-                    after["line"] = b.line
-                edits.append(
-                    {
-                        "key": key,
-                        "id": action.id,
-                        "classification": "review",
-                        "definition_key": current if b else previous,
-                        "before": before,
-                        "after": after,
-                    }
-                )
-        return edits
+            lhs = (_direct_value(a.node) or a.node) if a else old[i]
+            rhs = (_direct_value(b.node) or b.node) if b else new[j]
+            if previous == current and _syntax(lhs) == _syntax(rhs):
+                continue
+            before, after = _evidence(lhs, i), _evidence(rhs, j)
+            assert before is not None and after is not None
+            if a:
+                before["line"] = a.line
+            if b:
+                after["line"] = b.line
+            yield {
+                "key": key,
+                "id": action.id,
+                "classification": "review",
+                "definition_key": current if b else previous,
+                "before": before,
+                "after": after,
+            }
 
     def named_binding(
         self, key: str, old: ast.expr, new: ast.expr, kind: str
@@ -739,14 +709,10 @@ class _SourceRestorations:
         raise _Unavailable("Effect operand is outside the integer, boolean or enum whitelist.")
 
     def effects(
-        self, key: str
-    ) -> tuple[Action, list[ast.expr], list[ast.expr], list[int | None], list[int]]:
-        old_call = _action_call(self.before, key, "effect")
-        new_call = _action_call(self.after, key, "effect")
-        action = self._action(key, old_call, new_call, "effect")
+        self, key: str, action: Action, written: _Occurrences
+    ) -> tuple[list[int | None], list[int]]:
         file = key.rpartition(":")[0]
-        old = _effect_list(self.before, key, old_call)
-        new = _effect_list(self.after, key, new_call)
+        old, new = written.old, written.new
         if type(action.effect) is not list or len(new) != len(action.effect):
             raise _Unavailable("Current effect list length does not match the loaded action.")
         current_targets = []
@@ -776,7 +742,7 @@ class _SourceRestorations:
                 previous_targets.append(None)
             else:
                 previous_targets.append(id(desc))
-        return action, old, new, previous_targets, current_targets
+        return previous_targets, current_targets
 
     def _constructor_binding(
         self,
@@ -818,32 +784,73 @@ def prepare_restorations(
     changes: list[dict],
 ) -> tuple[dict[str, dict], dict[str, dict[int, Trial]]]:
     """Return evidence by section and executable trials by component and row index."""
-    edits = {part: [] for part in RESTORATION_SECTIONS}
+    direct = defaultdict(list)
     for row in changes:
-        part = row["component"]
-        if part not in edits or row["classification"] == "added":
+        if row["component"] in RESTORATION_SECTIONS and row["classification"] != "added":
+            direct[row["key"], row["component"]].append(row)
+    edits = {part: [] for part in RESTORATION_SECTIONS}
+    named = {part: [] for part in edits}
+    for key in sorted(source.before.definitions.keys() & source.after.definitions.keys()):
+        file, _, name = key.rpartition(":")
+        loaded = source.modules.get(file, {}).get(name)
+        discover = (
+            type(loaded) is Action
+            and id(loaded) in source.actions
+            and not loaded.params
+            and not loaded.family
+        )
+        if not discover and not any((key, part) in direct for part in edits):
             continue
-        if part == "effect" and row["before"] is None:
-            previous = _named_call(source.before, row["key"])
-            if previous is not None and not _opaque_action_arguments(previous.call):
-                continue  # The old action truly omitted its effects.
-        edits[part].append(row)
-    for part in edits:
-        named_edits = source.named_edits(part)
-        # Impact also reports reordered guards. A named restoration already
-        # accounts for that pair, with the alignment failure as its reason.
-        named_pairs = {
-            (row["key"], row["before"]["index"], row["after"]["index"]) for row in named_edits
-        }
-        edits[part] = [
-            row
-            for row in edits[part]
-            if (row["key"], (row["before"] or {}).get("index"), (row["after"] or {}).get("index"))
-            not in named_pairs
-        ] + named_edits
+        previous, current = _named_call(source.before, key), _named_call(source.after, key)
+        for part in edits:
+            rows = direct[key, part]
+            if (
+                part == "effect"
+                and previous is not None
+                and not _opaque_action_arguments(previous.call)
+            ):
+                rows = [row for row in rows if row["before"] is not None]
+            if not rows and not discover:
+                continue
+            kind = "guard" if part == "pre" else "effect"
+            candidates = []
+            try:
+                old_call = _action_call(source.before, key, previous, kind)
+                new_call = _action_call(source.after, key, current, kind)
+                try:
+                    written = _Occurrences(
+                        _rule_list(source.before, key, old_call, part),
+                        _rule_list(source.after, key, new_call, part),
+                    )
+                except _Unavailable:
+                    # Effect binding verification precedes list validation.
+                    if part == "effect" and rows:
+                        source._action(key, old_call, new_call, kind)
+                    raise
+                if discover:
+                    candidates = list(source.named_edits(key, loaded, part, written))
+                if not rows and not candidates:
+                    continue
+                action = source._action(key, old_call, new_call, kind)
+                prepared = (
+                    (action, written, source.guards(key, action, written))
+                    if part == "pre"
+                    else (action, written, *source.effects(key, action, written))
+                )
+            except _Unavailable as exc:
+                prepared = str(exc)
+            # The named row already accounts for a retained guard's reorder.
+            pairs = {(row["before"]["index"], row["after"]["index"]) for row in candidates}
+            edits[part].extend(
+                (row, prepared)
+                for row in rows
+                if ((row["before"] or {}).get("index"), (row["after"] or {}).get("index"))
+                not in pairs
+            )
+            named[part].extend((row, prepared) for row in candidates)
     reports, plans = {}, {}
     for part, section in RESTORATION_SECTIONS.items():
-        reports[section], plans[part] = _prepare_trials(source, edits[part], part)
+        reports[section], plans[part] = _prepare_trials(source, edits[part] + named[part], part)
     return reports, plans
 
 
@@ -916,8 +923,8 @@ def _identity_action(
 ) -> tuple[Action, ast.Call, ast.Call]:
     if not _registered_in_both(source, key, all_members=True):
         raise _Unavailable("Registration must be explicit and unambiguous.")
-    old = _action_call(source.before, key, kind)
-    new = _action_call(source.after, key, kind)
+    old = _action_call(source.before, key, _named_call(source.before, key), kind)
+    new = _action_call(source.after, key, _named_call(source.after, key), kind)
     action = source._action(key, old, new, kind)
     if action_ids != [action.id]:
         raise _Unavailable("Expected a single affected registered action.")
@@ -1444,8 +1451,8 @@ def _scenario_addition_proof(
                     return None
                 action = source._action(
                     action_key,
-                    _action_call(before, action_key, "scenario"),
-                    _action_call(after, action_key, "scenario"),
+                    _action_call(before, action_key, _named_call(before, action_key), "scenario"),
+                    _action_call(after, action_key, _named_call(after, action_key), "scenario"),
                     "scenario",
                 )
             if scenario.action is not action or source._read(module, action_ref) is not action:
@@ -1524,8 +1531,8 @@ def _integer_effect_edit(
         action, old_call, new_call = _identity_action(source, key, action_ids, "effect")
         if action is not trial.action:
             return None
-        old = _effect_list(source.before, key, old_call)[index]
-        new = _effect_list(source.after, key, new_call)[index]
+        old = _rule_list(source.before, key, old_call, "effect")[index]
+        new = _rule_list(source.after, key, new_call, "effect")[index]
         old_factory, _, previous = source._effect_parts(source.before, key, old)
         new_factory, _, current = source._effect_parts(source.after, key, new)
         if old_factory is not new_factory:
@@ -1686,8 +1693,10 @@ def _guard_rewrite(
     if not _registered_in_both(source, key, all_members=False):
         return None
 
-    old = _guard_list(_action_call(before, key, "guard"))
-    new = _guard_list(_action_call(after, key, "guard"))
+    old = _rule_list(
+        before, key, _action_call(before, key, _named_call(before, key), "guard"), "pre"
+    )
+    new = _rule_list(after, key, _action_call(after, key, _named_call(after, key), "guard"), "pre")
     if (
         row["before"] != _evidence(old[index], index)
         or row["after"] != _evidence(new[index], index)
@@ -1720,10 +1729,10 @@ def prove_source_rewrite(
 
 
 def _prepare_trials(
-    source: _SourceRestorations, edits: list[dict], part: str
+    source: _SourceRestorations, edits: list[tuple[dict, tuple | str]], part: str
 ) -> tuple[dict, dict[int, Trial]]:
-    rows, plans, actions = [], {}, {}
-    for change in edits:
+    rows, plans = [], {}
+    for change, prepared in edits:
         key = change["key"]
         row: dict = {
             "action_id": change["id"],
@@ -1739,12 +1748,6 @@ def _prepare_trials(
             # Impact pairs unmatched occurrences by order. Show only target-based pairs here.
             row["after"] = None
         try:
-            if key not in actions:
-                try:
-                    actions[key] = source.guards(key) if part == "pre" else source.effects(key)
-                except _Unavailable as exc:
-                    actions[key] = str(exc)
-            prepared = actions[key]
             if isinstance(prepared, str):
                 raise _Unavailable(prepared)
             action = prepared[0]
@@ -1789,31 +1792,6 @@ class _GuardChange:
     reason: str | None = None
 
 
-def _guard_pairs(
-    old: list[ast.expr], new: list[ast.expr], *, variadic: bool
-) -> list[tuple[int, int, bool]]:
-    """Pair children in each retained gap, using insertion indices for deletions."""
-    retained, _, _ = _alignment(old, new)
-    if not variadic:
-        if len(old) != len(new) or any(i != j for i, j in retained.items()):
-            raise _Unavailable("Fixed guard operands were reordered or changed arity.")
-        return [(i, i, False) for i in range(len(old))]
-    pairs = []
-    unmatched_old = len(retained) != len(old)
-    gaps = pairwise([(-1, -1), *retained.items(), (len(old), len(new))])
-    for (prev_old, prev_new), (next_old, next_new) in gaps:
-        old_count, new_count = next_old - prev_old - 1, next_new - prev_new - 1
-        if new_count and old_count != new_count and unmatched_old:
-            raise _Unavailable("Cannot align edited guard operands within retained neighbours.")
-        for offset in range(old_count):
-            pairs.append(
-                (prev_old + 1 + offset, prev_new + 1 + (offset if new_count else 0), not new_count)
-            )
-        if next_old < len(old):
-            pairs.append((next_old, next_new, False))
-    return pairs
-
-
 def _guard_changes(
     source: _SourceRestorations,
     key: str,
@@ -1845,8 +1823,8 @@ def _guard_changes(
                     children, labels, variadic = [left, right], ["left", "right"], False
                 case _:
                     raise AssertionError("Expected a verified logical predicate.")
-            pairs = _guard_pairs(old.args, new.args, variadic=variadic)
-            for i, j, deleted in pairs:
+            pairs = _Occurrences(old.args, new.args).guard_pairs(variadic=variadic, nested=True)
+            for i, (j, deleted) in pairs.items():
                 yield from _guard_changes(
                     source,
                     key,
@@ -1897,11 +1875,12 @@ def _splice_guard(
 def _restore_guards(
     source: _SourceRestorations,
     key: str,
-    prepared: tuple[Action, list[ast.expr], list[ast.expr], _Alignment],
+    prepared: tuple[Action, _Occurrences, dict[int, tuple[int, bool]]],
     row: dict,
     index: int,
 ) -> Iterator[tuple[dict, int, Action | None]]:
-    action, old, new, (retained, old_anchors, new_anchors) = prepared
+    action, written, positions = prepared
+    old, new, retained = written.old, written.new, written.retained
     target = (row["after"] or {}).get("index")
     named_edit = "definition_key" in row
     if named_edit:
@@ -1912,7 +1891,10 @@ def _restore_guards(
     else:
         if (row["after"] is not None and target is None) or index in retained:
             raise _Unavailable("No unambiguous removed or replaced occurrence.")
-        position = _position(index, target, old_anchors, new_anchors, len(old), len(new))
+        match = positions.get(index)
+        if match is None or target != (None if match[1] else match[0]):
+            raise _Unavailable("Cannot align the edited guard within its retained neighbours.")
+        position = match[0]
         previous, current = old[index], new[target] if target is not None else None
     actual = action.pre[position] if target is not None else None
     for edit in _guard_changes(source, key, previous, current, actual, named=not named_edit):
@@ -1946,11 +1928,12 @@ def _restore_guards(
 def _restore_effect(
     source: _SourceRestorations,
     key: str,
-    prepared: tuple[Action, list[ast.expr], list[ast.expr], list[int | None], list[int]],
+    prepared: tuple[Action, _Occurrences, list[int | None], list[int]],
     row: dict,
     index: int,
 ) -> tuple[int, Action]:
-    action, old, new, previous_targets, current_targets = prepared
+    action, written, previous_targets, current_targets = prepared
+    old, new = written.old, written.new
     target = previous_targets[index]
     if target is not None and (
         previous_targets.count(target) != 1 or current_targets.count(target) > 1
@@ -1964,7 +1947,7 @@ def _restore_effect(
         if (
             position is None
             or position != row["after"]["index"]
-            or _syntax(old[index]) != _syntax(new[position])
+            or written.previous[index] != written.current[position]
         ):
             raise _Unavailable("No unambiguous retained effect on the same field.")
         previous_factory, _, previous_use = source._effect_parts(source.before, key, old[index])
@@ -1988,13 +1971,9 @@ def _restore_effect(
             raise _Unavailable("Replacement must match the loaded effect on the same field.")
         effects[position] = restored
     else:
-        retained = set(
-            _retained_occurrences(
-                [ast.dump(node) for node in old], [ast.dump(node) for node in new]
-            ).values()
-        )
         if any(
-            t not in previous_targets and i not in retained for i, t in enumerate(current_targets)
+            t not in previous_targets and i not in written.matched
+            for i, t in enumerate(current_targets)
         ):
             raise _Unavailable(
                 "A removed target and newly written targets make the edit ambiguous."

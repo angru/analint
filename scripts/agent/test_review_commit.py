@@ -16,7 +16,10 @@ def test_only_clean_checked_and_reviewed_commit_can_be_handed_off(tmp_path: Path
     (repo / ".gitignore").write_text("/.cache/\n")
     # Stub only uv. Git, the check wrapper, diff capture and exit handling are real.
     uv = tmp_path / "uv"
-    uv.write_text('#!/bin/sh\n[ "$3" != pytest ] || exit "${PYTEST_STATUS:-0}"\n')
+    uv.write_text(
+        '#!/bin/sh\n[ "$3" != pytest ] || exit "${PYTEST_STATUS:-0}"\n'
+        '[ "$3 $4" != "ruff format" ] || exit "${FORMAT_STATUS:-0}"\n'
+    )
     uv.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env.update(PATH=str(tmp_path) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1")
@@ -46,7 +49,15 @@ def test_only_clean_checked_and_reviewed_commit_can_be_handed_off(tmp_path: Path
 
     assert step("verify", base, base).returncode != 0
     assert step("verify", base, head, PYTEST_STATUS="1").returncode != 0
+    assert step("verify", base, head, FORMAT_STATUS="1").returncode != 0
     assert not (repo / ".cache/review/change.diff").exists()
+    for overrides, passed in (
+        ({}, True),
+        ({"PYTEST_STATUS": "1"}, False),
+        ({"FORMAT_STATUS": "1"}, False),
+    ):
+        report = run("sh", "scripts/agent/checks.sh", **overrides)
+        assert (report.returncode, json.loads(report.stdout)["passed"]) == (0, passed)
     assert json.loads(step("verify", base, head).stdout) == {"base": base, "headSha": head}
     assert "+first" in (repo / ".cache/review/change.diff").read_text()
     for verdict in ("revise", "blocked"):

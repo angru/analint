@@ -24,9 +24,6 @@ case "$1" in
         [ "$base" != "$head" ] || fail "no implementation commit"
         git merge-base --is-ancestor "$base" "$head" || fail "implementation is not based on the starting commit"
 
-        uv run --frozen ruff check . >&2
-        uv run --frozen ruff format --check . >&2
-        uv run --frozen ty check >&2
         sh scripts/agent/checks.sh --strict >&2
 
         actual=$(clean_head)

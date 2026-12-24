@@ -833,6 +833,22 @@ code, reflective reads, unsupported imports or syntax, and opaque registrations
 leave the review open. Terminal and both JSON formats report the reason and
 retain the source evidence in `resolved_description_edit` (JSON).
 
+Full review can also resolve one or more fresh, passing `Scenario` declarations,
+including expected refusals, registered by name in the root `Spec.scenarios`
+list. The first scenario may introduce the list. Removing exactly the added
+assignments and registrations must reproduce the complete base syntax, including
+the order of existing registrations. The same simple declarative restrictions
+apply, with unique bindings and no builtin shadowing. Registrations must be
+explicit and match the loaded objects by identity, and actions must already be
+registered, directly declared and non-parameterized. The model domain after
+reference closure must agree without the new fixtures, including entities,
+events, scopes and lifecycles. Changes to existing checks, rules or dependencies,
+opaque or duplicate registrations, indirect reads and supplemental source
+uncertainty leave review open. Successful and complete current validation is
+required. Existing deletion coverage is independent. Terminal and both JSON
+formats explain the addition, with `resolved_scenario_additions` recording its
+scenario IDs alongside the original source evidence.
+
 Other business rule changes, changes to checks or registration, and additional
 syntax edits keep the review open even when current checks pass.
 

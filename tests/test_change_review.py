@@ -599,6 +599,187 @@ def test_new_action_that_fires_keeps_registration_review_open(tmp_path):
     assert report["change_review"]["open_reasons"]["action_membership_review"]
 
 
+ADDITION_MODEL = (
+    MODEL.replace("Entity, Reachable", "Entity, Expect, Reachable")
+    .replace(
+        "goal = Reachable",
+        "second = Scenario(action=approve, given=[Approval(eligible=True)])\ngoal = Reachable",
+    )
+    .replace("scenarios=[example]", "scenarios=[example, second]")
+)
+NEW_SCENARIO = 'added = Scenario(id="added", action=approve, given=[Approval(eligible=True)], then=[Approval.approved == True])\n'
+REFUSAL = "refusal = Scenario(action=approve, given=[Approval()], expected=Expect.FAIL)\n"
+
+
+@pytest.mark.parametrize(
+    "case", ["multiple", "empty", "omitted", "contract", "explicit_domain", "alias"]
+)
+def test_pure_scenario_additions(tmp_path, case):
+    source = ADDITION_MODEL
+    declaration = NEW_SCENARIO
+    if case in ("empty", "omitted"):
+        source = (
+            source[: source.index("example = Scenario")]
+            + source[source.index("goal = Reachable") :]
+        )
+        source = source.replace(
+            "scenarios=[example, second], ", "scenarios=[], " if case == "empty" else ""
+        )
+        current = source.replace("spec = Spec", declaration + "spec = Spec")
+        current = (
+            current.replace("queries=[goal]", "scenarios=[added], queries=[goal]")
+            if case == "omitted"
+            else current.replace("scenarios=[]", "scenarios=[added]")
+        )
+    else:
+        if case == "alias":
+            source = source.replace("Scenario,", "Scenario as Example,").replace(
+                "Scenario(", "Example("
+            )
+            declaration = declaration.replace("added = Scenario(", "added: Example = Example(")
+        if case == "contract":
+            source = (
+                source.replace("import Action", "import Contract, Action")
+                .replace(
+                    "spec = Spec",
+                    "fragment = Contract(id='fragment', actions=[approve])\nspec = Spec",
+                )
+                .replace("actions=[approve], scenarios", "imports=[fragment], scenarios")
+            )
+        if case == "explicit_domain":
+            source = source.replace(
+                "class Approval", "class Note(Entity):\n    value: int = 0\n\nclass Approval"
+            ).replace("actions=[approve]", "entities=[Note], actions=[approve]")
+            declaration = declaration.replace(
+                "Approval(eligible=True)", "Approval(eligible=True), Note()"
+            )
+        current = source.replace(
+            "example =",
+            declaration
+            + (REFUSAL.replace("Scenario(", "Example(") if case == "alias" else REFUSAL)
+            + "example =",
+        ).replace("scenarios=[example, second]", "scenarios=[added, example, refusal, second]")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(current)
+    args = ("--base", "HEAD", "--full")
+    report = json.loads(check(path, *args, "-f", "json"))
+    review = report["change_review"]
+    assert not review["open_reasons"]
+    assert review["added"] and review["changed"] and review["source_edits"]
+    for key, value in impact("HEAD", path).items():
+        assert review[key] == value
+    resolution = review["resolved_scenario_additions"]
+    assert resolution["scenario_ids"] == (
+        ["added"] if case in ("empty", "omitted") else ["added", "refusal"]
+    )
+    assert all(row["passed"] for row in report["scenarios"])
+    assert "Only checks were added" in check(path, *args)
+    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    assert compact["change_review"]["resolved_scenario_additions"] == resolution
+
+
+@pytest.mark.parametrize(
+    ("case", "code"),
+    [
+        (case, 4)
+        for case in (
+            "removal",
+            "replacement",
+            "reorder",
+            "duplicate",
+            "assertion",
+            "dependency",
+            "rule",
+            "namespace",
+            "root_read",
+            "opaque",
+            "domain",
+            "event",
+            "lifecycle",
+            "inverted_expectation",
+        )
+    ]
+    + [("expectation", 1), ("failure", 1)],
+)
+def test_scenario_addition_near_misses(tmp_path, case, code):
+    source = ADDITION_MODEL
+    declaration = NEW_SCENARIO
+    if case == "dependency":
+        source = source.replace(
+            "example = Scenario", "required = Approval.approved == True\nexample = Scenario"
+        ).replace("then=[Approval.approved == True]", "then=[required]")
+    elif case == "namespace":
+        source = source.replace(
+            "then=[Approval.approved == True]",
+            "then=[] if 'add' + 'ed' in globals() else [Approval.approved == True]",
+        )
+    elif case == "root_read":
+        source += "\nobserved = spec.scenarios\n"
+    elif case == "replacement":
+        source = source.replace(
+            "spec = Spec",
+            "alternate = Scenario(action=approve, given=[Approval(eligible=True)])\nspec = Spec",
+        )
+    elif case == "opaque":
+        source = source.replace(
+            "spec = Spec", "registered = [example, second]\nspec = Spec"
+        ).replace("scenarios=[example, second]", "scenarios=registered")
+    elif case in ("domain", "event", "lifecycle"):
+        extra = {
+            "domain": "class Note(Entity):\n    value: int = 0",
+            "event": "class Note(Event):\n    value: int = 0",
+            "lifecycle": "class Note(Entity):\n    value: int = Lifecycle(initial=0, transitions={0: [1]})",
+        }[case]
+        source = source.replace("import Action", "import Event, Lifecycle, Action").replace(
+            "class Approval", extra + "\n\nclass Approval"
+        )
+        declaration = declaration.replace(
+            "Approval(eligible=True)", "Approval(eligible=True), Note()"
+        )
+    elif case == "failure":
+        declaration = declaration.replace("== True", "== False")
+    current = source.replace("example = Scenario", declaration + "example = Scenario").replace(
+        "scenarios=[example, second]", "scenarios=[example, second, added]"
+    )
+    edits = {
+        "removal": ("scenarios=[example, second, added]", "scenarios=[example, added]"),
+        "replacement": (
+            "scenarios=[example, second, added]",
+            "scenarios=[example, alternate, added]",
+        ),
+        "reorder": ("scenarios=[example, second, added]", "scenarios=[second, example, added]"),
+        "duplicate": (
+            "scenarios=[example, second, added]",
+            "scenarios=[example, second, added, added]",
+        ),
+        "assertion": ("then=[Approval.approved == True])\nsecond", "then=[])\nsecond"),
+        "dependency": (
+            "required = Approval.approved == True",
+            "required = Approval.eligible == True",
+        ),
+        "rule": ("pre=[Approval.eligible]", "pre=[]"),
+        "expectation": (
+            "second = Scenario(action=approve,",
+            "second = Scenario(expected=Expect.FAIL, action=approve,",
+        ),
+        "inverted_expectation": (
+            "second = Scenario(action=approve, given=[Approval(eligible=True)])",
+            "second = Scenario(action=approve, given=[Approval()], expected=Expect.FAIL)",
+        ),
+        "opaque": ("registered = [example, second]", "registered = [example, second, added]"),
+    }
+    if case in edits:
+        old, new = edits[case]
+        assert old in current
+        current = current.replace(old, new)
+    path, _ = baseline(tmp_path, source)
+    path.write_text(current)
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=code))
+    review = report["change_review"]
+    assert review["open_reasons"] and "resolved_scenario_additions" not in review
+    assert review["property_trials"]["baseline"]["verdict"] == ("PASS" if code == 4 else "FAIL")
+
+
 @pytest.mark.parametrize("source", [MODEL, NO_GUARD])
 def test_field_edit_has_independent_review_evidence(tmp_path, source):
     path, _ = baseline(tmp_path)
@@ -2633,7 +2814,7 @@ def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
 
 
 @pytest.mark.parametrize("case", ["failure", "incomplete", "strict", "interrupted"])
-@pytest.mark.parametrize("rewrite", ["extraction", "description"])
+@pytest.mark.parametrize("rewrite", ["extraction", "description", "scenario"])
 def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, case, rewrite):
     from analint import deletion_comparison, restoration_comparison
 
@@ -2665,9 +2846,14 @@ def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, c
     if rewrite == "extraction":
         current = extract_name(source, "1")
         resolution = "resolved_name_extraction"
-    else:
+    elif rewrite == "description":
         current = source.replace('description="old"', 'description="new"')
         resolution = "resolved_description_edit"
+    else:
+        current = source.replace(
+            "spec = Spec", "extra = Scenario(action=consume, given=[Item()])\nspec = Spec"
+        ).replace("scenarios=[example]", "scenarios=[example, extra]")
+        resolution = "resolved_scenario_additions"
     path.write_text(current)
     code = 1 if case in ("failure", "strict") else 4
     report = json.loads(check(path, *args, code=code))

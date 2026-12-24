@@ -600,6 +600,11 @@ def _print_change_review(review: dict) -> None:
             f"  Literal description edit for {description['action_id']}. {description['reason']}",
             markup=False,
         )
+    elif additions := review.get("resolved_scenario_additions"):
+        console.print(
+            f"  Added scenarios: {', '.join(additions['scenario_ids'])}. {additions['reason']}",
+            markup=False,
+        )
     elif rewrite := review.get("resolved_guard_rewrite"):
         row = review["guard_restorations"]["rows"][rewrite["restoration_row_index"]]
         console.print(

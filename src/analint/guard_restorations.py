@@ -36,6 +36,7 @@ from analint.impact import (
     _evidence,
     _named_call,
     _reads,
+    _registration_target,
     _retained_occurrences,
     _Snapshot,
     _syntax,
@@ -64,6 +65,7 @@ from analint.models.predicate import (
     normalize_predicate,
 )
 from analint.models.root import Spec
+from analint.models.scenario import Scenario
 from analint.property_trials import property_outcome, property_skip
 from analint.reporter.base import ValidationResult
 from analint.validator.model_memo import ModelMemo
@@ -301,6 +303,7 @@ class _SourceRestorations:
     ) -> None:
         self.before = before
         self.after = after
+        self.spec = spec
         self.actions = {id(action) for action in spec.actions}
         self.entities = {id(entity) for entity in spec.entities}
         self.scoped = {id(scope.entity_cls) for scope in spec.scopes}
@@ -902,10 +905,10 @@ def _literal_description(call: ast.Call) -> ast.Constant:
     return values[0]
 
 
-def _declarative_description_uses(source: _SourceRestorations) -> bool:
+def _declarative_registration_uses(source: _SourceRestorations) -> bool:
     """Admit a small declarative subset with no way to inspect registered objects."""
-    # Checking only direct reads of the Action would miss reads through
-    # scenarios, the root, aliases and reflective access to module globals.
+    # Checking only direct reads of an edited object would miss reads through
+    # registrations, aliases and reflective access to module globals.
     snapshot = source.after
     factories = {factory.__name__ for factory in (*_FACTORIES, *_EFFECTS)} | {
         "Action",
@@ -1082,7 +1085,7 @@ def exact_description_edit(
     if (
         not _same_value(new.value, action.description)
         or not _identical_substitution(before, after, module, new, old)
-        or not _declarative_description_uses(source)
+        or not _declarative_registration_uses(source)
     ):
         return None
     return {
@@ -1094,8 +1097,14 @@ def exact_description_edit(
     }
 
 
-def _fresh_use(source: _SourceRestorations, module: str, assignment: ast.Assign) -> ast.Name | None:
-    target = assignment.targets[0]
+def _fresh_use(
+    source: _SourceRestorations,
+    module: str,
+    assignment: ast.Assign | ast.AnnAssign,
+    *,
+    allow_literals: bool = False,
+) -> ast.Name | None:
+    target = assignment.targets[0] if isinstance(assignment, ast.Assign) else assignment.target
     assert isinstance(target, ast.Name)
     name = target.id
     if (
@@ -1110,7 +1119,11 @@ def _fresh_use(source: _SourceRestorations, module: str, assignment: ast.Assign)
         for node in ast.walk(tree):
             if isinstance(node, ast.alias) and node.name == "*":
                 return None
-            if node is target or isinstance(node, ast.keyword):
+            if (
+                node is target
+                or isinstance(node, ast.keyword)
+                or (allow_literals and isinstance(node, ast.Constant))
+            ):
                 continue
             # Include import aliases, attribute reads, nested bindings and literal
             # references to the name (e.g. globals()["name"]).
@@ -1269,6 +1282,160 @@ def _namespace_independent(source: _SourceRestorations) -> bool:
                     case _:
                         return False
     return True
+
+
+def _explicit_members(call: ast.Call, field: str) -> list[ast.Name]:
+    value = next((kw.value for kw in call.keywords if kw.arg == field), None)
+    if value is None:
+        return []
+    if not isinstance(value, (ast.List, ast.Tuple)) or not all(
+        isinstance(item, ast.Name) for item in value.elts
+    ):
+        raise _Unavailable(f"Expected explicit named {field} registrations.")
+    return cast(list[ast.Name], value.elts)
+
+
+def _loaded_declaration(source: _SourceRestorations, key: str, kind: type) -> tuple[ast.Call, Any]:
+    file, _, name = key.rpartition(":")
+    node = source.after.definitions[key].node
+    call = _direct_value(node)
+    loaded = source.modules.get(file, {}).get(name)
+    if (
+        not isinstance(call, ast.Call)
+        or _opaque_action_arguments(call)
+        or source._constructor_binding(source.after, file, call.func, kind.__name__)
+        != f"analint.{kind.__name__}"
+        or source._read(file, call.func) is not kind
+        or type(loaded) is not kind
+    ):
+        raise _Unavailable(f"Expected a direct loaded {kind.__name__} declaration.")
+    return call, loaded
+
+
+def _scenario_members(
+    source: _SourceRestorations, module: str, call: ast.Call
+) -> tuple[list[Scenario], dict[str, list[Any]]]:
+    """Verify explicit membership and recover the domain before reference closure."""
+    spec = source.spec
+    domains = ("entities", "events", "scopes", "lifecycles")
+    fields = (*domains, "actions", "scenarios", "flows", "invariants", "queries")
+
+    def values(owner: ast.Call, field: str) -> list[Any]:
+        loaded = [source._read(module, node) for node in _explicit_members(owner, field)]
+        if any(item is _MISSING for item in loaded) or len({id(item) for item in loaded}) != len(
+            loaded
+        ):
+            raise _Unavailable("Registration is ambiguous.")
+        return loaded
+
+    imported = values(call, "imports")
+    if list(map(id, imported)) != list(map(id, spec.imports)):
+        raise _Unavailable("Contract registration does not match the loaded model.")
+    composed: dict[str, list[Any]] = {field: [] for field in fields}
+    for node in _explicit_members(call, "imports"):
+        contract_call, contract = _loaded_declaration(
+            source, f"{module}:{node.id}", analint.Contract
+        )
+        for field in fields:
+            explicit = values(contract_call, field)
+            actual = getattr(contract, field)
+            # Contracts derive inline lifecycles when none are listed.
+            if (field != "lifecycles" or explicit) and list(map(id, explicit)) != list(
+                map(id, actual)
+            ):
+                raise _Unavailable("Contract members do not match the loaded model.")
+            composed[field].extend(actual)
+    for field in fields:
+        composed[field].extend(values(call, field))
+        members = list(map(id, composed[field]))
+        if len(set(members)) != len(members) or (
+            field not in domains and members != list(map(id, getattr(spec, field)))
+        ):
+            raise _Unavailable("Registration is ambiguous or differs from the loaded model.")
+    return composed["scenarios"], {field: composed[field] for field in domains}
+
+
+def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict | None:
+    """Prove that removing only fresh scenarios restores the previous model source."""
+    before, after = source.before, source.after
+    if not review["added"] or len(review["changed"]) != 1 or len(review["source_edits"]) != 1:
+        return None
+    (key,), (module,) = review["changed"], review["source_edits"]
+    if any(k.rpartition(":")[0] != module for k in (*review["added"], key)):
+        return None
+    if not _declarative_registration_uses(source) or not _namespace_independent(source):
+        return None
+    for snapshot in (before, after):
+        registrations = _composed_membership(snapshot, {**_MEMBERSHIP_KINDS, "actions": {"Action"}})
+        if registrations is None or any(reg.opaque for reg in registrations.values()):
+            return None
+    try:
+        call, loaded = _loaded_declaration(source, key, Spec)
+        old = _direct_value(before.definitions[key].node)
+        if loaded is not source.spec or not isinstance(old, ast.Call):
+            return None
+        keyword = next((kw for kw in call.keywords if kw.arg == "scenarios"), None)
+        if keyword is None or not isinstance(keyword.value, ast.List):
+            return None
+        registrations = _explicit_members(call, "scenarios")
+        scenarios, domains = _scenario_members(source, module, call)
+        assignments, uses, added = [], [], []
+        for definition in review["added"]:
+            assignment = after.definitions[definition].node
+            if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+                return None
+            scenario_call, scenario = _loaded_declaration(source, definition, Scenario)
+            use = _fresh_use(source, module, assignment, allow_literals=True)
+            if (
+                use is None
+                or use not in registrations
+                or not any(scenario is item for item in scenarios)
+            ):
+                return None
+            action_ref = next(
+                (kw.value for kw in scenario_call.keywords if kw.arg == "action"), None
+            )
+            if not isinstance(action_ref, ast.Name):
+                return None
+            action_key = _registration_target(after, definition, action_ref)
+            if action_key is None or action_key not in before.definitions:
+                return None
+            action = source._action(
+                action_key,
+                _action_call(before, action_key, "scenario"),
+                _action_call(after, action_key, "scenario"),
+                "scenario",
+            )
+            if scenario.action is not action or source._read(module, action_ref) is not action:
+                return None
+            assignments.append(assignment)
+            uses.append(use)
+            added.append(scenario)
+    except _Unavailable:
+        return None
+
+    copies: dict = {}
+    restored = deepcopy(after.module_nodes[module], copies)
+    for assignment in assignments:
+        restored.body.remove(copies[id(assignment)])
+    for use in uses:
+        copies[id(keyword.value)].elts.remove(copies[id(use)])
+    if not any(kw.arg == "scenarios" for kw in old.keywords) and not copies[id(keyword.value)].elts:
+        copies[id(call)].keywords.remove(copies[id(keyword)])
+    if ast.dump(restored) != before.module_syntax[module]:
+        return None
+
+    # Reclose the unchanged model using its original explicit domain lists.
+    # Copying the already closed domain would conceal a fixture-only entity or event.
+    retained = [item for item in scenarios if all(item is not new for new in added)]
+    previous = source.spec.model_copy(update={**domains, "scenarios": retained})
+    previous.close_references()
+    if any(
+        list(map(id, getattr(previous, field))) != list(map(id, getattr(source.spec, field)))
+        for field in domains
+    ):
+        return None
+    return {"component": "scenarios", "scenario_ids": [item.id for item in added]}
 
 
 def exact_name_extraction(

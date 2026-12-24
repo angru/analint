@@ -683,6 +683,20 @@ helpers, reflective reads, unsupported imports or syntax, opaque registration,
 and supplemental source uncertainty. Preserve evidence in
 `resolved_description_edit` and the existing validation precedence.
 
+Full review can resolve additive root `Spec.scenarios` edits through the same
+final path. Require fresh direct Scenario declarations and explicit ordered
+registration, including the first scenario and expected refusals. Removing just
+the additions must reproduce the complete base syntax. Require the simple
+declarative subset above, unique bindings without builtin shadowing, explicit
+unambiguous membership, and identity agreement with the loaded scenarios and
+existing non-parameterized actions. Reclose references from the original
+explicit domain and retained behaviour to ensure new fixtures introduce no
+entities, events, scopes or lifecycle changes. Reject indirect reads, opaque or
+duplicate registrations, supplemental source uncertainty and mixed edits.
+Keep source evidence and the scenario IDs in `resolved_scenario_additions`.
+Require completed passing validation and preserve strict warnings and
+interruption precedence. Existing deletion coverage is independent.
+
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.
 Query logic lives in `src/analint/query.py` — plain dict-returning functions

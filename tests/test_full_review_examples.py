@@ -301,7 +301,6 @@ CASES = [
         stock_check("== 4"),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
         probes=(((REMOVE_STOCK,), ("checkout/stock",)),),
     ),
     Case(

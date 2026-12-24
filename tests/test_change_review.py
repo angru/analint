@@ -1735,3 +1735,345 @@ def test_interrupted_conditional_example_trial_retains_branch_path(tmp_path, mon
     assert examples["rows"][1]["first_failure"] == {"kind": "scenario", "id": "vip"}
     assert review["rule_deletions"]["pending_examples"] == 1
     assert report["scenarios"][0]["passed"]
+
+
+AGE_MODEL = """
+from analint import Action, And, Entity, Expect, Flow, Not, Reachable, Scenario, Set, Spec
+
+class Person(Entity):
+    age: int = 20
+    score: int = 10
+    allowed: bool = True
+    banned: bool = False
+    approved: bool = False
+
+approve = Action(pre=[Person.age >= 18], effect=[Set(Person.approved, True)])
+adult = Scenario(action=approve, given=[Person(age=20)])
+child = Scenario(action=approve, given=[Person(age=15)], expected=Expect.FAIL)
+spec = Spec(id="age", name="Age", actions=[approve], scenarios=[adult, child])
+"""
+
+
+@pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
+def test_restore_previous_age_threshold(tmp_path, detected_by):
+    path, _ = baseline(tmp_path, AGE_MODEL)
+    source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16")
+    if detected_by == "scenario":
+        source = source.replace(
+            "spec = Spec",
+            """
+newly_eligible = Scenario(action=approve, given=[Person(age=16)])
+spec = Spec""",
+        ).replace("scenarios=[adult, child]", "scenarios=[adult, child, newly_eligible]")
+    elif detected_by == "flow":
+        source = source.replace(
+            "spec = Spec",
+            """
+newly_eligible = Flow(given=[Person(age=16)], steps=[approve])
+spec = Spec""",
+        ).replace("scenarios=[adult, child]", "scenarios=[adult, child], flows=[newly_eligible]")
+    elif detected_by == "property":
+        source = source.replace(
+            "spec = Spec",
+            """
+newly_eligible = Reachable(Person.approved, given=[Person(age=16)])
+spec = Spec""",
+        ).replace("scenarios=[adult, child]", "scenarios=[adult, child], queries=[newly_eligible]")
+    path.write_text(source)
+    result = validate(path, base="HEAD", full=True)
+    review = result.change_review
+    assert result.verdict == "INCONCLUSIVE"
+    assert review["example_trials"]["rows"][0]["first_failure"] == {
+        "kind": "scenario",
+        "id": "child",
+    }
+    inventory = review["guard_restorations"]
+    assert inventory["status"] == "completed" and inventory["pending"] == 0
+    (row,) = inventory["rows"]
+    assert row["action_id"] == "approve" and row["source"] == {"id": "spec.py:approve", "line": 11}
+    assert row["before"] == {"expression": "Person.age >= 18", "index": 0, "line": 11}
+    assert row["after"] == {"expression": "Person.age >= 16", "index": 0, "line": 11}
+    assert row["target_index"] == 0
+    if detected_by is None:
+        assert row["status"] == "missed"
+        assert (row["example_status"], row["property_status"]) == ("missed", "no_obligations")
+        assert "first_failure" not in row
+    elif detected_by == "property":
+        assert row["status"] == "detected" and row["example_status"] == "missed"
+        assert row["property_status"] == "detected"
+        assert row["first_failure"]["location"] == "query:newly_eligible"
+        assert row["first_failure"]["code"] == "query.not_reachable"
+    else:
+        assert row["status"] == "detected" and row["property_status"] == "not_needed"
+        assert row["first_failure"] == {"kind": detected_by, "id": "newly_eligible"}
+
+    if detected_by in (None, "scenario"):
+        args = ("--base", "HEAD", "--full")
+        for compact in ((), ("--compact",)):
+            report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+            assert report["change_review"]["guard_restorations"] == inventory
+        terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
+        assert "Person.age >= 18 (line 11, pre[0])" in terminal
+        assert "Person.age >= 16 (line 11, pre[0])" in terminal
+        assert (
+            "missed" if detected_by is None else "detected by scenario newly_eligible"
+        ) in terminal
+
+
+def test_final_guard_removal_without_relevant_examples(tmp_path):
+    source = MODEL.replace("scenarios=[example], ", "").replace(
+        "given=[Approval(eligible=True)])", "given=[Approval(eligible=False)])"
+    )
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[Approval.eligible], ", ""))
+    review = validate(path, base="HEAD", full=True).change_review
+    (row,) = review["guard_restorations"]["rows"]
+    assert row["after"] is None and row["target_index"] == 0
+    assert row["before"]["expression"] == "Approval.eligible"
+    assert row["example_status"] == "untested" and row["status"] == "detected"
+    assert row["first_failure"]["location"] == "query:goal"
+
+
+def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkeypatch):
+    from analint import guard_restorations
+    from analint.validator.engine import prepare_model
+
+    source = AGE_MODEL.replace(
+        "Person.age >= 18",
+        (
+            "Person.allowed, And(Not(Person.banned), Person.age >= 16), "
+            "Person.age >= 18, Person.score >= 5, Person.age < 21"
+        ),
+    )
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace("Person.allowed, ", "")
+        .replace("Person.age >= 18, ", "")
+        .replace(", Person.age < 21", "")
+    )
+    (original,) = prepare_model(path).spec.actions
+    pre = original.pre
+    replayed = []
+    example_outcome = guard_restorations.example_outcome
+
+    def observe(spec, examples, trial):
+        assert trial.action is original and original.pre is pre
+        start = 0 if trial.index == 0 else 1 if trial.index == 2 else 2
+        variant = trial.variant.pre
+        assert variant is not pre and len(variant) == len(pre) + 1
+        assert all(a is b for a, b in zip(pre, variant[:start] + variant[start + 1 :], strict=True))
+        replayed.append(trial.index)
+        return example_outcome(spec, examples, trial)
+
+    monkeypatch.setattr(guard_restorations, "example_outcome", observe)
+    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    assert replayed == [0, 2, 4]
+    assert [(r["before"]["index"], r["target_index"], r["status"]) for r in rows] == [
+        (0, 0, "missed"),
+        (2, 1, "missed"),
+        (4, 2, "missed"),
+    ]
+
+
+def _two_replacements(tmp_path):
+    source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 18, Person.score >= 10")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace("Person.age >= 18", "Person.age >= 16")
+        .replace("Person.score >= 10", "Person.score >= 8")
+        .replace(
+            "spec = Spec",
+            """
+younger = Scenario(action=approve, given=[Person(age=16)])
+lower_score = Scenario(action=approve, given=[Person(score=8)])
+spec = Spec""",
+        )
+        .replace("scenarios=[adult, child]", "scenarios=[adult, child, younger, lower_score]")
+    )
+    return path
+
+
+def test_guard_replacements_are_independent(tmp_path):
+    path = _two_replacements(tmp_path)
+    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    assert [(r["target_index"], r["first_failure"]["id"]) for r in rows] == [
+        (0, "younger"),
+        (1, "lower_score"),
+    ]
+
+
+@pytest.mark.parametrize("enum_base, values", [("Enum", "1, 2"), ("StrEnum", "'open', 'trial'")])
+def test_restore_enum_and_named_boolean_guards(tmp_path, enum_base, values):
+    source = f"""
+from enum import {enum_base}
+from analint import Action, Entity, Scenario, Set, Spec
+
+class Status({enum_base}):
+    OPEN, TRIAL = {values}
+
+class Gate(Entity):
+    status: Status = Status.OPEN
+    open: bool = True
+
+is_open = Gate.open
+enter = Action(pre=[Gate.status == Status.OPEN, is_open], effect=[Set(Gate.open, True)])
+example = Scenario(action=enter, given=[Gate(status=Status.TRIAL, open=False)])
+spec = Spec(id="gate", name="Gate", actions=[enter], scenarios=[example])
+"""
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace("Gate.status == Status.OPEN, is_open", "Gate.status != Status.OPEN")
+    )
+    result = validate(path, base="HEAD", full=True)
+    rows = result.change_review["guard_restorations"]["rows"]
+    # Two edited guards in one gap with one new guard have no unique pairing.
+    assert [r["status"] for r in rows] == ["unavailable", "unavailable"]
+
+    # Use a separate fixture path so the loader sees the new working source.
+    direct = tmp_path / "direct"
+    direct.mkdir()
+    path, _ = baseline(
+        direct,
+        source.replace(
+            "Gate.status == Status.OPEN, is_open",
+            "Gate.status == Status.OPEN, Gate.open == False, is_open",
+        ),
+    )
+    path.write_text(
+        source.replace(
+            "Gate.status == Status.OPEN, is_open", "Gate.status != Status.OPEN, Gate.open == False"
+        )
+    )
+    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    assert [(r["before"]["expression"], r["target_index"], r["status"]) for r in rows] == [
+        ("Gate.status == Status.OPEN", 0, "detected"),
+        ("is_open", 2, "detected"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "tail", "reason"),
+    [
+        ("Person.allowed, Person.allowed", "Person.allowed", "", "ambiguous"),
+        ("Person.allowed, Person.age >= 18", "Person.age >= 18, Person.allowed", "", "reordered"),
+        (
+            "Person.age >= 18, Person.allowed",
+            "Person.age >= 16, Person.allowed",
+            "\napprove.pre.reverse()\n",
+            "order",
+        ),
+        ("Person.age >= 18", "Person.age >= 16", "\napprove.pre.clear()\n", "length"),
+        ("Person.age >= 18", "Person.score >= 8", "", "same field"),
+        ("Person.age >= 18", "Person.age >= 16", "\nPerson.age = Person.score\n", "runtime"),
+        ("Person.allowed", "Person.age >= 16, Person.allowed", "", None),
+    ],
+)
+def test_unavailable_guard_restoration_alignment(tmp_path, old, new, tail, reason):
+    source = AGE_MODEL.replace("Person.age >= 18", old)
+    path, _ = baseline(tmp_path, source)
+    current = AGE_MODEL.replace("Person.age >= 18", new)
+    current = current.replace("scenarios=[adult, child]", "scenarios=[]")
+    path.write_text(current + tail)
+    report = validate(path, base="HEAD", full=True).change_review["guard_restorations"]
+    assert report["pending"] == 0
+    if reason is None:
+        assert not report["rows"]
+    else:
+        assert report["rows"]
+        assert all(r["status"] == "unavailable" and reason in r["reason"] for r in report["rows"])
+
+
+def test_restoration_never_executes_base_code(tmp_path):
+    old = (
+        AGE_MODEL.replace("Person.age >= 18", "historical()")
+        + """
+raise RuntimeError("Historical source executed")
+"""
+    )
+    path, _ = baseline(tmp_path, old)
+    path.write_text(AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16"))
+    (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    assert row["status"] == "unavailable" and "whitelist" in row["reason"]
+
+
+def test_restoration_resolves_local_imports_and_rejects_changed_named_binding(tmp_path):
+    source = AGE_MODEL.replace(
+        "approve = Action(pre=[Person.age >= 18]",
+        "from .guards import eligible\n\napprove = Action(pre=[eligible]",
+    )
+    classes, action = source.split("from .guards import eligible", 1)
+    classes, entity = classes.split("class Person", 1)
+    guards = "from analint import Entity\n\nclass Person" + entity + "eligible = Person.age >= 18\n"
+    source = classes + "from .guards import Person, eligible" + action
+    for changed in (False, True):
+        project = tmp_path / str(changed)
+        project.mkdir()
+        path, _ = baseline(project, source, package_files={"__init__.py": "", "guards.py": guards})
+        path.write_text(source.replace("pre=[eligible]", "pre=[Person.age >= 16]"))
+        if changed:
+            path.with_name("guards.py").write_text(guards.replace(">= 18", ">= 17"))
+        (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+        assert row["status"] == ("unavailable" if changed else "missed")
+
+
+@pytest.mark.parametrize("examples_fail", [True, False])
+def test_guard_restoration_respects_stage_baselines(tmp_path, examples_fail):
+    path, _ = baseline(tmp_path, AGE_MODEL)
+    source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16")
+    if examples_fail:
+        source = source.replace("Person(age=20)", "Person(age=14)")
+    else:
+        source = source.replace(
+            "spec = Spec",
+            """
+impossible = Reachable(Person.approved, given=[Person(age=14)])
+spec = Spec""",
+        ).replace("scenarios=[adult, child]", "scenarios=[adult, child], queries=[impossible]")
+    path.write_text(source)
+    result = validate(path, base="HEAD", full=True)
+    (row,) = result.change_review["guard_restorations"]["rows"]
+    assert result.verdict == "FAIL" and row["status"] == "unresolved"
+    assert row["example_status"] == ("skipped" if examples_fail else "missed")
+    assert row["property_status"] == ("skipped" if examples_fail else "baseline_not_passed")
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+@pytest.mark.parametrize("stage", ["examples", "properties"])
+def test_interrupted_restorations_keep_completed_evidence(tmp_path, monkeypatch, stage):
+    from analint import guard_restorations
+
+    path = _two_replacements(tmp_path)
+    if stage == "properties":
+        source = path.read_text().replace(
+            "scenarios=[adult, child, younger, lower_score]",
+            "scenarios=[adult, child], queries=[goal]",
+        )
+        path.write_text(
+            source.replace(
+                "spec = Spec",
+                """
+goal = Reachable(Person.approved, given=[Person(age=16)])
+spec = Spec""",
+            )
+        )
+    function = "example_outcome" if stage == "examples" else "property_outcome"
+    run = getattr(guard_restorations, function)
+
+    def interrupt(spec, *args, **kwargs):
+        trial = args[-1]
+        if trial.index == 1:
+            signal.raise_signal(signal.SIGALRM)
+        return run(spec, *args, **kwargs)
+
+    monkeypatch.setattr(guard_restorations, function, interrupt)
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    )
+    inventory = report["change_review"]["guard_restorations"]
+    assert inventory["status"] == "incomplete" and inventory["pending"] == 1
+    first, second = inventory["rows"]
+    assert first["status"] == "detected" and second["status"] == "unresolved"
+    assert second["example_status" if stage == "examples" else "property_status"] == "pending"
+    assert report["interruption"]["stage"] == f"guard_restoration_{stage}"
+    assert report["interruption"]["location"] == "action:approve.pre.1"
+    assert report["scenarios"][0]["passed"]

@@ -45,6 +45,7 @@ from analint.validator.structural import scenario_lifecycle_findings, validate_s
 
 if TYPE_CHECKING:
     from analint.backends.fast.check import FastRun
+    from analint.example_trials import Trial
     from analint.validator.explorer import Exploration
     from analint.validator.slicing import Slice, SliceAnalysis
 
@@ -145,6 +146,7 @@ class PreparedModel:
     never_fired_scope_note: str | None = None
     change_review: dict | None = None
     review_sources: dict[str, dict] = field(default_factory=dict)
+    restoration_trials: dict[int, Trial] = field(default_factory=dict)
 
     @property
     def has_structural_errors(self) -> bool:
@@ -237,8 +239,8 @@ def validate(
             if full:
                 from analint.example_trials import prepare_example_trials
 
-                commit, concrete, edited, prepared.change_review = review_changes(
-                    base, path, prepared.spec, prepared.modules
+                (commit, concrete, edited, prepared.change_review, prepared.restoration_trials) = (
+                    review_changes(base, path, prepared.spec, prepared.modules)
                 )
                 ids = sorted(concrete)
                 prepared.review_sources = {
@@ -498,11 +500,26 @@ def _validate_prepared(
     # Leave baseline memo, work, firing collection and the exploration store
     # before preparing any synthetic model.
     if prepared.change_review is not None and spec is not None:
+        from analint.guard_restorations import (
+            replay_restoration_examples,
+            replay_restoration_properties,
+        )
         from analint.property_trials import replay_property_trials
         from analint.reporter.rule_deletions import report_rule_deletions
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
         report_rule_deletions(prepared.change_review)
+        replay_restoration_examples(
+            spec, result, prepared.restoration_trials, valid=selection is not None
+        )
+        replay_restoration_properties(
+            spec,
+            result,
+            prepared.restoration_trials,
+            max_states=max_states,
+            sliced=sliced,
+            fast=portfolio,
+        )
     return result
 
 

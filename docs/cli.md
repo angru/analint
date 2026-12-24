@@ -597,6 +597,40 @@ If the deadline interrupts a trial, completed rows remain visible and the
 interruption identifies the active trial. The terminal summarizes the
 outcomes.
 
+`change_review.guard_restorations` asks whether current checks distinguish a
+removed or replaced top-level action guard from its previous version. For
+example, when the minimum age changes from 18 to 16, acceptance at 20 and
+refusal at 15 can catch deletion of the current guard. Both examples still
+pass with the old guard restored. An acceptance example at 16 distinguishes
+the two versions.
+
+Each trial starts from the loaded current action and restores one old guard
+at the matched replacement index or between its retained neighbours. Pure
+additions have no restoration trial. Supported guards use unchanged local
+singleton entity fields. They include bare boolean fields, comparisons with
+boolean or integer literals and equality or inequality with members of a
+matching local `Enum` or `StrEnum`. A bare predicate name must have a unique
+unchanged direct definition with unchanged dependencies and a verified loaded
+value. A replacement must read the same field. Both revisions must use direct
+`Action` declarations with explicit `pre` lists or an unambiguous omission.
+The current action must be registered without parameters, and the loaded
+guard list must match the source order. Compound edits, opaque inputs,
+ambiguous matches and reordered guards are reported as unavailable. The base
+source is read from Git and inspected as syntax without executing it.
+
+The library result, both JSON formats and terminal output show the source,
+before and after expressions, lines and zero-based occurrence indices. The
+JSON row also gives the current `target_index` when a trial could be planned.
+Relevant scenarios and flows run first, followed by property checks for
+survivors, using the same baseline gates, budgets and engine isolation as
+the deletion trials. A `detected` row identifies the first failing check.
+A `missed` row survived every applicable check. The stage statuses distinguish
+`untested` examples, `no_obligations` for properties and `pending` work.
+Unavailable and unresolved rows give a reason. Interrupted runs retain
+completed rows. Detection establishes that at least one check distinguishes
+the variants. The trials leave the current verdict and static review open
+reasons as they were.
+
 `change_review.rule_deletions` is the combined inventory in the library result,
 both JSON formats and terminal output, including branch replacements. It joins
 the recorded example and property trials by concrete `action_id`, `component`,

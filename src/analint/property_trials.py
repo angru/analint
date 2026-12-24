@@ -102,11 +102,35 @@ def record_property_baseline(spec: Spec, result: ValidationResult) -> None:
     }
 
 
+def property_skip(baseline: dict) -> tuple[str, str] | None:
+    if baseline["verdict"] != Verdict.PASS:
+        return "baseline_not_passed", f"Original validation was {baseline['verdict']}."
+    if not baseline["checks_present"]:
+        return "baseline_incomplete", "Original property checks did not complete."
+    if not baseline["has_obligations"]:
+        return "no_obligations", "No property obligations."
+    return None
+
+
+def property_outcome(
+    spec: Spec, trial: Trial, *, max_states: int | None, sliced: bool, fast: bool
+) -> dict:
+    from analint.validator.engine import validate_spec
+
+    model = property_model(spec, trial)
+    if all(a is not trial.action for a in spec._declared_actions):
+        # A concrete parameter binding can itself be the target of Enabled.
+        model._declared_actions = [*spec._declared_actions, trial.action]
+    with isolated_budget():
+        variant = validate_spec(model, max_states=max_states, sliced=sliced, fast=fast)
+    if (timer := current_budget.get()) is not None:
+        timer.poll()
+    return _outcome(spec, variant)
+
+
 def replay_property_trials(
     spec: Spec, result: ValidationResult, *, max_states: int | None, sliced: bool, fast: bool
 ) -> None:
-    from analint.validator.engine import validate_spec
-
     assert result.change_review is not None
     section = result.change_review["property_trials"]
     examples = result.change_review["example_trials"]
@@ -119,25 +143,8 @@ def replay_property_trials(
         return
     survivors = [row for row in examples["rows"] if row["status"] in ("missed", "untested")]
     section.update(total=len(survivors), pending=len(survivors))
-    baseline = section["baseline"]
-    if baseline["verdict"] != Verdict.PASS:
-        section.update(
-            status="skipped",
-            skip_code="baseline_not_passed",
-            reason=f"Original validation was {baseline['verdict']}.",
-        )
-        return
-    if not baseline["checks_present"]:
-        section.update(
-            status="skipped",
-            skip_code="baseline_incomplete",
-            reason="Original property checks did not complete.",
-        )
-        return
-    if not baseline["has_obligations"]:
-        section.update(
-            status="skipped", skip_code="no_obligations", reason="No property obligations."
-        )
+    if skip := property_skip(section["baseline"]):
+        section.update(status="skipped", skip_code=skip[0], reason=skip[1])
         return
 
     timer = current_budget.get()
@@ -156,15 +163,7 @@ def replay_property_trials(
             )
             timer.poll()
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
-        model = property_model(spec, trial)
-        if all(a is not trial.action for a in spec._declared_actions):
-            # A concrete parameter binding can itself be the target of Enabled.
-            # Retain its identity for reference validation as well as the family.
-            model._declared_actions = [*spec._declared_actions, trial.action]
-        with isolated_budget():
-            variant = validate_spec(model, max_states=max_states, sliced=sliced, fast=fast)
-        if timer is not None:
-            timer.poll()
-        section["rows"].append({**row, **_outcome(spec, variant)})
+        outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
+        section["rows"].append({**row, **outcome})
         section["pending"] -= 1
     section["status"] = "completed"

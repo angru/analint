@@ -681,6 +681,20 @@ resolution requires completed replay, no pending individual or joint deletion
 comparisons, no actionable deletions and the exact restoration evidence
 (including the existing solver-unavailable exception).
 
+Full review dispatches source proofs through `prove_source_rewrite` after
+checking complete loaded-source coverage and excluding supplemental sources.
+All supported proofs undo their verified edits in a copy of the sole edited
+module and compare its complete syntax, including imports and statement order.
+Other compared modules must agree. Keep the edit-specific validation and
+distinct namespace and declarative-use policies. The shared reconstruction
+supports expression substitution, removal of verified assignments, and removal
+of fresh action and scenario registrations, including newly introduced lists.
+Resolution shares the passing nonempty baseline gate and exact occurrence
+evidence. Identity edits require completed example trials. Action, integer and
+guard edits also require completed applicable property trials and accepted
+execution. Apply successful resolutions to a separate review so interruption
+retains the original open reasons and completed evidence.
+
 Full review can resolve one exact extraction into a fresh, single-use module
 name immediately before a directly registered action. It covers simple guards
 in explicit `pre` lists and integer literal operands of `Set`, `Add` or

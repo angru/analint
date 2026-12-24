@@ -95,47 +95,52 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
-    if rewrite["component"] == "action":
-        return resolve_action_addition(review, rewrite)
-    if rewrite["component"] == "effect" and "definition" not in rewrite:
-        return resolve_integer_effect_edit(review, rewrite)
-    if "definition" in rewrite or rewrite["component"] in ("description", "scenarios"):
+    component = rewrite["component"]
+    if "definition" in rewrite or component in ("description", "scenarios"):
         if review["example_trials"]["status"] != "completed":
             return None
         if "definition" in rewrite:
             section = "resolved_name_extraction"
             reason = "Expanding the fresh name reproduces the previous module exactly."
-        elif rewrite["component"] == "description":
+        elif component == "description":
             section = "resolved_description_edit"
             reason = "Only the literal description changed, and all uses are declarative."
         else:
             section = "resolved_scenario_additions"
             reason = "Only checks were added. Removing them reproduces the previous source and model domain."
-        return {
-            **review,
-            "open_reasons": {},
-            section: {**rewrite, "reason": reason},
-        }
-    return resolve_guard_rewrite(review, rewrite)
+        resolution = {section: {**rewrite, "reason": reason}}
+    else:
+        if not _completed_trials(review):
+            return None
+        executions = [
+            row for row in review["action_execution"] if row["action_id"] == rewrite["action_id"]
+        ]
+        if component == "action":
+            resolution = _resolve_action_addition(review, rewrite, executions)
+        elif not any(map(_accepted, executions)):
+            return None
+        elif component == "effect":
+            resolution = _resolve_integer_effect_edit(review, rewrite)
+        else:
+            resolution = _resolve_guard_rewrite(review, rewrite)
+    return {**review, **resolution, "open_reasons": {}} if resolution is not None else None
 
 
 def _completed_trials(review: dict) -> bool:
     examples, properties = review["example_trials"], review["property_trials"]
-    return (
-        examples["status"] == "completed"
-        and not examples["pending"]
-        and (
-            (properties["status"] == "completed" and not properties["pending"])
-            or (
-                properties["status"] == "skipped"
-                and properties.get("skip_code") == "no_obligations"
-            )
-        )
+    return _completed(examples) and (
+        _completed(properties)
+        or (properties["status"] == "skipped" and properties.get("skip_code") == "no_obligations")
     )
 
 
 def _accepted(row: dict) -> bool:
     return bool(row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
+
+
+def _recorded_status(row: dict) -> str:
+    status = trial_status(row)
+    return status if row.get("status") == status else "unresolved"
 
 
 def _deletion_evidence(review: dict, identity: tuple[str, str, int, str]) -> str:
@@ -148,16 +153,27 @@ def _deletion_evidence(review: dict, identity: tuple[str, str, int, str]) -> str
         and review["property_trials"]["status"] != "completed"
     ):
         return "unresolved"
-    if row.get("status") == trial_status(row):
-        return row["status"]
-    return "unresolved"
+    return _recorded_status(row)
 
 
-def resolve_action_addition(review: dict, rewrite: dict) -> dict | None:
+def _restoration_row(inventory: dict, rewrite: dict) -> dict | None:
+    rows = inventory["rows"]
+    if len(rows) == 1 and (
+        rows[0]["action_id"],
+        rows[0].get("target_index"),
+        rows[0].get("target_path") or "",
+    ) == (rewrite["action_id"], rewrite["index"], rewrite.get("path", "")):
+        return rows[0]
+    return None
+
+
+def _completed(inventory: dict) -> bool:
+    return inventory["status"] == "completed" and not inventory["pending"]
+
+
+def _resolve_action_addition(review: dict, rewrite: dict, rows: list[dict]) -> dict | None:
     """Require accepted execution and detection of each expected deletion."""
-    action_id = rewrite["action_id"]
-    rows = [row for row in review["action_execution"] if row["action_id"] == action_id]
-    if len(rows) != 1 or not _completed_trials(review):
+    if len(rows) != 1:
         return None
     (row,) = rows
     if not _accepted(row):
@@ -182,39 +198,20 @@ def resolve_action_addition(review: dict, rewrite: dict) -> dict | None:
         ),
     }
     return {
-        **review,
-        "open_reasons": {},
         "action_execution": [
             resolved if item is row else item for item in review["action_execution"]
         ],
     }
 
 
-def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
+def _resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
     """Require independent detections of the current write's deletion and old value."""
-    action_id = rewrite["action_id"]
-    identity = occurrence(rewrite)
     restorations = review["effect_restorations"]
-    if (
-        not _completed_trials(review)
-        or len(restorations["rows"]) != 1
-        or not any(
-            row["action_id"] == action_id and _accepted(row) for row in review["action_execution"]
-        )
-    ):
+    row = _restoration_row(restorations, rewrite)
+    if row is None:
         return None
-    (row,) = restorations["rows"]
-    if (row["action_id"], row.get("target_index")) != (action_id, rewrite["index"]) or row.get(
-        "target_path"
-    ):
-        return None
-
-    deletion = _deletion_evidence(review, identity)
-    restoration_detected = (
-        restorations["status"] == "completed"
-        and not restorations["pending"]
-        and row["status"] == trial_status(row) == "detected"
-    )
+    deletion = _deletion_evidence(review, occurrence(rewrite))
+    restoration_detected = _completed(restorations) and _recorded_status(row) == "detected"
     reasons = []
     if deletion != "detected":
         reasons.append(
@@ -238,56 +235,38 @@ def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
         ),
     }
     return {
-        **review,
-        "open_reasons": {},
         "effect_restorations": {**restorations, "rows": [resolved]},
     }
 
 
-def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
+def _resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
     """Discharge only the reasons covered by the prepared identity proof and completed review."""
-    action_id = rewrite["action_id"]
-    identity = occurrence(rewrite)
-    if not any(
-        row["action_id"] == action_id
-        and (row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
-        for row in review["action_execution"]
-    ):
-        return None
     deletions = review["rule_deletions"]
     if (
         deletions["status"] != "completed"
         or deletions["pending_comparisons"]
         or deletions["pending_groups"]
-        or not _completed_trials(review)
         or any(row["actionable"] for row in deletions["rows"] if row["status"] == "missed")
-        or _deletion_evidence(review, identity) != "detected"
+        or _deletion_evidence(review, occurrence(rewrite)) != "detected"
     ):
         return None
     restorations = review["guard_restorations"]
+    row = _restoration_row(restorations, rewrite)
     if (
-        restorations["status"] != "completed"
-        or restorations["pending"]
-        or len(restorations["rows"]) != 1
-        or restorations["rows"][0]["status"] != "missed"
+        not _completed(restorations)
+        or row is None
+        or _recorded_status(row) != "missed"
         or restorations["pending_comparisons"]
         or any(row["status"] == "missed" for row in review["effect_restorations"]["rows"])
     ):
         return None
-    (row,) = restorations["rows"]
     decision = row["comparison"]
-    if (
-        row["action_id"] != action_id
-        or not (
-            (decision["status"] == "same_transition" and decision.get("never_accepted") is False)
-            or (decision["status"] == "unknown" and decision.get("reason") == _SOLVER_UNAVAILABLE)
-        )
-        or review["open_reasons"].keys() != GUARD_REWRITE_REASONS
+    if review["open_reasons"].keys() != GUARD_REWRITE_REASONS or not (
+        (decision["status"] == "same_transition" and decision.get("never_accepted") is False)
+        or (decision["status"] == "unknown" and decision.get("reason") == _SOLVER_UNAVAILABLE)
     ):
         return None
     return {
-        **review,
-        "open_reasons": {},
         "resolved_guard_rewrite": {
             **rewrite,
             "restoration_row_index": 0,

@@ -64,9 +64,40 @@ def baseline(tmp_path, source=MODEL, *, package_files=None):
     return path, git("rev-parse", "HEAD")
 
 
+def changed_spec(tmp_path, source, current, *, package_files=None):
+    path, _ = baseline(tmp_path, source, package_files=package_files)
+    path.write_text(current)
+    return path
+
+
+def full_review(path, *args, code=0):
+    return json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=code))
+
+
 def review_json_formats(path, *, code=4):
     for compact in ((), ("--compact",)):
-        yield json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=code))
+        yield full_review(path, *compact, code=code)
+
+
+def assert_resolution(review, section, *, accepted=True):
+    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert (section in review) is accepted
+    assert bool(review["open_reasons"]) is not accepted
+    return review.get(section)
+
+
+def interrupt_after_restoration_comparison(monkeypatch):
+    from analint import restoration_comparison
+
+    if not hasattr(signal, "setitimer"):
+        pytest.skip("POSIX timers")
+    compare = restoration_comparison.compare_restorations
+
+    def interrupt(*args):
+        compare(*args)
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
 
 
 def unexpected_solver():
@@ -657,22 +688,20 @@ def test_pure_scenario_additions(tmp_path, case):
             + (REFUSAL.replace("Scenario(", "Example(") if case == "alias" else REFUSAL)
             + "example =",
         ).replace("scenarios=[example, second]", "scenarios=[added, example, refusal, second]")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(current)
+    path = changed_spec(tmp_path, source, current)
     args = ("--base", "HEAD", "--full")
-    report = json.loads(check(path, *args, "-f", "json"))
+    report = full_review(path)
     review = report["change_review"]
-    assert not review["open_reasons"]
     assert review["added"] and review["changed"] and review["source_edits"]
     for key, value in impact("HEAD", path).items():
         assert review[key] == value
-    resolution = review["resolved_scenario_additions"]
+    resolution = assert_resolution(review, "resolved_scenario_additions")
     assert resolution["scenario_ids"] == (
         ["added"] if case in ("empty", "omitted") else ["added", "refusal"]
     )
     assert all(row["passed"] for row in report["scenarios"])
     assert "Only checks were added" in check(path, *args)
-    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    compact = full_review(path, "--compact")
     assert compact["change_review"]["resolved_scenario_additions"] == resolution
 
 
@@ -770,9 +799,8 @@ def test_scenario_addition_near_misses(tmp_path, case, code):
         old, new = edits[case]
         assert old in current
         current = current.replace(old, new)
-    path, _ = baseline(tmp_path, source)
-    path.write_text(current)
-    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=code))
+    path = changed_spec(tmp_path, source, current)
+    report = full_review(path, code=code)
     review = report["change_review"]
     assert review["open_reasons"] and "resolved_scenario_additions" not in review
     assert review["property_trials"]["baseline"]["verdict"] == ("PASS" if code == 4 else "FAIL")
@@ -829,11 +857,10 @@ def test_action_and_scenario_additions(tmp_path, case, missed):
     )
     if case == "weaken":
         current = current.replace("then=[Approval.approved == True])\nsecond", "then=[])\nsecond")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(current)
+    path = changed_spec(tmp_path, source, current)
     code = 0 if case == "covered" else 4
     args = ("--base", "HEAD", "--full")
-    report = json.loads(check(path, *args, "-f", "json", code=code))
+    report = full_review(path, code=code)
     review = report["change_review"]
     assert review["property_trials"]["baseline"]["verdict"] == "PASS"
     assert bool(review["open_reasons"]) == (code == 4)
@@ -1032,9 +1059,7 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
         signal.raise_signal(signal.SIGALRM)
 
     monkeypatch.setattr(engine, "run_scenario", interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
-    )
+    report = full_review(path, "--deadline", "10", code=4)
     assert report["interruption"]["pending_checks"]
     assert report["change_review"]["changed_action_rules"][0]["classification"] == "removed"
     assert report["change_review"]["example_trials"] == {
@@ -1452,9 +1477,7 @@ def test_interrupted_examples_without_property_obligations(tmp_path, monkeypatch
         return first_failure(spec, examples, trial)
 
     monkeypatch.setattr("analint.example_trials.first_failure", interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
-    )
+    report = full_review(path, "--deadline", "10", code=4)
     review = report["change_review"]
     assert review["property_trials"]["baseline"] == {
         "verdict": "PASS",
@@ -2286,9 +2309,7 @@ def test_interrupted_conditional_example_trial_retains_branch_path(tmp_path, mon
         return first_failure(spec, examples, trial)
 
     monkeypatch.setattr(example_trials, "first_failure", interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
-    )
+    report = full_review(path, "--deadline", "10", code=4)
     assert report["interruption"]["stage"] == "example_trials"
     assert report["interruption"]["location"] == "action:charge.effect.0.value.else_value"
     review = report["change_review"]
@@ -2360,17 +2381,15 @@ def test_covered_identical_guard_rewrite(
         pytest.importorskip("z3")
     else:
         monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace(f"pre=[{old}]", f"pre=[{new}]"))
+    path = changed_spec(tmp_path, source, source.replace(f"pre=[{old}]", f"pre=[{new}]"))
 
     result = validate(path, base="HEAD", full=True, fast=False)
     assert result.verdict == "PASS"
     review = result.change_review
-    assert not review["open_reasons"]
     assert review["changed"] == ["spec.py:approve"]
     assert review["source_edits"] == ["spec.py"]
     assert review["changed_action_rules"] == impact("HEAD", path)["changed_action_rules"]
-    resolution = review["resolved_guard_rewrite"]
+    resolution = assert_resolution(review, "resolved_guard_rewrite")
     (restored,) = review["guard_restorations"]["rows"]
     assert resolution == {
         "action_id": "approve",
@@ -2409,8 +2428,11 @@ def test_identical_guard_rewrite_uses_exact_firing_and_preserves_strict(tmp_path
     monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
     # Leave the successful example unregistered. Reachability verifies the effect.
     source = COVERED_BOOLEAN_MODEL.replace("scenarios=[example, refused]", "scenarios=[refused]")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == True]"))
+    path = changed_spec(
+        tmp_path,
+        source,
+        source.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == True]"),
+    )
     args = ("--base", "HEAD", "--full", "-f", "json")
     report = json.loads(check(path, *args))
     review = report["change_review"]
@@ -2445,10 +2467,7 @@ def test_identical_guard_rewrite_uses_exact_firing_and_preserves_strict(tmp_path
     ],
 )
 def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
-    from analint import deletion_comparison, restoration_comparison
-
-    monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
-    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, False)
     source = COVERED_AGE_MODEL
     files = None
     if gap == "refusal":
@@ -2495,10 +2514,9 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
         current = current.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == 1]")
     path.write_text(current)
 
-    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    report = full_review(path, code=4)
     review = report["change_review"]
-    assert "resolved_guard_rewrite" not in review
-    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert_resolution(review, "resolved_guard_rewrite", accepted=False)
     assert review["open_reasons"]["source_edits"]
     (restored,) = review["guard_restorations"]["rows"]
     assert restored["status"] == "missed"
@@ -2568,8 +2586,7 @@ def test_exact_name_extraction(
 ):
     configure_review_solver(monkeypatch, with_solver)
     source = EXTRACTION_MODEL.replace("Subtract(Item.stock, 1)", f"{constructor}(Item.stock, 1)")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(extract_name(source, expression))
+    path = changed_spec(tmp_path, source, extract_name(source, expression))
     args = ("--base", "HEAD", "--full")
     result = validate(path, base="HEAD", full=True, fast=False)
     assert result.verdict == "PASS"
@@ -2577,8 +2594,7 @@ def test_exact_name_extraction(
     assert with_status(
         review["rule_deletions"], "missed"
     )  # Existing gaps do not invalidate identity.
-    assert not review["open_reasons"]
-    resolution = review["resolved_name_extraction"]
+    resolution = assert_resolution(review, "resolved_name_extraction")
     assert (resolution["action_id"], resolution["component"], resolution["index"]) == (
         "consume",
         component,
@@ -2600,14 +2616,10 @@ def test_exact_name_extraction(
 
 def test_exact_name_extraction_keyword_operand(tmp_path):
     source = EXTRACTION_MODEL.replace("Subtract(Item.stock, 1)", "Add(field=Item.stock, amount=-1)")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(extract_name(source, "-1").replace("extracted", "amount"))
+    path = changed_spec(tmp_path, source, extract_name(source, "-1").replace("extracted", "amount"))
     review = validate(path, base="HEAD", full=True).change_review
-    assert (
-        review["resolved_name_extraction"]["after"]["expression"]
-        == "Add(field=Item.stock, amount=amount)"
-    )
-    assert not review["open_reasons"]
+    resolution = assert_resolution(review, "resolved_name_extraction")
+    assert resolution["after"]["expression"] == "Add(field=Item.stock, amount=amount)"
 
 
 @pytest.mark.parametrize("expression", ["1", "Item.stock > 0"])
@@ -2743,21 +2755,18 @@ def test_literal_description_edit(tmp_path, case):
     check(path)  # Current behaviour and checks still pass in every case.
     args = ("--base", "HEAD", "--full")
     code = 0 if case == "literal" else 4
-    report = json.loads(check(path, *args, "-f", "json", code=code))
+    report = full_review(path, code=code)
     review = report["change_review"]
-    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    resolution = assert_resolution(review, "resolved_description_edit", accepted=case == "literal")
     if case != "literal":
         assert review["open_reasons"]["source_edits"]
-        assert "resolved_description_edit" not in review
         return
     assert with_status(review["rule_deletions"], "missed")
-    assert not review["open_reasons"]
     assert review["changed"] == ["spec.py:consume"] and review["source_edits"] == ["spec.py"]
-    resolution = review["resolved_description_edit"]
     assert resolution["action_id"] == "consume"
     assert resolution["before"]["expression"] == "'old'"
     assert resolution["after"]["expression"] == "'new'"
-    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    compact = full_review(path, "--compact")
     assert compact["change_review"]["resolved_description_edit"] == resolution
     terminal = " ".join(check(path, *args).split())
     assert "Literal description edit for consume" in terminal
@@ -2856,7 +2865,7 @@ def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
         )
     path.write_text(current)
     code = 1 if gap == "literal_type" else 4
-    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=code))
+    report = full_review(path, code=code)
     review = report["change_review"]
     assert report["verdict"] == ("FAIL" if code == 1 else "INCONCLUSIVE")
     assert review["property_trials"]["baseline"]["verdict"] == ("FAIL" if code == 1 else "PASS")
@@ -2889,26 +2898,20 @@ def identity_rewrite(source, rewrite):
 def test_source_safety_distinctions(tmp_path, monkeypatch, rewrite, extra, admitted):
     configure_review_solver(monkeypatch, False)
     source = DESCRIPTION_MODEL + "\n" + extra + "\n"
-    path, _ = baseline(tmp_path, source)
     current, resolution = identity_rewrite(source, rewrite)
-    path.write_text(current)
+    path = changed_spec(tmp_path, source, current)
     result = validate(path, base="HEAD", full=True, fast=False)
     accepted = rewrite == admitted
     assert result.verdict == ("PASS" if accepted else "INCONCLUSIVE")
-    assert (resolution in result.change_review) is accepted
-    assert bool(result.change_review["open_reasons"]) is not accepted
-    assert result.change_review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert_resolution(result.change_review, resolution, accepted=accepted)
 
 
 @pytest.mark.parametrize("case", ["failure", "incomplete", "strict", "interrupted"])
 @pytest.mark.parametrize("rewrite", ["extraction", "description", "scenario"])
 def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, case, rewrite):
-    from analint import deletion_comparison, restoration_comparison
-
-    for module in (deletion_comparison, restoration_comparison):
-        monkeypatch.setattr(module, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, False)
     source = EXTRACTION_MODEL if rewrite == "extraction" else DESCRIPTION_MODEL
-    args = ("--base", "HEAD", "--full", "-f", "json")
+    args = ()
     if case == "failure":
         source = source.replace("Item.stock >= 0", "Item.stock == 99")
     elif case == "incomplete":
@@ -2920,24 +2923,15 @@ def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, c
         source += "\norphan = Action()\n"
         args += ("--strict",)
     else:
-        if not hasattr(signal, "setitimer"):
-            pytest.skip("POSIX timers")
-        compare = restoration_comparison.compare_restorations
-
-        def interrupt(*args):
-            compare(*args)
-            signal.raise_signal(signal.SIGALRM)
-
-        monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
-    path, _ = baseline(tmp_path, source)
+        interrupt_after_restoration_comparison(monkeypatch)
     current, resolution = identity_rewrite(source, rewrite)
-    path.write_text(current)
+    path = changed_spec(tmp_path, source, current)
     code = 1 if case in ("failure", "strict") else 4
-    report = json.loads(check(path, *args, code=code))
+    report = full_review(path, *args, code=code)
     review = report["change_review"]
     assert report["verdict"] == ("FAIL" if code == 1 else "INCONCLUSIVE")
     if case == "strict":
-        assert review[resolution] and not review["open_reasons"]
+        assert assert_resolution(review, resolution)
     else:
         assert resolution not in review and review["open_reasons"]["source_edits"]
     if case == "interrupted":
@@ -2948,19 +2942,14 @@ def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, c
 def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch):
     from analint import restoration_comparison
 
-    path, _ = baseline(tmp_path, COVERED_AGE_MODEL)
-    path.write_text(COVERED_AGE_MODEL.replace("Person.age >= 18", "18 <= Person.age"))
-    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
-    compare = restoration_comparison.compare_restorations
-
-    def interrupt(*args):
-        compare(*args)
-        signal.raise_signal(signal.SIGALRM)
-
-    monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    path = changed_spec(
+        tmp_path,
+        COVERED_AGE_MODEL,
+        COVERED_AGE_MODEL.replace("Person.age >= 18", "18 <= Person.age"),
     )
+    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    interrupt_after_restoration_comparison(monkeypatch)
+    report = full_review(path, "--deadline", "10", code=4)
     review = report["change_review"]
     assert report["interruption"]["stage"] == "restoration_comparison"
     assert review["guard_restorations"]["pending_comparisons"] == 0
@@ -3689,10 +3678,9 @@ def test_covered_effect_edit_without_added_scenarios(tmp_path, detected_by):
         source = source.replace(
             "spec = Spec", "exact = Reachable(Account.fee == 7)\nspec = Spec"
         ).replace("scenarios=[example]", "scenarios=[example], queries=[exact]")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace("Account.fee, 5", "Account.fee, 7"))
+    path = changed_spec(tmp_path, source, source.replace("Account.fee, 5", "Account.fee, 7"))
     args = ("--base", "HEAD", "--full")
-    report = json.loads(check(path, *args, "-f", "json"))
+    report = full_review(path)
     review = report["change_review"]
     assert report["verdict"] == "PASS" and not review["open_reasons"]
     assert not review["added"]
@@ -3707,7 +3695,7 @@ def test_covered_effect_edit_without_added_scenarios(tmp_path, detected_by):
     assert deleted["example_status"] == ("missed" if detected_by == "property" else "detected")
     assert deleted["property_status"] == ("detected" if detected_by == "property" else "not_needed")
     assert "independently detected" in restored["review_resolution"]
-    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    compact = full_review(path, "--compact")
     assert compact["change_review"]["effect_restorations"] == review["effect_restorations"]
     assert restored["review_resolution"] in " ".join(check(path, *args).split())
 
@@ -4160,8 +4148,7 @@ def test_unavailable_effect_restoration_names_unverified_current_effect(tmp_path
         'slots = Scope(Slot, keys=["new"], initially_present=False)\n\n'
         "charge = Action",
     ).replace("Set(Account.fee, 5)", f"Set(Account.fee, 5), {retained}")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace("Account.fee, 5", "Account.fee, 7"))
+    path = changed_spec(tmp_path, source, source.replace("Account.fee, 5", "Account.fee, 7"))
     (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
     assert row["status"] == "unavailable" and retained.replace('"', "'") in row["reason"]
 
@@ -4224,9 +4211,7 @@ def test_interrupted_restorations_keep_completed_evidence(
             return replay(spec, *args, **kwargs)
 
         monkeypatch.setattr(guard_restorations, function, interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
-    )
+    report = full_review(path, "--deadline", "10", code=4)
     inventory = report["change_review"][f"{component}_restorations"]
     assert inventory["status"] == "incomplete" and inventory["pending"] == 1
     first, second = inventory["rows"]

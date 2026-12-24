@@ -139,7 +139,6 @@ CASES = [
         ),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
     ),
     Case(
         "named-guard",

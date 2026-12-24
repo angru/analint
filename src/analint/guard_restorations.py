@@ -850,6 +850,225 @@ def _identical_substitution(
     return ast.dump(restored) == before.module_syntax[module]
 
 
+def _identity_action(
+    source: _SourceRestorations, key: str, action_ids: list[str], kind: str
+) -> tuple[Action, ast.Call, ast.Call]:
+    if not all(
+        _registered_once(snapshot, key, all_members=True)
+        for snapshot in (source.before, source.after)
+    ):
+        raise _Unavailable("Registration must be explicit and unambiguous.")
+    old = _action_call(source.before, key, kind)
+    new = _action_call(source.after, key, kind)
+    action = source._action(key, old, new, kind)
+    if action_ids != [action.id]:
+        raise _Unavailable("Expected a single affected registered action.")
+    return action, old, new
+
+
+def _literal_description(call: ast.Call) -> ast.Constant:
+    values = [kw.value for kw in call.keywords if kw.arg == "description"]
+    if (
+        len(values) != 1
+        or not isinstance(values[0], ast.Constant)
+        or type(values[0].value) is not str
+    ):
+        raise _Unavailable("Both descriptions must be explicit string literals.")
+    return values[0]
+
+
+def _declarative_description_uses(source: _SourceRestorations) -> bool:
+    """Admit a small declarative subset with no way to inspect registered objects."""
+    # Checking only direct reads of the Action would miss reads through
+    # scenarios, the root, aliases and reflective access to module globals.
+    snapshot = source.after
+    factories = {factory.__name__ for factory in (*_FACTORIES, *_EFFECTS)} | {
+        "Action",
+        "Scenario",
+        "Spec",
+        "Contract",
+        "Field",
+        "Lifecycle",
+        "Emitted",
+        "Reachable",
+        "Unreachable",
+        "AlwaysHolds",
+        "NoDeadEnd",
+        "DeadActions",
+        "Invariant",
+        "Initial",
+    }
+    registrations = {
+        "analint.Action",
+        "analint.models.action.Action",
+        "analint.Scenario",
+        "analint.Spec",
+        "analint.Contract",
+    }
+    bases = {"analint.Entity", "analint.Event", "enum.Enum", "enum.StrEnum"}
+    membership = {
+        "actions": "Action",
+        "scenarios": "Scenario",
+        "imports": "Contract",
+    }
+    for file, tree in snapshot.module_nodes.items():
+        imports = snapshot.external_imports[file]
+
+        def origin(node: ast.expr, imports: dict[str, str] = imports) -> str:
+            spelling = _dotted_name(node)
+            name, dot, suffix = spelling.partition(".")
+            return imports[name] + dot + suffix if name in imports else name if not dot else ""
+
+        classes = {
+            stmt.name
+            for stmt in tree.body
+            if isinstance(stmt, ast.ClassDef)
+            and len(stmt.bases) == 1
+            and origin(stmt.bases[0]) in bases
+            and not stmt.decorator_list
+            and not stmt.keywords
+        }
+        calls = {f"analint.{name}" for name in factories} | classes | registrations
+        scalar_types = {"bool", "int", "float", "str"}
+        if scalar_types & source.writes[1][file].keys():
+            return False
+        annotations = scalar_types | classes | registrations
+        protected = {}
+        allowed = set()
+        for stmt in tree.body:
+            value = _direct_value(stmt)
+            if not isinstance(value, ast.Call):
+                continue
+            constructor = origin(value.func)
+            kind = constructor.rpartition(".")[2]
+            if constructor not in registrations:
+                continue
+            if _opaque_action_arguments(value):
+                return False
+            if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                return False
+            target = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
+            assert isinstance(target, ast.Name)
+            protected[target.id] = kind
+            for kw in value.keywords:
+                if kind == "Scenario" and kw.arg == "action" and isinstance(kw.value, ast.Name):
+                    allowed.add((kw.value, "Action"))
+                if (
+                    kind in ("Spec", "Contract")
+                    and kw.arg in membership
+                    and isinstance(kw.value, (ast.List, ast.Tuple))
+                ):
+                    allowed.update((item, membership[kw.arg]) for item in kw.value.elts)
+
+        if any(count != 1 for count in source.writes[1][file].values()):
+            return False
+        for node in ast.walk(tree):
+            match node:
+                case ast.ImportFrom(module=str() as module, level=0, names=aliases) if module in (
+                    "analint",
+                    "analint.models.action",
+                    "enum",
+                    "__future__",
+                ) and all(a.name != "*" for a in aliases):
+                    pass
+                case ast.Import(names=aliases) if all(
+                    a.name in ("analint", "enum") for a in aliases
+                ):
+                    pass
+                case ast.ClassDef(name=name) if name in classes:
+                    if not all(
+                        isinstance(s, (ast.Assign, ast.AnnAssign, ast.Pass)) for s in node.body
+                    ):
+                        return False
+                    if any(
+                        isinstance(n, ast.Name)
+                        and isinstance(n.ctx, ast.Store)
+                        and n.id in (annotations | imports.keys())
+                        for n in ast.walk(node)
+                    ):
+                        return False
+                case ast.Assign(targets=[ast.Name()]):
+                    pass
+                case ast.AnnAssign(target=ast.Name(), annotation=annotation) if (
+                    origin(annotation) in annotations
+                ):
+                    pass
+                case ast.Call(func=func) if origin(func) in calls:
+                    pass
+                case ast.Name(id=name):
+                    if name.startswith("__") or (
+                        isinstance(node.ctx, ast.Load)
+                        and name in protected
+                        and (node, protected[name]) not in allowed
+                    ):
+                        return False
+                case ast.Attribute(value=ast.Name(id=owner), attr=attr) if not attr.startswith(
+                    "_"
+                ) and (
+                    owner in classes or imports.get(owner) in {"analint", "enum", "analint.Expect"}
+                ):
+                    pass
+                case ast.Expr(value=ast.Constant()):
+                    pass
+                case (
+                    ast.Module()
+                    | ast.Constant()
+                    | ast.List()
+                    | ast.Tuple()
+                    | ast.Dict()
+                    | ast.Set()
+                    | ast.Compare()
+                    | ast.BinOp()
+                    | ast.UnaryOp()
+                    | ast.IfExp()
+                    | ast.cmpop()
+                    | ast.operator()
+                    | ast.unaryop()
+                    | ast.expr_context()
+                    | ast.keyword()
+                    | ast.alias()
+                    | ast.Pass()
+                ):
+                    pass
+                case _:
+                    return False
+    return True
+
+
+def exact_description_edit(
+    source: _SourceRestorations, review: dict, action_ids: list[str]
+) -> dict | None:
+    """Prove an isolated literal description change with declarative uses only."""
+    before, after = source.before, source.after
+    if (
+        review["open_reasons"].keys() != {"changed", "source_edits"}
+        or len(review["changed"]) != 1
+        or len(review["source_edits"]) != 1
+    ):
+        return None
+    (key,), (module,) = review["changed"], review["source_edits"]
+    if key.rpartition(":")[0] != module:
+        return None
+    try:
+        action, old_call, new_call = _identity_action(source, key, action_ids, "description")
+        old, new = _literal_description(old_call), _literal_description(new_call)
+    except _Unavailable:
+        return None
+    if (
+        not _same_value(new.value, action.description)
+        or not _identical_substitution(before, after, module, new, old)
+        or not _declarative_description_uses(source)
+    ):
+        return None
+    return {
+        "action_id": action.id,
+        "component": "description",
+        "source": {"id": key, "line": after.definitions[key].line},
+        "before": _evidence(old),
+        "after": _evidence(new),
+    }
+
+
 def _fresh_use(source: _SourceRestorations, module: str, assignment: ast.Assign) -> ast.Name | None:
     target = assignment.targets[0]
     assert isinstance(target, ast.Name)
@@ -903,22 +1122,12 @@ def exact_name_extraction(
     if position == len(body) or body[position] is not after.definitions[key].node:
         return None
     use = _fresh_use(source, module, assignment)
-    if (
-        use is None
-        or not _identical_substitution(
-            before, after, module, use, assignment.value, assignment=assignment
-        )
-        or not all(
-            _registered_once(snapshot, key, all_members=True) for snapshot in (before, after)
-        )
+    if use is None or not _identical_substitution(
+        before, after, module, use, assignment.value, assignment=assignment
     ):
         return None
     try:
-        old_call = _action_call(before, key, "extraction")
-        new_call = _action_call(after, key, "extraction")
-        action = source._action(key, old_call, new_call, "extraction")
-        if action_ids != [action.id]:
-            return None
+        action, old_call, new_call = _identity_action(source, key, action_ids, "extraction")
         keyword = next(
             (kw for kw in new_call.keywords if any(child is use for child in ast.walk(kw.value))),
             None,

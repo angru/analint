@@ -170,6 +170,7 @@ def review_changes(
     from analint.guard_restorations import (
         _SourceRestorations,
         equivalent_guard_rewrite,
+        exact_description_edit,
         exact_name_extraction,
         prepare_restorations,
     )
@@ -233,11 +234,12 @@ def review_changes(
         (filename := vars(module).get("__file__")) and Path(filename).resolve() in compared_files
         for module in modules
     ):
-        rewrite = exact_name_extraction(source, report, sorted(concrete))
+        action_ids = sorted(concrete)
+        rewrite = exact_name_extraction(source, report, action_ids)
+        if rewrite is None:
+            rewrite = exact_description_edit(source, report, action_ids)
         if rewrite is None and trials["pre"]:
-            rewrite = equivalent_guard_rewrite(
-                before, after, report, sorted(concrete), trials["pre"]
-            )
+            rewrite = equivalent_guard_rewrite(before, after, report, action_ids, trials["pre"])
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite
 
 

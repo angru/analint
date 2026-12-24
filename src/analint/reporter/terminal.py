@@ -595,6 +595,11 @@ def _print_change_review(review: dict) -> None:
             f"{extraction['reason']}",
             markup=False,
         )
+    elif description := review.get("resolved_description_edit"):
+        console.print(
+            f"  Literal description edit for {description['action_id']}. {description['reason']}",
+            markup=False,
+        )
     elif rewrite := review.get("resolved_guard_rewrite"):
         row = review["guard_restorations"]["rows"][rewrite["restoration_row_index"]]
         console.print(

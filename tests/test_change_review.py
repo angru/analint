@@ -2369,6 +2369,89 @@ def test_exact_name_extraction_keyword_operand(tmp_path):
     assert not review["open_reasons"]
 
 
+DESCRIPTION_MODEL = EXTRACTION_MODEL.replace(
+    "consume = Action(", 'consume = Action(description="old", '
+)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "literal",
+        "dependent",
+        "alias",
+        "reflection",
+        "helper",
+        "scenario_read",
+        "rule",
+        "check",
+        "nonliteral",
+        "opaque",
+    ],
+)
+def test_literal_description_edit(tmp_path, case):
+    source = DESCRIPTION_MODEL
+    reads = {
+        "dependent": "consume.description",
+        "alias": "alias.description",
+        "reflection": 'getattr(consume, "description")',
+        "helper": "read_description()",
+    }
+    if case == "alias":
+        source = source.replace("example = Scenario", "alias = consume\nexample = Scenario")
+    elif case == "helper":
+        source = source.replace(
+            "example = Scenario",
+            "def read_description():\n    return consume.description\nexample = Scenario",
+        )
+    elif case == "opaque":
+        source = source.replace("spec = Spec", "actions = [consume]\nspec = Spec").replace(
+            "actions=[consume]", "actions=actions"
+        )
+    if case in reads:
+        source = source.replace(
+            "then=[Item.stock >= 0]",
+            f'then=[Item.stock >= (0 if {reads[case]} == "old" else 1)]',
+        )
+    if case == "scenario_read":
+        source = source.replace(
+            "spec = Spec",
+            'goal = Reachable(Item.stock >= (0 if example.action.description == "old" else 1))\n'
+            "spec = Spec",
+        ).replace("scenarios=[example]", "scenarios=[example], queries=[goal]")
+    path, _ = baseline(tmp_path, source)
+    current = source.replace('description="old"', 'description="new"')
+    if case == "rule":
+        current = current.replace("Item.stock > 0", "Item.stock > 1")
+    elif case == "check":
+        current = current.replace("then=[Item.stock >= 0]", "then=[Item.stock >= 1]")
+    elif case == "nonliteral":
+        current = current.replace('description="new"', 'description="n" + "ew"')
+    path.write_text(current)
+    check(path)  # Current behaviour and checks still pass in every case.
+    args = ("--base", "HEAD", "--full")
+    code = 0 if case == "literal" else 4
+    report = json.loads(check(path, *args, "-f", "json", code=code))
+    review = report["change_review"]
+    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    if case != "literal":
+        assert review["open_reasons"]["source_edits"]
+        assert "resolved_description_edit" not in review
+        return
+    assert review["rule_deletions"]["missed"]
+    assert not review["open_reasons"]
+    assert review["changed"] == ["spec.py:consume"] and review["source_edits"] == ["spec.py"]
+    resolution = review["resolved_description_edit"]
+    assert resolution["action_id"] == "consume"
+    assert resolution["before"]["expression"] == "'old'"
+    assert resolution["after"]["expression"] == "'new'"
+    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    assert compact["change_review"]["resolved_description_edit"] == resolution
+    terminal = " ".join(check(path, *args).split())
+    assert "Literal description edit for consume" in terminal
+    assert resolution["reason"] in terminal
+
+
 @pytest.mark.parametrize("with_solver", [False, True])
 @pytest.mark.parametrize(
     "gap",
@@ -2478,12 +2561,13 @@ def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
 
 
 @pytest.mark.parametrize("case", ["failure", "incomplete", "strict", "interrupted"])
-def test_name_extraction_preserves_baseline_precedence(tmp_path, monkeypatch, case):
+@pytest.mark.parametrize("rewrite", ["extraction", "description"])
+def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, case, rewrite):
     from analint import deletion_comparison, restoration_comparison
 
     for module in (deletion_comparison, restoration_comparison):
         monkeypatch.setattr(module, "_load_solver", lambda: None)
-    source = EXTRACTION_MODEL
+    source = EXTRACTION_MODEL if rewrite == "extraction" else DESCRIPTION_MODEL
     args = ("--base", "HEAD", "--full", "-f", "json")
     if case == "failure":
         source = source.replace("Item.stock >= 0", "Item.stock == 99")
@@ -2506,15 +2590,21 @@ def test_name_extraction_preserves_baseline_precedence(tmp_path, monkeypatch, ca
 
         monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
     path, _ = baseline(tmp_path, source)
-    path.write_text(extract_name(source, "1"))
+    if rewrite == "extraction":
+        current = extract_name(source, "1")
+        resolution = "resolved_name_extraction"
+    else:
+        current = source.replace('description="old"', 'description="new"')
+        resolution = "resolved_description_edit"
+    path.write_text(current)
     code = 1 if case in ("failure", "strict") else 4
     report = json.loads(check(path, *args, code=code))
     review = report["change_review"]
     assert report["verdict"] == ("FAIL" if code == 1 else "INCONCLUSIVE")
     if case == "strict":
-        assert review["resolved_name_extraction"] and not review["open_reasons"]
+        assert review[resolution] and not review["open_reasons"]
     else:
-        assert "resolved_name_extraction" not in review and review["open_reasons"]["source_edits"]
+        assert resolution not in review and review["open_reasons"]["source_edits"]
     if case == "interrupted":
         assert report["interruption"]["limit"] == "deadline"
 

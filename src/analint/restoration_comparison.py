@@ -110,16 +110,19 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
-    if "definition" in rewrite:
+    if "definition" in rewrite or rewrite["component"] == "description":
         if review["example_trials"]["status"] != "completed":
             return None
+        if "definition" in rewrite:
+            section = "resolved_name_extraction"
+            reason = "Expanding the fresh name reproduces the previous module exactly."
+        else:
+            section = "resolved_description_edit"
+            reason = "Only the literal description changed, and all uses are declarative."
         return {
             **review,
             "open_reasons": {},
-            "resolved_name_extraction": {
-                **rewrite,
-                "reason": "Expanding the fresh name reproduces the previous module exactly.",
-            },
+            section: {**rewrite, "reason": reason},
         }
     return resolve_guard_rewrite(review, rewrite)
 

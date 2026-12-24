@@ -256,6 +256,15 @@ immediately before a registered action. This covers simple guards in an explicit
 syntax must agree after substitution, and current validation must pass and
 complete. Existing missed deletions remain visible.
 
+The same proof can resolve an isolated edit between two explicit literal
+strings in a directly registered, non-parameterized Action's `description`.
+Inspect `resolved_description_edit` for the action, reason and source evidence.
+It requires matching loaded description and otherwise identical compared
+syntax in simple declarative sources. Action uses must be direct registration
+or Scenario action references, and scenario and contract uses must be direct
+registration. Aliases, helpers, reflective reads, unsupported imports or
+syntax, opaque registration and supplemental sources leave review open.
+
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
 `interruption` is present, inspect its location, attempts and pending work.

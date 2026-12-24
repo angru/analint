@@ -214,6 +214,10 @@ def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
     assert report["queries"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
     assert report["invariants"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
     assert_partition(json.loads(check(path, "-f", "json")), report)
+    full = json.loads(check(path, *args, "--full", code=4))
+    for kind in ("queries", "invariants"):
+        for key in ("never_fired", "never_fired_outside_scope"):
+            assert full[kind][0].get(key) == report[kind][0].get(key)
     assert "never fired (canonical): refund" in check(path, "--base", "main")
     assert "never fired (query:safe): close" in check(path)
 
@@ -263,7 +267,35 @@ def test_base_preserves_gaps_from_changed_state_limits(tmp_path, engine, compact
         assert plain[kind][0]["never_fired"] == {"canonical": ["approve", "pay"]}
         assert report[kind][0]["never_fired_outside_scope"] == plain[kind][0]["never_fired"]
     assert_partition(plain, report)
+    full = json.loads(check(path, *args, "--base", "HEAD", "--full", code=4))
+    assert full["verdict"] == "INCONCLUSIVE" and full["passed"] is False
+    assert full["never_fired_scope"] == report["never_fired_scope"]
+    assert full["never_fired_scope_note"] == report["never_fired_scope_note"]
+    review = full["change_review"]
+    assert review["open_reasons"]["changed_checks"]
+    assert any(row["component"] == "explore_states" for row in review["changed_checks"])
+    for kind in ("queries", "invariants"):
+        assert (
+            full[kind][0]["never_fired_outside_scope"]
+            == report[kind][0]["never_fired_outside_scope"]
+        )
     if engine == "--fast":
+        assert lock.read_bytes() == before
+        locked_full = json.loads(
+            check(
+                path,
+                "--locked",
+                *compact,
+                "-f",
+                "json",
+                "--strict",
+                "--base",
+                "HEAD",
+                "--full",
+                code=4,
+            )
+        )
+        assert locked_full["change_review"] == review
         assert lock.read_bytes() == before
         args = ("--locked", *compact, "-f", "json", "--strict", "--only", "safe")
         assert_partition(

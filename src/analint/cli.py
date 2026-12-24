@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 #   1 — findings: structural errors, failed scenarios, or warnings with --strict
 #   2 — usage error (click default)
 #   3 — the spec could not be loaded
-#   4 — inconclusive: a query exhausted max_states without a verdict (proved nothing)
+#   4 — inconclusive: verification or requested change review remains open
 
 
 class OutputFormat(StrEnum):
@@ -93,6 +93,9 @@ def check(
     ),
     base: str | None = typer.Option(
         None, "--base", help="Focus never_fired notes on actions affected since a Git revision."
+    ),
+    full: bool = typer.Option(
+        False, "--full", help="With --base, review source changes as part of the full check."
     ),
     checks: list[str] | None = typer.Option(
         None,
@@ -200,6 +203,7 @@ def check(
                 path,
                 checks=checks,
                 base=base,
+                full=full,
                 scenario_ids=scenario or None,
                 tags=tag or None,
                 extra=what_if,

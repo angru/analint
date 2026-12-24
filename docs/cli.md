@@ -23,6 +23,7 @@ and verification. Each invocation sees the current spec declarations.
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--base REV` | Focus `never_fired` notes on actions affected by changes since a local Git commit, retaining other gaps separately |
+| `--full` | With `--base REV`, include source change review in the verdict |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -467,6 +468,31 @@ With edits, the terminal previews short outside lists or counts distinct
 outside IDs across checks with a JSON pointer. For a comparison with no
 detected edits, it only counts outside IDs, if any. These are informational
 notes and do not affect the verdict or `--strict`.
+
+### Full change review
+
+```bash
+analint check . --base main --full -f json
+```
+
+This opt-in mode runs the normal unfiltered check of the current model and
+compares source with the resolved Git commit, without executing historical
+Python. It requires `--base` and is incompatible with `--only`/`--check`,
+`--scenario`, `--tag` and `--what-if`.
+
+The `change_review` section in full and compact JSON contains the [impact](#impact)
+inventory, changed source modules and `open_reasons`. Both firing-note groups
+are retained. The terminal previews the affected rules, checks and declarations.
+For now, business rule changes, changes to checks or their registration, and
+other detected syntax edits all keep the review open, even when current checks
+pass. The static inventory has limited coverage of Python source and cannot
+establish whether an edit actually weakens a rule. No mutation or additional
+reachability analysis is performed. Identical source and changes limited to
+formatting, comments or line shifts leave review closed.
+
+An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
+check fails or `--strict` finds warnings (exit 1). Engine selection, locks and
+time limits work as in the ordinary check.
 
 ### Limit elapsed time
 
@@ -1088,7 +1114,7 @@ The following table applies to **check**:
 | `1` | FAIL: findings, failed scenarios/flows/properties, or strict warnings |
 | `2` | CLI usage error, such as an invalid option or format |
 | `3` | Spec failed to load or no root spec was found |
-| `4` | INCONCLUSIVE, including an unchecked invariant or action change rule |
+| `4` | INCONCLUSIVE, including an unchecked invariant or action change rule, or open full change review |
 
 For show, refs, impact, mutate, trace and explore, a successful response means the inspection
 operation ran; inspect the returned data to interpret verification results.

@@ -272,6 +272,7 @@ class ValidationResult:
     state_limits: int = 0
     never_fired_scope: dict | None = None
     never_fired_scope_note: str | None = None
+    change_review: dict | None = None
 
     def filter_firing_notes(self) -> None:
         """Partition existing evidence without changing the assessed root sets."""
@@ -319,11 +320,11 @@ class ValidationResult:
 
     @property
     def has_inconclusive(self) -> bool:
-        """A query that hit max_states or could not be assessed proved nothing —
-        it must not read as green."""
+        """True when verification or requested change review remains open."""
         open_statuses = (QueryStatus.INCONCLUSIVE, QueryStatus.NOT_CHECKED)
         return (
             self.interruption is not None
+            or bool(self.change_review and self.change_review["open_reasons"])
             or any(qr.status in open_statuses for qr in self.query_results)
             or any(ir.status in open_statuses for ir in self.invariant_results)
             or any(f.code == Code.ENSURE_NOT_CHECKED for f in self.exploration_findings)
@@ -337,7 +338,7 @@ class ValidationResult:
         whole model was exhaustively verified (excluded semantics and run
         completeness are a separate concern, research/19). FAIL on any hard
         failure in that scope or any query status the engine does not recognise; INCONCLUSIVE
-        when a query ran out of budget or was not assessed but nothing failed.
+        when verification or requested change review remains open but nothing failed.
         """
         if self.has_errors:
             return Verdict.FAIL

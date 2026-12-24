@@ -241,9 +241,12 @@ class _Snapshot:
     loops: dict[str, list[ast.stmt]] = field(default_factory=dict)
     statements: dict[str, list[ast.stmt]] = field(default_factory=dict)
     external_imports: dict[str, dict[str, str]] = field(default_factory=dict)
+    module_syntax: dict[str, str] = field(default_factory=dict)
 
 
-def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
+def _snapshot(
+    root: Path, entry: Path, commit: str | None, *, track_source: bool = False
+) -> _Snapshot:
     """Follow explicit local source imports below the spec entry."""
     directory = entry.parent
     blobs = {}
@@ -313,6 +316,8 @@ def _snapshot(root: Path, entry: Path, commit: str | None) -> _Snapshot:
         tree = ast.parse(source, filename=filename)
         # Parsing alone accepts invalid constructs such as a module-level return.
         compile(tree, filename, "exec", dont_inherit=True)
+        if track_source:
+            snapshot.module_syntax[str(module)] = ast.dump(tree)
         imports = {}
         external = snapshot.external_imports[str(module)] = {}
         for node in tree.body:
@@ -1171,8 +1176,13 @@ def changed_action_rules(before: _Snapshot, after: _Snapshot) -> list[dict]:
             previous, current = before.definitions.get(key), after.definitions.get(key)
             a = _evidence(previous.node if previous else None)
             b = _evidence(current.node if current else None)
-            if a is not None and b is not None and _syntax(previous.node) == _syntax(current.node):
+            if (
+                previous is not None
+                and current is not None
+                and _syntax(previous.node) == _syntax(current.node)
+            ):
                 # Import-only changes can leave the rendered declaration identical.
+                assert a is not None and b is not None
                 a["constructor"] = old.kind if old else None
                 b["constructor"] = new.kind if new else None
             rows.append(
@@ -2037,7 +2047,9 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
     }
 
 
-def _source_pair(base: str, path: Path) -> tuple[Path, Path, str, _Snapshot, _Snapshot]:
+def _source_pair(
+    base: str, path: Path, *, track_source: bool = False
+) -> tuple[Path, Path, str, _Snapshot, _Snapshot]:
     entry = resolve_entry(path)
     root = Path(os.fsdecode(_git(entry.parent, "rev-parse", "--show-toplevel").rstrip(b"\n")))
     relative = entry.relative_to(root)
@@ -2048,8 +2060,8 @@ def _source_pair(base: str, path: Path) -> tuple[Path, Path, str, _Snapshot, _Sn
         .decode()
         .strip()
     )
-    before = _snapshot(root, relative, commit)
-    after = _snapshot(root, relative, None)
+    before = _snapshot(root, relative, commit, track_source=track_source)
+    after = _snapshot(root, relative, None, track_source=track_source)
     return root, relative, commit, before, after
 
 
@@ -2057,13 +2069,12 @@ def impact(base: str, path: Path) -> dict:
     """Compare local source declarations at the working tree and a Git commit."""
     try:
         _, relative, commit, before, after = _source_pair(base, path)
-        inventory = changed_checks(before, after)
-        action_rules = changed_action_rules(before, after)
-        dependency_review = _check_dependency_review(before, after)
-        membership = _membership_review(before, after)
-        unresolved = _unresolved_check_review(before, after)
+        return _impact_report(relative, commit, before, after)
     except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
         return {"schema": IMPACT_SCHEMA, "error": str(exc)}
+
+
+def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snapshot) -> dict:
     return {
         "schema": IMPACT_SCHEMA,
         "scope": "python_source",
@@ -2087,10 +2098,10 @@ def impact(base: str, path: Path) -> dict:
         ],
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
-        "changed_checks": inventory,
-        "changed_action_rules": action_rules,
-        "check_dependency_review": dependency_review,
-        "membership_review": membership,
-        "unresolved_check_review": unresolved,
+        "changed_checks": changed_checks(before, after),
+        "changed_action_rules": changed_action_rules(before, after),
+        "check_dependency_review": _check_dependency_review(before, after),
+        "membership_review": _membership_review(before, after),
+        "unresolved_check_review": _unresolved_check_review(before, after),
         **_changes(before.definitions, after.definitions),
     }

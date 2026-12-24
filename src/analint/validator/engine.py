@@ -142,6 +142,7 @@ class PreparedModel:
     memo: ModelMemo = field(default_factory=ModelMemo, repr=False, compare=False)
     never_fired_scope: dict | None = None
     never_fired_scope_note: str | None = None
+    change_review: dict | None = None
 
     @property
     def has_structural_errors(self) -> bool:
@@ -184,12 +185,15 @@ def validate(
     explain_invariants: bool = False,
     prove: bool = False,
     base: str | None = None,
+    *,
+    full: bool = False,
 ) -> ValidationResult:
     """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
     ``scenario_ids`` alone runs selected scenarios after structural validation.
     With ``checks``, it adds those scenarios to the explicit selection.
     ``base`` scopes never_fired diagnostics to affected actions without changing selection.
+    ``full`` requires a base and an unfiltered check, keeping source changes open for review.
     The explain_invariants option reports checks attempted in the executed examples.
     Explicit property selections limit sliced action coverage to their dependencies.
 
@@ -210,18 +214,30 @@ def validate(
     ``profile`` to replace the adjacent analint.toml and ``engines`` to supply
     invocation-specific SELECTOR=ENGINE overrides. A neighboring lock enables
     the portfolio by default. Only ``write_lock=True`` permits learning on disk."""
+    if full:
+        if base is None:
+            raise SelectionError("--full requires --base")
+        if checks is not None or scenario_ids is not None or tags is not None or extra is not None:
+            raise SelectionError(
+                "--full is incompatible with --only/--check, --scenario, --tag and --what-if"
+            )
     prepared = prepare_model(path, what_if=extra)
     entry = resolve_entry(path) if prepared.spec is not None else None
     if (
         base is not None
         and prepared.spec is not None
         and not prepared.load_errors
-        and not prepared.has_structural_errors
+        and (full or not prepared.has_structural_errors)
     ):
-        from analint.source_refs import affected_actions
+        from analint.source_refs import affected_actions, review_changes
 
         try:
-            commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
+            if full:
+                commit, ids, edited, prepared.change_review = review_changes(
+                    base, path, prepared.spec, prepared.modules
+                )
+            else:
+                commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
             raise SelectionError(f"--base: {exc}") from exc
         prepared.never_fired_scope = {"base": commit, "actions": ids}
@@ -461,6 +477,7 @@ def _run_checks(
         spec_name=spec.name,
         never_fired_scope=prepared.never_fired_scope,
         never_fired_scope_note=prepared.never_fired_scope_note,
+        change_review=prepared.change_review,
         limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
         state_limits=len(spec.explore_states),
         load_errors=[str(e) for e in load_errors],

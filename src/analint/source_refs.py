@@ -10,7 +10,9 @@ from typing import TypedDict
 from analint.impact import (
     SOURCE_LIMITATIONS,
     _Definition,
+    _impact_report,
     _loop_review,
+    _Snapshot,
     _snapshot,
     _source_pair,
     _statement_changes,
@@ -137,6 +139,13 @@ def affected_actions(
 ) -> tuple[str, list[str], bool]:
     """Resolve edited declarations to concrete action IDs and disclose source edits."""
     root, _, commit, before, after = _source_pair(base, path)
+    ids, edited = _affected_actions(root, before, after, spec, modules)
+    return commit, ids, edited
+
+
+def _affected_actions(
+    root: Path, before: _Snapshot, after: _Snapshot, spec: Spec, modules: list[ModuleType]
+) -> tuple[list[str], bool]:
     keys = sorted(k for k, item in after.definitions.items() if item != before.definitions.get(k))
     _, concrete = _action_paths(root, after.definitions, keys, spec, modules)
     edited = bool(
@@ -145,7 +154,41 @@ def affected_actions(
         or _loop_review(before, after)
         or _statement_changes(before.statements, after.statements)
     )
-    return commit, sorted(concrete), edited
+    return sorted(concrete), edited
+
+
+def review_changes(
+    base: str, path: Path, spec: Spec, modules: list[ModuleType]
+) -> tuple[str, list[str], bool, dict]:
+    """Keep the source inventory and registered-action scope on the same revision pair."""
+    root, relative, commit, before, after = _source_pair(base, path, track_source=True)
+    report = _impact_report(relative, commit, before, after)
+    ids, edited = _affected_actions(root, before, after, spec, modules)
+    # Keep a syntax-level fallback for changes outside the inventories, including
+    # imports and declaration order. Line numbers and comments are absent.
+    report["source_edits"] = sorted(
+        name
+        for name in before.module_syntax.keys() | after.module_syntax.keys()
+        if before.module_syntax.get(name) != after.module_syntax.get(name)
+    )
+    reasons = {
+        "changed_action_rules": "Business rule changes need coverage review.",
+        "changed_checks": "Changed checks or exploration inputs need review.",
+        "check_dependency_review": "Changes to check dependencies need review.",
+        "membership_review": "Check registration changes need review.",
+        "unresolved_check_review": "Opaque check inputs need review.",
+        "loop_review": "Changed module-level loops need review.",
+        "statement_review": "Changed module-level statements need review.",
+        "lost_references": "Dropped source references need review.",
+        "review": "Shared reference changes need review.",
+        "comparison_review": "Comparison changes relative to peers need review.",
+        "added": "Added declarations need review.",
+        "removed": "Removed declarations need review.",
+        "changed": "Changed declarations need review. The inventory may cover only some edits.",
+        "source_edits": "Source edits may affect behavior outside the static inventory.",
+    }
+    report["open_reasons"] = {key: reason for key, reason in reasons.items() if report[key]}
+    return commit, ids, edited or bool(report["open_reasons"]), report
 
 
 def source_refs(

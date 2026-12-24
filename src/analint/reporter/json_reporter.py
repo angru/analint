@@ -65,6 +65,7 @@ def result_to_dict(
             else {}
         ),
         **({"induction": result.induction} if result.induction is not None else {}),
+        **({"change_review": result.change_review} if result.change_review is not None else {}),
         **({"interruption": result.interruption} if result.interruption is not None else {}),
         **(
             {"selection": _compact_selection(result.selection) if compact else result.selection}

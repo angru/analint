@@ -502,7 +502,55 @@ def _slice_note(piece: dict | None) -> str:
     return f", slice of {piece['actions']} actions"
 
 
+def _print_change_review(review: dict) -> None:
+    console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
+    if not review["open_reasons"]:
+        console.print("  No source changes detected within the comparison scope.")
+        return
+    console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
+    inventoried = {
+        row["key"]
+        for section in ("changed_action_rules", "changed_checks")
+        for row in review[section]
+    }
+    for section, reason in review["open_reasons"].items():
+        rows = review[section]
+        console.print(f"  {reason} ({len(rows)})", markup=False)
+        for row in rows[:5]:
+            if isinstance(row, str):
+                detail = row
+                if section in ("added", "removed", "changed") and row not in inventoried:
+                    detail += " (no direct rule or check inventory row)"
+            elif "classification" in row:
+                identity = (
+                    row.get("id")
+                    or row.get("key")
+                    or ((row.get("before") or row.get("after") or {}).get("owner", ""))
+                )
+                component = row.get("component", row.get("category", ""))
+                detail = f"{identity} {component}: {row['classification']}"
+                for side in ("before", "after"):
+                    evidence = row.get(side) or {}
+                    if expression := evidence.get("expression"):
+                        detail += f"  {side}: {expression}"
+                        if constructor := evidence.get("constructor"):
+                            detail += f" ({constructor})"
+            elif "path" in row:
+                detail = f"{row['path']}  before lines {row['before']}, after lines {row['after']}"
+            else:
+                detail = row["consumer"]
+                if "target" in row:
+                    detail += f" → {row['target']}"
+            console.print("    " + detail, markup=False)
+        if len(rows) > 5:
+            console.print(f"    … {len(rows) - 5} more in JSON.")
+    console.print("  See change_review in -f json for all source evidence.")
+
+
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:
+    if result.change_review is not None:
+        _print_change_review(result.change_review)
+        console.print()
     fallbacks: Counter[str] = Counter()
     for checked in [*result.query_results, *result.invariant_results]:
         attempts = checked.attempts or []

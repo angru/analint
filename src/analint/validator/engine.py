@@ -147,6 +147,7 @@ class PreparedModel:
     change_review: dict | None = None
     review_sources: dict[str, dict] = field(default_factory=dict)
     restoration_trials: dict[str, dict[int, Trial]] = field(default_factory=dict)
+    guard_rewrite: dict | None = None
 
     @property
     def has_structural_errors(self) -> bool:
@@ -239,9 +240,14 @@ def validate(
             if full:
                 from analint.example_trials import prepare_example_trials
 
-                (commit, concrete, edited, prepared.change_review, prepared.restoration_trials) = (
-                    review_changes(base, path, prepared.spec, prepared.modules)
-                )
+                (
+                    commit,
+                    concrete,
+                    edited,
+                    prepared.change_review,
+                    prepared.restoration_trials,
+                    prepared.guard_rewrite,
+                ) = review_changes(base, path, prepared.spec, prepared.modules)
                 ids = sorted(concrete)
                 prepared.review_sources = {
                     action_id: row["chain"][-1] for action_id, row in concrete.items()
@@ -507,7 +513,7 @@ def _validate_prepared(
         )
         from analint.property_trials import replay_property_trials
         from analint.reporter.rule_deletions import report_rule_deletions
-        from analint.restoration_comparison import compare_restorations
+        from analint.restoration_comparison import compare_restorations, resolve_guard_rewrite
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
         report_rule_deletions(prepared.change_review)
@@ -518,6 +524,11 @@ def _validate_prepared(
             )
         compare_deletions(spec, prepared.change_review)
         compare_restorations(spec, prepared.change_review, prepared.restoration_trials)
+        if prepared.guard_rewrite is not None and (
+            resolved := resolve_guard_rewrite(prepared.change_review, prepared.guard_rewrite)
+        ):
+            # Keep the open review on the partial result if the outer deadline expires.
+            return replace(result, change_review=resolved)
     return result
 
 

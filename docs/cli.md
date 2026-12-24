@@ -763,11 +763,20 @@ changes, diagnostic differences, partial fixtures and revision-wide equivalence
 are outside their scope. The restoration evidence, open reasons and verdict
 are unchanged.
 
-For now, business rule changes, changes to checks, action or check registration
-changes, and other detected syntax edits all keep the review open, even when
-current checks pass. The static inventory has limited coverage of Python source
-and cannot establish whether an edit actually weakens a rule. Identical source
-and changes limited to formatting, comments or line shifts leave review closed.
+Changes limited to formatting, comments or line shifts leave review closed.
+Review can also close for one isolated replacement in an action's explicit
+`pre` list, such as `Gate.ready` to `Gate.ready == True` or
+`Person.age >= 18` to `18 <= Person.age`. Both versions must produce the
+identical predicate over the same singleton field. The rest of the compared
+source must agree. The current checks must pass, show an accepted execution,
+detect deletion of the edited guard, leave no actionable or unresolved
+deletions, and complete the restoration without detecting a difference.
+This proof can close the review with or without Z3. The library and both JSON
+formats report the action, occurrence and reason in `resolved_guard_rewrite`
+and retain the original evidence.
+
+Other business rule changes, changes to checks or registration, and additional
+syntax edits keep the review open even when current checks pass.
 
 An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
 check fails or `--strict` finds warnings (exit 1). Engine selection, locks and

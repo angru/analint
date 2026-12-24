@@ -6,6 +6,7 @@ import ast
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterator
+from copy import deepcopy
 from dataclasses import dataclass, fields, replace
 from enum import Enum, EnumType, StrEnum
 from itertools import pairwise
@@ -27,6 +28,7 @@ from analint import (
 from analint.example_trials import Trial, example_outcome, example_skip_reason, relevant_examples
 from analint.impact import (
     _action_items,
+    _composed_membership,
     _evidence,
     _named_call,
     _reads,
@@ -94,6 +96,7 @@ _DSL_NODES = (
 _MISSING = object()
 RESTORATION_SECTIONS = {"pre": "guard_restorations", "effect": "effect_restorations"}
 _EFFECTS = (Set, Add, Subtract)
+GUARD_REWRITE_REASONS = frozenset({"changed_action_rules", "changed", "source_edits"})
 
 
 class _Unavailable(ValueError):
@@ -809,6 +812,78 @@ def prepare_restorations(
     for part, section in RESTORATION_SECTIONS.items():
         reports[section], plans[part] = _prepare_trials(source, edits[part], part)
     return reports, plans
+
+
+def _literal_guard(node: ast.expr) -> bool:
+    if isinstance(node, ast.Attribute):
+        return True  # Restoration has verified a bare boolean singleton field.
+    if isinstance(node, ast.Compare) and len(node.ops) == 1:
+        lhs, rhs = node.left, node.comparators[0]
+        if type(_literal(lhs)) in (bool, int):
+            lhs, rhs = rhs, lhs
+        return isinstance(lhs, ast.Attribute) and type(_literal(rhs)) in (bool, int)
+    return False
+
+
+def equivalent_guard_rewrite(
+    before: _Snapshot,
+    after: _Snapshot,
+    review: dict,
+    action_ids: list[str],
+    plans: dict[int, Trial],
+) -> dict | None:
+    """Prove that the only source edit replaces a guard with the identical predicate."""
+    changes = review["changed_action_rules"]
+    restorations = review["guard_restorations"]["rows"]
+    if (
+        review["open_reasons"].keys() != GUARD_REWRITE_REASONS
+        or len(changes) != 1
+        or len(restorations) != 1
+        or not (trial := plans.get(0))
+    ):
+        return None
+    change, row = changes[0], restorations[0]
+    key, index, action_id = change["key"], trial.index, trial.action.id
+    module = key.rpartition(":")[0]
+    if (
+        change["component"] != "pre"
+        or change["classification"] != "review"
+        or review["changed"] != [key]
+        or review["source_edits"] != [module]
+        or action_ids != [action_id]
+        or change["id"] != action_id
+        or row["source"]["id"] != key
+        or "definition_key" in row
+        or trial.path
+        or row["target_index"] != index
+        or not _same_value(trial.variant.pre[index], trial.action.pre[index])
+    ):
+        return None
+    for snapshot in (before, after):
+        registrations = _composed_membership(snapshot, {"actions": {"Action"}})
+        if (
+            registrations is None
+            or any(reg.opaque for reg in registrations.values())
+            or sum(key in reg.targets for reg in registrations.values()) != 1
+        ):
+            return None
+
+    old = _guard_list(_action_call(before, key, "guard"))
+    new = _guard_list(_action_call(after, key, "guard"))
+    if (
+        row["before"] != _evidence(old[index], index)
+        or row["after"] != _evidence(new[index], index)
+        or not all(_literal_guard(node) for node in (old[index], new[index]))
+    ):
+        return None
+    # Copy the whole module and substitute the one occurrence by identity.
+    # source_edits already compared every other module, including added/removed ones.
+    copies: dict = {}
+    restored_module = deepcopy(after.module_nodes[module], copies)
+    copies[id(new)][index] = old[index]
+    if ast.dump(restored_module) != before.module_syntax[module]:
+        return None
+    return {"action_id": action_id, "component": "pre", "index": index, "source": row["source"]}
 
 
 def _prepare_trials(

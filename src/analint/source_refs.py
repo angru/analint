@@ -165,9 +165,9 @@ def _affected_actions(
 
 def review_changes(
     base: str, path: Path, spec: Spec, modules: list[ModuleType]
-) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[str, dict[int, Trial]]]:
+) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[str, dict[int, Trial]], dict | None]:
     """Keep the source inventory and registered-action scope on the same revision pair."""
-    from analint.guard_restorations import prepare_restorations
+    from analint.guard_restorations import equivalent_guard_rewrite, prepare_restorations
 
     root, relative, commit, before, after = _source_pair(base, path, track_source=True)
     report = _impact_report(relative, commit, before, after)
@@ -215,7 +215,14 @@ def review_changes(
         root, before, after, spec, modules, report["changed_action_rules"]
     )
     report.update(restorations)
-    return commit, concrete, edited or bool(report["open_reasons"]), report, trials
+    rewrite = None
+    compared_files = {root / name for name in after.module_syntax}
+    if trials["pre"] and all(
+        (filename := vars(module).get("__file__")) and Path(filename).resolve() in compared_files
+        for module in modules
+    ):
+        rewrite = equivalent_guard_rewrite(before, after, report, sorted(concrete), trials["pre"])
+    return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite
 
 
 def source_refs(

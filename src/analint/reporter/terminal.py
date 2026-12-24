@@ -579,7 +579,14 @@ def _print_restoration_comparison(review: dict) -> None:
 
 def _print_change_review(review: dict) -> None:
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
-    if not review["open_reasons"]:
+    if rewrite := review.get("resolved_guard_rewrite"):
+        row = review["guard_restorations"]["rows"][rewrite["restoration_row_index"]]
+        console.print(
+            f"  Equivalent guard rewrite for {rewrite['action_id']} pre[{rewrite['index']}]. "
+            f"{row['before']['expression']} → {row['after']['expression']}. {rewrite['reason']}",
+            markup=False,
+        )
+    elif not review["open_reasons"]:
         console.print("  No source changes detected within the comparison scope.")
     else:
         console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")

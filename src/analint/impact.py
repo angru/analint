@@ -17,7 +17,8 @@ from analint.loader.python_loader import LoadError, resolve_entry
 
 IMPACT_SCHEMA = "analint.impact/v1"
 SOURCE_LIMITATIONS = (
-    "Top-level declarations and explicit local imports below the entry directory only.",
+    "Top-level declarations, explicit local imports and their implicit package initializers"
+    " at or below the entry directory only.",
     "Dynamic bindings, re-exports and runtime model membership are not evaluated.",
 )
 
@@ -247,7 +248,7 @@ class _Snapshot:
 def _snapshot(
     root: Path, entry: Path, commit: str | None, *, track_source: bool = False
 ) -> _Snapshot:
-    """Follow explicit local source imports below the spec entry."""
+    """Follow local source imports and their package initializers below the spec entry."""
     directory = entry.parent
     blobs = {}
     if commit:
@@ -307,6 +308,15 @@ def _snapshot(
         if module in seen:
             continue
         seen.add(module)
+        # Importing a module executes its enclosing packages first, even if
+        # no import names the initializers. Use this snapshot's file set and
+        # keep the traversal within the loader's collected source directory.
+        for parent in module.parents:
+            if not parent.is_relative_to(directory):
+                break
+            initializer = parent / "__init__.py"
+            if initializer not in seen and exists(initializer):
+                pending.append(initializer)
         source = (
             _git(root, "cat-file", "blob", blobs[module])
             if commit

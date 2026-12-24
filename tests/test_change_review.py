@@ -3,6 +3,7 @@
 import json
 import signal
 import subprocess
+from uuid import uuid4
 
 import pytest
 from typer.testing import CliRunner
@@ -27,7 +28,7 @@ spec = Spec(id="approval", name="Approval", actions=[approve], scenarios=[exampl
 NO_GUARD = MODEL.replace("pre=[Approval.eligible], ", "")
 
 
-def baseline(tmp_path, source=MODEL):
+def baseline(tmp_path, source=MODEL, *, package_files=None):
     def git(*args):
         return subprocess.check_output(
             ["git", "-c", "user.name=Test", "-c", "user.email=test@example.org", *args],
@@ -37,8 +38,14 @@ def baseline(tmp_path, source=MODEL):
 
     git("init", "-b", "main")
     path = tmp_path / "spec.py"
+    if package_files is not None:
+        path = tmp_path / f"book_{uuid4().hex}" / "spec.py"
+        for name, content in package_files.items():
+            file = path.parent / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(content)
     path.write_text(source)
-    git("add", "spec.py")
+    git("add", ".")
     git("commit", "-m", "baseline", "--no-gpg-sign")
     return path, git("rev-parse", "HEAD")
 
@@ -47,6 +54,146 @@ def check(path, *args, code=0):
     result = CliRunner().invoke(app, ["check", str(path), *args])
     assert result.exit_code == code, (result.output, result.exception)
     return result.output
+
+
+@pytest.mark.parametrize("rule_file", ["__init__.py", "rules.py"])
+def test_removed_guard_in_implicit_entry_initializer(tmp_path, rule_file):
+    # Importing spec.py binds the submodule as package.spec, so name the root model separately.
+    source = MODEL.replace("spec = Spec", "model = Spec")
+    files = {rule_file: source}
+    if rule_file == "rules.py":
+        files["__init__.py"] = "from .rules import model\n"
+    path, commit = baseline(tmp_path, '"""Approval model."""\n', package_files=files)
+    rules = path.with_name(rule_file)
+    rules.write_text(source.replace("pre=[Approval.eligible], ", ""))
+
+    plain = json.loads(check(path, "-f", "json"))
+    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert plain["verdict"] == focused["verdict"] == "PASS"
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert (
+        report["never_fired_scope"]
+        == focused["never_fired_scope"]
+        == {"base": commit, "actions": ["approve"]}
+    )
+    review = report["change_review"]
+    key = f"{rules.relative_to(tmp_path)}:approve"
+    (row,) = review["changed_action_rules"]
+    assert (row["key"], row["id"], row["component"], row["classification"]) == (
+        key,
+        "approve",
+        "pre",
+        "removed",
+    )
+    assert row["before"] == {"expression": "Approval.eligible", "line": 8, "index": 0}
+    assert row["after"] is None
+    assert review["source_edits"] == [str(rules.relative_to(tmp_path))]
+    assert review["open_reasons"]["changed_action_rules"]
+    assert impact("HEAD", path)["changed_action_rules"] == [row]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "approve pre: removed" in terminal and "Approval.eligible" in terminal
+
+
+def test_implicit_intermediate_initializer_with_repeated_and_cyclic_imports(tmp_path):
+    source = MODEL.replace("given=[Approval(eligible=True)])", "given=[Approval(eligible=False)])")
+    source += "\nfrom .inner import leaf\nfrom pathlib import Path\n"
+    old = source.replace("Reachable", "Unreachable")
+    path, _ = baseline(
+        tmp_path,
+        "from .outer.inner.leaf import value\n",
+        package_files={
+            "__init__.py": "",
+            "outer/__init__.py": old + "Path(__file__).with_name('historical-executed').touch()\n",
+            "outer/inner/__init__.py": "",
+            "outer/inner/leaf.py": "from . import sibling\nvalue = 1\n",
+            "outer/inner/sibling.py": "from . import leaf\n",
+        },
+    )
+    initializer = path.parent / "outer/__init__.py"
+    initializer.write_text(
+        source.replace("pre=[Approval.eligible], ", "")
+        + "Path(__file__).with_name('current-executed').touch()\n"
+    )
+    historical = initializer.with_name("historical-executed")
+    current = initializer.with_name("current-executed")
+
+    static = impact("HEAD", path)
+    assert not historical.exists() and not current.exists()
+    (guard,) = static["changed_action_rules"]
+    (goal,) = static["changed_checks"]
+    key = str(initializer.relative_to(tmp_path))
+    assert (guard["key"], guard["classification"]) == (f"{key}:approve", "removed")
+    assert (goal["key"], goal["classification"]) == (f"{key}:goal", "reversed")
+    assert goal["before"] == {
+        "expression": "goal = Unreachable(Approval.approved == True, given=[Approval(eligible=False)])",
+        "line": 10,
+    }
+    assert goal["after"] == {
+        "expression": "goal = Reachable(Approval.approved == True, given=[Approval(eligible=False)])",
+        "line": 10,
+    }
+
+    plain = json.loads(check(path, "-f", "json"))
+    assert plain["verdict"] == "PASS" and plain["queries"][0]["status"] == "PASS"
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["never_fired_scope"]["actions"] == ["approve"]
+    review = report["change_review"]
+    assert review["changed_action_rules"] == [guard]
+    assert review["changed_checks"] == [goal]
+    assert review["source_edits"] == [key]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "approve pre: removed" in terminal and "goal declaration: reversed" in terminal
+    assert not historical.exists() and current.exists()
+
+
+def test_base_only_initializer_is_compared(tmp_path):
+    path, _ = baseline(
+        tmp_path,
+        package_files={
+            "__init__.py": (
+                "from analint import Reachable\nfrom .spec import Approval\n"
+                "retired = Reachable(Approval.approved == False)\n"
+            )
+        },
+    )
+    initializer = path.with_name("__init__.py")
+    initializer.unlink()
+    assert json.loads(check(path, "-f", "json"))["verdict"] == "PASS"
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    review = report["change_review"]
+    key = str(initializer.relative_to(tmp_path))
+    assert review["source_edits"] == [key]
+    (row,) = review["changed_checks"]
+    assert (row["key"], row["classification"]) == (f"{key}:retired", "removed")
+    assert row["before"]["line"] == 3 and row["after"] is None
+    assert "retired declaration: removed" in " ".join(
+        check(path, "--base", "HEAD", "--full", code=4).split()
+    )
+
+
+@pytest.mark.parametrize("formatting", [False, True])
+def test_unchanged_initializers_and_unrelated_packages_keep_review_closed(tmp_path, formatting):
+    path, _ = baseline(
+        tmp_path,
+        "from .nested.leaf import value\n" + MODEL,
+        package_files={
+            "__init__.py": "root_value = 1\n",
+            "nested/__init__.py": "nested_value = 2\n",
+            "nested/leaf.py": "value = 3\n",
+            "unrelated/__init__.py": "unused = True\n",
+        },
+    )
+    if formatting:
+        for name in ("__init__.py", "nested/__init__.py"):
+            file = path.parent / name
+            file.write_text("# Comment\n" + file.read_text().replace(" = ", "="))
+    (path.parent / "unrelated/__init__.py").write_text("unused = False\n")
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json"))
+    assert report["verdict"] == "PASS"
+    assert not report["change_review"]["open_reasons"]
+    assert not report["change_review"]["source_edits"]
 
 
 @pytest.mark.parametrize("compact", [(), ("--compact",)])

@@ -572,8 +572,7 @@ def _print_change_review(review: dict) -> None:
     if reason := trials.get("reason"):
         console.print(f"    {reason}", markup=False)
     console.print(
-        "    Trials cover all current preconditions and effects of affected actions individually. "
-        "Missed removals may be redundant."
+        "    Trials cover all current preconditions and effects of affected actions individually."
     )
     for status, label in (
         ("missed", "Missed by relevant examples"),
@@ -600,6 +599,35 @@ def _print_change_review(review: dict) -> None:
     )
     if reason := properties.get("reason"):
         console.print(f"    {reason}", markup=False)
+    inventory = review["rule_deletions"]
+    console.print(f"  Rule deletion inventory: {inventory['status']}", markup=False)
+    for key, label in (
+        ("missed", "Missed by all applicable checks"),
+        ("unresolved", "Unresolved deletions"),
+    ):
+        rows = inventory[key]
+        console.print(f"    {label} ({len(rows)})")
+        for row in rows:
+            detail = f"{row['action_id']} {row['component']}[{row['index']}]: {row['rule']}"
+            if source := row["source"]:
+                detail += f" ({source['id']}"
+                if source.get("line") is not None:
+                    detail += f", line {source['line']}"
+                detail += ")"
+            example_note = (
+                "examples passed" if row["example_status"] == "missed" else "no relevant examples"
+            )
+            property_note = (
+                "no property obligations"
+                if row["property_status"] == "no_obligations"
+                else f"properties {row['property_status']}"
+            )
+            console.print(f"      {detail} — {example_note}, {property_note}", markup=False)
+    if inventory["pending_examples"]:
+        console.print(
+            f"    {inventory['pending_examples']} unfinished example trials (rows unavailable)"
+        )
+    console.print("    Missed removals may be redundant.")
     console.print("  See change_review in -f json for all review evidence.")
 
 

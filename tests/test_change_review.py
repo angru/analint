@@ -386,6 +386,14 @@ def test_identical_source_or_formatting_only_is_pass(tmp_path, source):
         "pending": 0,
         "rows": [],
     }
+    assert report["change_review"]["rule_deletions"] == {
+        "status": "completed",
+        "example_stage": "completed",
+        "property_stage": "completed",
+        "missed": [],
+        "unresolved": [],
+        "pending_examples": 0,
+    }
     assert validate(path, base="HEAD", full=True).is_successful
 
 
@@ -476,6 +484,15 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
         "rows": [],
     }
     assert report["change_review"]["property_trials"]["status"] == "skipped"
+    assert report["change_review"]["rule_deletions"] == {
+        "status": "incomplete",
+        "example_stage": "not_run",
+        "property_stage": "skipped",
+        "property_skip_code": "examples_incomplete",
+        "missed": [],
+        "unresolved": [],
+        "pending_examples": 1,
+    }
     (execution,) = report["change_review"]["action_execution"]
     assert execution["action_id"] == "approve"
     assert not execution["accepted_scenarios"] and not execution["refused_scenarios"]
@@ -614,15 +631,41 @@ def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monke
 
     expected = report.change_review["example_trials"]
     assert result_to_dict(report, compact=True)["change_review"]["example_trials"] == expected
+    inventory = report.change_review["rule_deletions"]
+    assert inventory == {
+        "status": "completed",
+        "example_stage": "completed",
+        "property_stage": "completed",
+        "missed": [
+            {
+                "action_id": "approve",
+                "component": "pre",
+                "index": 0,
+                "rule": "Approval.eligible == True",
+                "source": {"id": "spec.py:approve", "line": 8},
+                "example_status": "missed",
+                "property_status": "passed",
+            }
+        ],
+        "unresolved": [],
+        "pending_examples": 0,
+    }
+    for compact in (False, True):
+        assert (
+            result_to_dict(report, compact=compact)["change_review"]["rule_deletions"] == inventory
+        )
     # Fresh preparations share the same loaded declarations but no replay state.
     monkeypatch.undo()
     for compact in ((), ("--compact",)):
         result = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=4))
         assert result["change_review"]["example_trials"] == expected
+        assert result["change_review"]["rule_deletions"] == inventory
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "Missed by relevant examples (1)" in terminal
     assert "approve pre[0]: Approval.eligible" in terminal
     assert "Missed removals may be redundant" in terminal
+    assert "Missed by all applicable checks (1)" in terminal
+    assert "approve pre[0]: Approval.eligible == True (spec.py:approve, line 8)" in terminal
     ordinary = validate(path, fast=False)
     assert ordinary.change_review is None and ordinary.is_successful
     assert ordinary.scenario_results == report.scenario_results
@@ -666,6 +709,19 @@ spec = Spec(id="s", name="S", actions=[family, duplicate],
     ]
     assert rows[0]["rule"] == rows[1]["rule"] == "Gate.eligible == True"
     assert all(r["source"] == {"id": "spec.py:family", "line": 6} for r in rows[2:])
+    inventory = result["change_review"]["rule_deletions"]
+    assert inventory["status"] == "completed" and not inventory["unresolved"]
+    assert inventory["property_skip_code"] == "no_obligations"
+    assert [
+        (r["action_id"], r["component"], r["index"], r["example_status"], r["property_status"])
+        for r in inventory["missed"]
+    ] == [
+        ("duplicate", "pre", 0, "missed", "no_obligations"),
+        ("duplicate", "pre", 1, "missed", "no_obligations"),
+        ("family(n=2)", "effect", 0, "missed", "no_obligations"),
+        ("family(n=3)", "pre", 0, "untested", "no_obligations"),
+        ("family(n=3)", "effect", 0, "untested", "no_obligations"),
+    ]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "No relevant example (2)" in terminal and "family(n=3) effect[0]" in terminal
 
@@ -751,6 +807,10 @@ def test_example_trials_skip_invalid_or_failed_baseline(tmp_path, invalid):
     assert trials["pending"] == trials["total"] == (3 if invalid else 2)
     assert not trials["rows"]
     assert report["change_review"]["property_trials"]["status"] == "skipped"
+    inventory = report["change_review"]["rule_deletions"]
+    assert inventory["status"] == "incomplete" and inventory["example_stage"] == "skipped"
+    assert inventory["pending_examples"] == trials["total"]
+    assert not inventory["missed"] and not inventory["unresolved"]
 
 
 def test_example_trials_run_despite_failed_property(tmp_path):
@@ -768,6 +828,11 @@ def test_example_trials_run_despite_failed_property(tmp_path):
     assert properties["status"] == "skipped" and "FAIL" in properties["reason"]
     assert properties["total"] == properties["pending"] == 2
     assert not properties["rows"]
+    inventory = report["change_review"]["rule_deletions"]
+    assert inventory["status"] == "incomplete" and not inventory["missed"]
+    assert inventory["property_skip_code"] == "baseline_not_passed"
+    assert [r["property_status"] for r in inventory["unresolved"]] == ["skipped", "skipped"]
+    assert inventory["pending_examples"] == 0
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
@@ -811,6 +876,11 @@ def test_deadline_during_example_trials_retains_completed_rows_and_lock(tmp_path
     trials = report["change_review"]["example_trials"]
     assert trials["status"] == "interrupted" and trials["pending"] == 1
     assert len(trials["rows"]) == 1 and trials["rows"][0]["status"] == "missed"
+    inventory = report["change_review"]["rule_deletions"]
+    assert inventory["status"] == "incomplete" and not inventory["missed"]
+    assert inventory["example_stage"] == "interrupted" and inventory["pending_examples"] == 1
+    (unresolved,) = inventory["unresolved"]
+    assert unresolved["component"] == "pre" and unresolved["property_status"] == "skipped"
     assert report["interruption"]["stage"] == "example_trials"
     assert report["interruption"]["location"] == "action:approve.effect.0"
     assert report["interruption"]["pending_checks"] == []
@@ -822,6 +892,38 @@ def test_deadline_during_example_trials_retains_completed_rows_and_lock(tmp_path
     assert complete["change_review"]["example_trials"]["rows"][:1] == trials["rows"]
     assert complete["change_review"]["example_trials"]["pending"] == 0
     assert (path.parent / "analint.lock").read_bytes() == lock
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_interrupted_examples_without_property_obligations(tmp_path, monkeypatch):
+    from analint.example_trials import first_failure
+
+    source = MODEL.replace(
+        "goal = Reachable(Approval.approved == True, given=[Approval(eligible=True)])\n", ""
+    ).replace(", queries=[goal]", "")
+    path, _ = baseline(tmp_path, source.replace("pre=[Approval.eligible]", "pre=[]"))
+    path.write_text(source)
+
+    def interrupt(spec, examples, trial):
+        if trial.part == "effect":
+            signal.raise_signal(signal.SIGALRM)
+        return first_failure(spec, examples, trial)
+
+    monkeypatch.setattr("analint.example_trials.first_failure", interrupt)
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    )
+    review = report["change_review"]
+    assert review["property_trials"]["baseline"] == {
+        "verdict": "PASS",
+        "checks_present": True,
+        "has_obligations": False,
+    }
+    inventory = review["rule_deletions"]
+    assert inventory["status"] == "incomplete" and inventory["pending_examples"] == 1
+    assert not inventory["unresolved"]
+    (miss,) = inventory["missed"]
+    assert miss["component"] == "pre" and miss["property_status"] == "no_obligations"
 
 
 def test_group_source_for_current_deletion_trials(tmp_path):
@@ -842,6 +944,19 @@ spec = Spec(id="s", name="S", actions=actions)
     assert properties["status"] == "skipped" and "No property" in properties["reason"]
     assert properties["total"] == properties["pending"] == 1
     assert not properties["rows"]
+    inventory = result.change_review["rule_deletions"]
+    assert inventory["status"] == "completed" and not inventory["unresolved"]
+    assert inventory["pending_examples"] == 0
+    assert inventory["missed"] == [
+        {
+            **{k: row[k] for k in ("action_id", "component", "index", "rule", "source")},
+            "example_status": "untested",
+            "property_status": "no_obligations",
+        }
+    ]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "open pre[0]: Gate.locked == True (spec.py:actions, line 5)" in terminal
+    assert "no relevant examples, no property obligations" in terminal
 
 
 PROPERTY_MODEL = """
@@ -862,6 +977,8 @@ spec = Spec(id="s", name="S", actions=[approve], scenarios=[example],
 
 @pytest.mark.parametrize("compact", [(), ("--compact",)])
 def test_property_trials_check_only_example_survivors(tmp_path, compact):
+    from analint.reporter.rule_deletions import report_rule_deletions
+
     path, _ = baseline(
         tmp_path, PROPERTY_MODEL.replace("Gate.opened == False", "Gate.done == False")
     )
@@ -889,11 +1006,72 @@ def test_property_trials_check_only_example_survivors(tmp_path, compact):
     assert guard["first_failure"]["code"] == "invariant.violated"
     assert effect["first_failure"]["location"] == "query:goal"
     assert effect["first_failure"]["code"] == "query.not_reachable"
+    inventory = review["rule_deletions"]
+    assert inventory["status"] == "completed" and not inventory["unresolved"]
+    (miss,) = inventory["missed"]
+    assert (miss["component"], miss["index"], miss["rule"]) == ("pre", 1, "Gate.opened == False")
+    assert miss["example_status"] == "missed" and miss["property_status"] == "passed"
+    # The join is by occurrence identity, even when the recorded order differs.
+    trials["rows"].reverse()
+    report_rule_deletions(review)
+    assert review["rule_deletions"] == inventory
+    # Missing evidence must stay open even when the stage claims completion.
+    trials["rows"].remove(next(r for r in trials["rows"] if r["status"] == "passed"))
+    report_rule_deletions(review)
+    assert review["rule_deletions"]["status"] == "incomplete"
+    assert not review["rule_deletions"]["missed"]
+    assert review["rule_deletions"]["unresolved"] == [{**miss, "property_status": "missing"}]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert (
         "Property trials: completed (2 detected, 1 passed, 0 inconclusive, 0 invalid, 0 pending)"
         in terminal
     )
+    actionable = terminal.split("Rule deletion inventory:", 1)[1]
+    assert "Missed by all applicable checks (1)" in actionable
+    assert "approve pre[1]: Gate.opened == False (spec.py:approve, line 7)" in actionable
+    assert "approve pre[0]" not in actionable and "approve effect[1]" not in actionable
+
+
+def test_rule_deletions_join_equal_rules_by_binding_and_index(tmp_path, monkeypatch):
+    from analint.validator import engine
+
+    source = """
+from analint import Action, AlwaysHolds, Entity, Param, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: int = 0
+n = Param("n", 1, 2)
+family = Action(params=[n], pre=[Gate.eligible], effect=[Set(Gate.opened, n)])
+duplicate = Action(pre=[Gate.eligible, Gate.eligible], effect=[Set(Gate.opened, 2)])
+safe = AlwaysHolds(Gate.opened != 1)
+spec = Spec(id="s", name="S", actions=[family, duplicate], queries=[safe])
+"""
+    path, _ = baseline(tmp_path, source.replace("pre=[Gate.eligible", "pre=[Gate.opened == 2"))
+    path.write_text(source)
+    original = engine._run_checks
+    runs = []
+
+    def checked(prepared, result, *args, **kwargs):
+        runs.append(result.change_review is not None)
+        return original(prepared, result, *args, **kwargs)
+
+    monkeypatch.setattr(engine, "_run_checks", checked)
+    result = validate(path, base="HEAD", full=True, fast=False)
+    review = result.change_review
+    inventory = review["rule_deletions"]
+    assert runs == [True] + [False] * 7
+    assert inventory["status"] == "completed" and not inventory["unresolved"]
+    assert [(r["action_id"], r["component"], r["index"]) for r in inventory["missed"]] == [
+        ("duplicate", "pre", 0),
+        ("duplicate", "pre", 1),
+        ("duplicate", "effect", 0),
+        ("family(n=1)", "effect", 0),
+        ("family(n=2)", "pre", 0),
+        ("family(n=2)", "effect", 0),
+    ]
+    (detected,) = [r for r in review["property_trials"]["rows"] if r["status"] == "detected"]
+    assert detected["action_id"] == "family(n=1)"
+    assert detected["rule"] == inventory["missed"][0]["rule"] == inventory["missed"][4]["rule"]
 
 
 def test_property_trials_respect_budget_and_skip_inconclusive_baseline(tmp_path):
@@ -913,10 +1091,21 @@ spec = Spec(id="s", name="S", actions=[advance], invariants=[nonnegative])
     assert trials["status"] == "completed" and trials["pending"] == 0
     assert [r["status"] for r in trials["rows"]] == ["inconclusive", "passed"]
     assert trials["rows"][0]["reason"] and "first_failure" not in trials["rows"][0]
+    inventory = report.change_review["rule_deletions"]
+    assert inventory["status"] == "incomplete" and inventory["pending_examples"] == 0
+    (miss,) = inventory["missed"]
+    assert miss["component"] == "effect" and miss["example_status"] == "untested"
+    (unresolved,) = inventory["unresolved"]
+    assert unresolved["component"] == "pre" and unresolved["property_status"] == "inconclusive"
+    assert unresolved["property_reason"] == trials["rows"][0]["reason"]
     report = validate(path, base="HEAD", full=True, sliced=False, max_states=1)
     trials = report.change_review["property_trials"]
     assert trials["status"] == "skipped" and "INCONCLUSIVE" in trials["reason"]
     assert trials["total"] == trials["pending"] == 2 and not trials["rows"]
+    inventory = report.change_review["rule_deletions"]
+    assert not inventory["missed"] and inventory["status"] == "incomplete"
+    assert inventory["property_skip_code"] == "baseline_not_passed"
+    assert [r["property_status"] for r in inventory["unresolved"]] == ["skipped", "skipped"]
 
 
 def test_property_trials_include_action_ensures(tmp_path):
@@ -937,6 +1126,9 @@ spec = Spec(id="s", name="S", actions=[open_gate])
     assert row["first_failure"]["code"] == "transition.ensure_violated"
     assert row["first_failure"]["location"] == "action:open_gate"
     assert not result.exploration_findings
+    inventory = result.change_review["rule_deletions"]
+    assert inventory["status"] == "completed"
+    assert not inventory["missed"] and not inventory["unresolved"]
 
 
 def test_property_trials_do_not_credit_vacuous_queries(tmp_path):
@@ -957,6 +1149,15 @@ spec = Spec(id="s", name="S", actions=[open_gate], queries=[recovery])
     (row,) = result.change_review["property_trials"]["rows"]
     assert row["status"] == "invalid" and "query.vacuous" in row["reason"]
     assert "first_failure" not in row
+    inventory = result.change_review["rule_deletions"]
+    assert inventory["status"] == "incomplete" and not inventory["missed"]
+    (unresolved,) = inventory["unresolved"]
+    assert (
+        unresolved["property_status"] == "invalid"
+        and unresolved["property_reason"] == row["reason"]
+    )
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "Unresolved deletions (1)" in terminal and "properties invalid" in terminal
 
 
 def test_property_trials_preserve_concrete_bindings_and_enabled(tmp_path, monkeypatch):
@@ -1003,6 +1204,21 @@ spec = Spec(id="s", name="S", actions=[family], queries=[check],
     result = validate(path, base="HEAD", full=True, max_states=5, fast=False)
     assert len(seen) == 4
     assert all(r["status"] == "passed" for r in result.change_review["property_trials"]["rows"])
+    from analint.reporter.json_reporter import result_to_dict
+
+    inventory = result.change_review["rule_deletions"]
+    assert inventory["status"] == "completed"
+    assert [(r["action_id"], r["component"], r["index"]) for r in inventory["missed"]] == [
+        ("family(n=1)", "pre", 0),
+        ("family(n=1)", "effect", 0),
+        ("family(n=2)", "pre", 0),
+        ("family(n=2)", "effect", 0),
+    ]
+    for compact in (False, True):
+        assert (
+            result_to_dict(result, compact=compact)["change_review"]["rule_deletions"] == inventory
+        )
+    assert len(seen) == 4
     assert spec._declared_actions is declarations
     assert spec.actions[0] is first and spec.actions[1] is second
     assert first.pre is pre and first.effect is effect
@@ -1010,7 +1226,8 @@ spec = Spec(id="s", name="S", actions=[family], queries=[check],
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
-def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stop_at", [2, 3])
+def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monkeypatch, stop_at):
     from analint.reporter.json_reporter import result_to_dict
     from analint.validator import engine
     from analint.validator.run_budget import current_budget
@@ -1046,7 +1263,7 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
             before_trial = json.loads(json.dumps(result_to_dict(outer.result, compact=True)))
         checked = run_checks(prepared, result, *args, **kwargs)
         assert timer.result is checked and outer.result is not checked
-        if calls == 2:
+        if calls == stop_at:
             signal.raise_signal(signal.SIGALRM)
         return checked
 
@@ -1068,10 +1285,25 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
         )
     )
     trials = report["change_review"]["property_trials"]
-    assert trials["status"] == "interrupted" and trials["pending"] == 2
-    assert len(trials["rows"]) == 1 and trials["rows"][0]["status"] == "detected"
+    assert trials["status"] == "interrupted" and trials["pending"] == 4 - stop_at
+    assert len(trials["rows"]) == stop_at - 1 and trials["rows"][0]["status"] == "detected"
+    inventory = report["change_review"]["rule_deletions"]
+    assert inventory["status"] == "incomplete" and inventory["pending_examples"] == 0
+    assert inventory["property_stage"] == "interrupted"
+    assert [(r["component"], r["index"]) for r in inventory["missed"]] == (
+        [] if stop_at == 2 else [("pre", 1)]
+    )
+    assert [
+        (r["component"], r["index"], r["property_status"]) for r in inventory["unresolved"]
+    ] == (
+        [("pre", 1, "pending"), ("effect", 1, "pending")]
+        if stop_at == 2
+        else [("effect", 1, "pending")]
+    )
     assert report["interruption"]["stage"] == "property_trials"
-    assert report["interruption"]["location"] == "action:approve.pre.1"
+    assert report["interruption"]["location"] == (
+        "action:approve.pre.1" if stop_at == 2 else "action:approve.effect.1"
+    )
     assert report["interruption"]["pending_checks"] == []
     assert report["invariants"][0]["status"] == report["queries"][0]["status"] == "PASS"
     assert report["scenarios"][0]["passed"]

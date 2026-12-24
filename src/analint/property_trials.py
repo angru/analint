@@ -90,6 +90,18 @@ def _outcome(spec: Spec, result: ValidationResult) -> dict:
     return {"status": "invalid", "reason": "Variant failed without a definite property violation."}
 
 
+def record_property_baseline(spec: Spec, result: ValidationResult) -> None:
+    """Record baseline eligibility before example replay can be interrupted."""
+    assert result.change_review is not None
+    result.change_review["property_trials"]["baseline"] = {
+        "verdict": replace(result, change_review=None).verdict.value,
+        "checks_present": not _missing_checks(spec, result),
+        "has_obligations": bool(
+            spec.invariants or spec.queries or any(a.ensures for a in spec.actions)
+        ),
+    }
+
+
 def replay_property_trials(
     spec: Spec, result: ValidationResult, *, max_states: int | None, sliced: bool, fast: bool
 ) -> None:
@@ -99,19 +111,33 @@ def replay_property_trials(
     section = result.change_review["property_trials"]
     examples = result.change_review["example_trials"]
     if examples["status"] != "completed":
-        section.update(status="skipped", reason="Example trials did not complete.")
+        section.update(
+            status="skipped",
+            skip_code="examples_incomplete",
+            reason="Example trials did not complete.",
+        )
         return
     survivors = [row for row in examples["rows"] if row["status"] in ("missed", "untested")]
     section.update(total=len(survivors), pending=len(survivors))
-    baseline = replace(result, change_review=None).verdict
-    if baseline != Verdict.PASS:
-        section.update(status="skipped", reason=f"Original validation was {baseline}.")
+    baseline = section["baseline"]
+    if baseline["verdict"] != Verdict.PASS:
+        section.update(
+            status="skipped",
+            skip_code="baseline_not_passed",
+            reason=f"Original validation was {baseline['verdict']}.",
+        )
         return
-    if _missing_checks(spec, result):
-        section.update(status="skipped", reason="Original property checks did not complete.")
+    if not baseline["checks_present"]:
+        section.update(
+            status="skipped",
+            skip_code="baseline_incomplete",
+            reason="Original property checks did not complete.",
+        )
         return
-    if not (spec.invariants or spec.queries or any(a.ensures for a in spec.actions)):
-        section.update(status="skipped", reason="No property obligations.")
+    if not baseline["has_obligations"]:
+        section.update(
+            status="skipped", skip_code="no_obligations", reason="No property obligations."
+        )
         return
 
     timer = current_budget.get()

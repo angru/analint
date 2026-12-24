@@ -503,9 +503,11 @@ are retained. Full review also focuses newly explicit current action registratio
 by their loaded declaration identity, including their concrete parameter bindings.
 The terminal reports affected rules, checks and registrations. Identical Action
 declaration rows in the business rule and check inventories appear once under
-the check warning. Distinct business rule evidence remains visible. When a restoration
-matches a source occurrence exactly, its row includes the source change, replay
-outcome and comparison together. Other source evidence remains visible, including
+the check warning when displayed in its preview. Otherwise they stay in the
+business rule preview subject to its own limit. Distinct business rule evidence
+remains visible. When a restoration matches a source occurrence exactly, its
+row includes the source change, replay outcome and comparison together. Other
+source evidence remains visible, including
 field edits alongside action rule changes, declarations without detailed evidence
 and modules with edits outside the inventories. The source inventory can cover
 only some edits in a changed declaration or module. Use JSON for the complete

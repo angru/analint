@@ -642,6 +642,7 @@ def _print_change_review(review: dict) -> None:
         key.rsplit(":", 1)[0]
         for key in chain(inventoried, review["added"], review["removed"], review["changed"])
     } | {row["path"] for row in chain(review["statement_review"], review["loop_review"])}
+    preview_limit = 5
     for section, reason in review["open_reasons"].items():
         rows = review[section]
         if section == "changed_action_rules":
@@ -652,7 +653,7 @@ def _print_change_review(review: dict) -> None:
                 and not (
                     row["component"] == "declaration"
                     and "changed_checks" in review["open_reasons"]
-                    and row in review["changed_checks"]
+                    and row in review["changed_checks"][:preview_limit]
                 )
             ]
         elif section in ("added", "removed", "changed"):
@@ -664,7 +665,7 @@ def _print_change_review(review: dict) -> None:
         if not rows:
             continue
         console.print(f"  {reason} ({len(rows)})", markup=False)
-        for row in rows[:5]:
+        for row in rows[:preview_limit]:
             if isinstance(row, str):
                 detail = row
                 if section in ("added", "removed", "changed"):
@@ -694,8 +695,8 @@ def _print_change_review(review: dict) -> None:
                 if "target" in row:
                     detail += f" → {row['target']}"
             console.print("    " + detail, markup=False)
-        if len(rows) > 5:
-            console.print(f"    … {len(rows) - 5} more in JSON.")
+        if len(rows) > preview_limit:
+            console.print(f"    … {len(rows) - preview_limit} more in JSON.")
     for row in review.get("action_execution", ()):
         if resolution := row.get("review_resolution"):
             console.print(f"  {row['action_id']}: {resolution}", markup=False)

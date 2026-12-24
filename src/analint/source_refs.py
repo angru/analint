@@ -169,7 +169,14 @@ def review_changes(
     """Keep the source inventory and registered-action scope on the same revision pair."""
     from analint.guard_restorations import equivalent_guard_rewrite, prepare_restorations
 
-    root, relative, commit, before, after = _source_pair(base, path, track_source=True)
+    loaded_files = [
+        Path(filename).absolute()
+        for module in modules
+        if (filename := vars(module).get("__file__"))
+    ]
+    root, relative, commit, before, after = _source_pair(
+        base, path, track_source=True, additional_entries=loaded_files
+    )
     report = _impact_report(relative, commit, before, after)
     concrete, edited = _affected_actions(root, before, after, spec, modules)
     # A newly explicit registration has a named current member as evidence,
@@ -217,9 +224,15 @@ def review_changes(
     report.update(restorations)
     rewrite = None
     compared_files = {root / name for name in after.module_syntax}
-    if trials["pre"] and all(
-        (filename := vars(module).get("__file__")) and Path(filename).resolve() in compared_files
-        for module in modules
+    # Review extra loaded sources without widening the static rewrite proof.
+    if (
+        trials["pre"]
+        and not (before.supplemented or after.supplemented)
+        and all(
+            (filename := vars(module).get("__file__"))
+            and Path(filename).resolve() in compared_files
+            for module in modules
+        )
     ):
         rewrite = equivalent_guard_rewrite(before, after, report, sorted(concrete), trials["pre"])
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite

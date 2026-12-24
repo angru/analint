@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -136,17 +137,73 @@ def test_gallery_covers_example_intent_manifest():
 def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
     source = _code_block("spec.py", ROOT / "docs" / "reviewing-specs.md")
 
-    def check(case, code, failed, count=7):
+    def check(case, code, failed, count=7, review_exit=None):
         # The in-process loader caches imports. Isolate each version as a CLI run would.
         directory = tmp_path / case
         directory.mkdir()
-        (directory / "spec.py").write_text(code)
+        path = directory / "spec.py"
+        if review_exit is not None:
+            path.write_text(source)
+            for args in (
+                ("init",),
+                ("add", "spec.py"),
+                (
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "-m",
+                    "Original booking desk",
+                    "--no-gpg-sign",
+                ),
+            ):
+                subprocess.run(["git", *args], cwd=directory, check=True, capture_output=True)
+        path.write_text(code)
         report = _json("check", str(directory), "--strict", exit_code=int(bool(failed)))
         assert not report["load_errors"]
         assert len(report["scenarios"]) == count
         assert {s["id"] for s in report["scenarios"] if not s["passed"]} == failed
+        if review_exit is not None:
+            assert report["verdict"] == "PASS" and report["passed"] is True
+            full = _json(
+                "check",
+                str(directory),
+                "--strict",
+                "--base",
+                "HEAD",
+                "--full",
+                exit_code=review_exit,
+            )
+            assert full["verdict"] == ("INCONCLUSIVE" if review_exit else "PASS")
+            assert full["passed"] is (review_exit == 0)
+            return full["change_review"]
 
-    check("original", source, set())
+    def generated_input(review, before, after):
+        assert review["open_reasons"]["unresolved_check_review"]
+        (row,) = review["unresolved_check_review"]
+        assert (row["key"], row["component"], row["reason"]) == (
+            "spec.py:spec",
+            "scenarios",
+            "opaque_dependency",
+        )
+        assert row["before"]["key"] == row["after"]["key"] == "spec.py:sales"
+        assert before in row["before"]["expression"] and after in row["after"]["expression"]
+
+    def removed_rule(review, action):
+        assert review["open_reasons"]["changed_action_rules"]
+        (row,) = review["changed_action_rules"]
+        assert (row["key"], row["id"], row["component"], row["classification"]) == (
+            f"spec.py:{action}",
+            action,
+            "pre",
+            "removed",
+        )
+        assert row["before"]["expression"] == "free_seat" and row["after"] is None
+
+    assert not check("original", source, set(), review_exit=0)["open_reasons"]
+    formatted = "# Comment\n" + source.replace("CAPACITY = 3", "CAPACITY=3")
+    assert not check("formatted", formatted, set(), review_exit=0)["open_reasons"]
     result = runner.invoke(app, ["refs", "--actions", "CAPACITY", "-p", str(tmp_path / "original")])
     assert result.exit_code == 0, result.output
     assert {row["id"] for row in json.loads(result.output)["actions"]} == {"desk_sale", "web_sale"}
@@ -154,7 +211,10 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
     check("higher", higher, {"desk_full", "web_full"})
     moving = higher.replace('("full", 2,', '("full", CAPACITY - 1,')
     assert moving != higher
-    check("moving", moving, set())
+    review = check("moving", moving, set(), review_exit=4)
+    assert review["changed"] == ["spec.py:CAPACITY", "spec.py:sales"]
+    assert [row["action_id"] for row in review["action_execution"]] == ["desk_sale", "web_sale"]
+    generated_input(review, "'full', 2, True", "'full', CAPACITY - 1, True")
     missing_guard = source.replace("[Seats.desk_open, free_seat]", "[Seats.desk_open]")
     check("missing", missing_guard, {"desk_full"})
     check(
@@ -163,11 +223,24 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
         {"convert_full"},
     )
     masked = missing_guard.replace('("full", 2, True,', '("full", 2, False,')
-    check("masked", masked, set())
+    review = check("masked", masked, set(), review_exit=4)
+    removed_rule(review, "desk_sale")
+    generated_input(review, "'full', 2, True", "'full', 2, False")
     bypass = source.replace("pre=[free_seat]", "pre=[]")
     check("bypass", bypass, {"web_full"})
     untested = bypass.replace(
         "scenarios=[*sales, convert_full]",
         'scenarios=[s for s in sales if s.id != "web_full"] + [convert_full]',
     )
-    check("untested", untested, set(), count=6)
+    review = check("untested", untested, set(), count=6, review_exit=4)
+    removed_rule(review, "web_sale")
+    assert review["open_reasons"]["membership_review"]
+    assert any(
+        row["category"] == "scenarios"
+        and row["before"]["expression"] == "[*sales, convert_full]"
+        and row["after"]["owner"] == "spec.py:spec"
+        and "s.id != 'web_full'" in row["after"]["expression"]
+        for row in review["membership_review"]
+    )
+    (web,) = review["action_execution"]
+    assert web["action_id"] == "web_sale" and web["refused_scenarios"] == []

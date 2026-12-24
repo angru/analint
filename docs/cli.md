@@ -1213,6 +1213,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
+| `changed_action_rules` | Added, removed or edited action declarations, business guards, effects, emissions, parameters and binding filters. |
 | `check_dependency_review` | Review candidates for edits to named values retained in the checked components of matched declarations, including chains of value definitions. |
 | `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
 | `unresolved_check_review` | Changed local source dependencies behind opaque check inputs or registrations, including helper bodies and generated values. |
@@ -1306,8 +1307,36 @@ Dynamic expressions, shared list references and
 unpacked arguments are compared as source where their contents are unknown.
 These are syntactic review candidates. The comparison cannot decide semantic
 weakening or evaluate changed function helpers inside otherwise unchanged declarations.
-Generated checks, business guards, effects and event emissions require
-separate review. The inventory does not affect validation verdicts.
+Generated checks require separate review. The inventory does not affect
+validation verdicts.
+
+`changed_action_rules` uses the same declaration identity and constructor
+resolution as `changed_checks`. It compares directly written named
+`Action` declarations, including those without guards or effects. Added and
+deleted actions receive a single `declaration` row with source evidence.
+Replacing a direct declaration with a factory expression at the same key,
+or the reverse, receives `review`.
+
+For matched actions, each added or removed `pre` or `effect` occurrence
+receives `added` or `removed`, respectively. Replacements receive `review`.
+Evidence includes the rendered expression, line and zero-based index
+(null evidence on a missing side). Identical occurrences are matched first,
+preserving duplicates. Remaining replacements are paired in source order.
+Changes to the relative order of retained guards receive `review` because
+early rejection can hide evaluation errors. Pure effect reorderings are
+ignored because effects are simultaneous. Changes to `emits`, `params` and
+`where` receive component-level `review`, with the written expressions as
+evidence. The comparison normalizes omitted, None and empty list arguments
+and unambiguous scalar and singleton list forms.
+
+Changed opaque source, including named lists, starred items, helper results
+and keyword unpackings, receives `review` without uncertain item indices.
+Explicit components remain comparable alongside unpacked arguments.
+Formatting, comments, metadata, keyword order and equivalent Action
+constructor spellings are ignored. Changes confined to shared definitions or
+registration are outside this inventory, as are actions produced by tuple
+unpacking, loops or factories in both revisions. The rows provide source
+evidence and cannot prove registration, reachability or semantic weakening.
 
 `check_dependency_review` supplements this inventory for named declarations
 of the same constructor kind present in both revisions, using the same

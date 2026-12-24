@@ -543,6 +543,11 @@ have passed, disregarding the review's own open reasons. Incomplete examples,
 a failed or inconclusive baseline, or no property obligations skip this stage
 with a reason.
 
+The `baseline` record is filled before example replay, with the original
+`verdict` (excluding review open reasons), whether all property result rows
+were present (`checks_present`) and `has_obligations`. This also records the
+absence of property obligations when example replay is later interrupted.
+
 Each variant removes examples, replaces one concrete executable action and
 keeps the original declarations (including `Enabled` references), initial
 states, limits and properties. It runs with the selected state budgets and
@@ -564,6 +569,45 @@ alone never establish detection. A passing variant does not prove equivalence.
 If the deadline interrupts a trial, completed rows remain visible and the
 interruption identifies the active deletion. The terminal summarizes the
 outcomes.
+
+`change_review.rule_deletions` is the combined inventory in the library result,
+both JSON formats and terminal output. It joins the recorded example and
+property trials by concrete `action_id`, `component` and zero-based `index`,
+preserving the order of occurrences in the example stage. It performs no
+additional validation or exploration.
+
+- `missed` lists deletions that survived every applicable check. An example
+  survivor qualifies when its property trial passed, or when the original
+  validation passed and the model has no property obligations, even if later
+  example trials were interrupted. Any detection
+  in either stage excludes the occurrence from the inventory.
+- `unresolved` lists known example survivors without a conclusive property
+  outcome. Invalid, inconclusive, missing and unfinished trials remain open,
+  as do survivors of a skipped property stage other than `no_obligations`.
+- Both lists retain `action_id`, `component`, `index`, `rule` and `source`
+  (declaration or group ID and line when known). `example_status` is `missed`
+  or `untested`, distinguishing passed relevant examples from their absence.
+  `property_status` is `passed`, `no_obligations`, `invalid`, `inconclusive`,
+  `skipped`, `pending` or `missing`. A recorded variant reason is available
+  as `property_reason`.
+- `pending_examples` counts unfinished example trials whose occurrence rows
+  are unavailable. Known survivors awaiting property trials are counted only
+  in `unresolved`.
+- `example_stage` and `property_stage` retain the corresponding stage statuses.
+  When properties were skipped, `property_skip_code` identifies the reason
+  (`examples_incomplete`, `baseline_not_passed`, `baseline_incomplete` or
+  `no_obligations`). The property trial section also retains this code and its
+  readable reason.
+- `status` is `completed` when both stages finished (or property obligations
+  were absent after a passing baseline) and no work remains unresolved.
+  Otherwise it is `incomplete`, even when no individual rows are available.
+
+Each recorded miss has a terminal line with its action, indexed rule, readable
+expression, source location when available and example/property status.
+Unresolved rows and unfinished example work are also shown. Completed evidence
+survives deadline interruption. A surviving deletion may be redundant, and
+equivalence requires separate analysis. The inventory does not affect the
+review verdict or open reasons.
 
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when

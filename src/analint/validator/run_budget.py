@@ -125,6 +125,8 @@ class RunBudget:
         result.filter_firing_notes()
         report_action_execution(result, self.selection)
         if result.change_review is not None:
+            from analint.reporter.rule_deletions import report_rule_deletions
+
             for name in ("example_trials", "property_trials"):
                 trials = result.change_review[name]
                 # The alarm can arrive between appending a completed row and
@@ -136,12 +138,17 @@ class RunBudget:
             if properties["status"] == "not_run":
                 examples = result.change_review["example_trials"]
                 if examples["status"] != "completed":
-                    properties.update(status="skipped", reason="Example trials did not complete.")
+                    properties.update(
+                        status="skipped",
+                        skip_code="examples_incomplete",
+                        reason="Example trials did not complete.",
+                    )
                 else:
                     total = sum(r["status"] in ("missed", "untested") for r in examples["rows"])
                     properties.update(
                         total=total, pending=total, reason="Property trials did not start."
                     )
+            report_rule_deletions(result.change_review)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

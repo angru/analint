@@ -489,7 +489,9 @@ def _validate_prepared(
             route_lock.save()
         if prepared.change_review is not None and spec is not None:
             from analint.example_trials import replay_example_trials
+            from analint.property_trials import record_property_baseline
 
+            record_property_baseline(spec, result)
             replay_example_trials(
                 spec, result, prepared.review_sources, valid=selection is not None
             )
@@ -497,8 +499,10 @@ def _validate_prepared(
     # before preparing any synthetic model.
     if prepared.change_review is not None and spec is not None:
         from analint.property_trials import replay_property_trials
+        from analint.reporter.rule_deletions import report_rule_deletions
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
+        report_rule_deletions(prepared.change_review)
     return result
 
 

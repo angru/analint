@@ -617,7 +617,7 @@ def _print_change_review(review: dict) -> None:
     elif not review["open_reasons"]:
         if any(row.get("review_resolution") for row in review["effect_restorations"]["rows"]):
             console.print("  Covered integer effect edit.")
-        else:
+        elif not any(row.get("review_resolution") for row in review.get("action_execution", ())):
             console.print("  No source changes detected within the comparison scope.")
     else:
         console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
@@ -661,6 +661,9 @@ def _print_change_review(review: dict) -> None:
             console.print("    " + detail, markup=False)
         if len(rows) > 5:
             console.print(f"    … {len(rows) - 5} more in JSON.")
+    for row in review.get("action_execution", ()):
+        if resolution := row.get("review_resolution"):
+            console.print(f"  {row['action_id']}: {resolution}", markup=False)
     gaps = [
         row
         for row in review.get("action_execution", ())

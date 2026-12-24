@@ -27,7 +27,13 @@ from analint import (
     Not,
     Or,
 )
-from analint.example_trials import Trial, example_outcome, example_skip_reason, relevant_examples
+from analint.example_trials import (
+    Trial,
+    _trial_occurrences,
+    example_outcome,
+    example_skip_reason,
+    relevant_examples,
+)
 from analint.impact import (
     _MEMBERSHIP_KINDS,
     _action_items,
@@ -1360,8 +1366,8 @@ def _scenario_addition_proof(
     source: _SourceRestorations,
     review: dict,
     substitution: tuple[str, ast.expr, ast.expr] | None = None,
-) -> list[str] | None:
-    """Remove checked scenario additions, optionally restoring one verified operand."""
+) -> tuple[list[str], Action | None] | None:
+    """Remove fresh declarations and registrations, optionally restoring one verified operand."""
     before, after = source.before, source.after
     if len(review["source_edits"]) != 1 or (not review["added"] and substitution is None):
         return None
@@ -1399,15 +1405,48 @@ def _scenario_addition_proof(
         old = _direct_value(before.definitions[key].node)
         if loaded is not source.spec or not isinstance(old, ast.Call):
             return None
-        keyword = next((kw for kw in call.keywords if kw.arg == "scenarios"), None)
         scenarios, domains = _scenario_members(source, root_module, call)
         if not review["added"]:
-            return [] if ast.dump(restored) == before.module_syntax[module] else None
-        if root_module != module or keyword is None or not isinstance(keyword.value, ast.List):
+            return ([], None) if ast.dump(restored) == before.module_syntax[module] else None
+        if root_module != module:
+            return None
+        definitions = list(review["added"])
+        action_keys = [
+            definition
+            for definition in definitions
+            if (decl := _named_call(after, definition)) is not None and decl.kind == "Action"
+        ]
+        new_action = None
+        assignments, uses, added = [], [], []
+        if action_keys:
+            if substitution is not None or len(action_keys) != 1:
+                return None
+            (action_key,) = action_keys
+            definitions.remove(action_key)
+            action_call, new_action = _loaded_declaration(source, action_key, Action)
+            name = action_key.rpartition(":")[2]
+            if (
+                source.writes[0][module][name]
+                or source.writes[1][module][name] != 1
+                or not any(new_action is item for item in source.spec.actions)
+                or not (new_action.pre or new_action.effect)
+                or new_action._bindings is not None
+                or any(
+                    kw.arg not in ("id", "name", "description", "tags", "pre", "effect")
+                    or (kw.arg in ("pre", "effect") and not isinstance(kw.value, ast.List))
+                    for kw in action_call.keywords
+                )
+            ):
+                return None
+            action_uses = [node for node in _explicit_members(call, "actions") if node.id == name]
+            if len(action_uses) != 1 or source._read(module, action_uses[0]) is not new_action:
+                return None
+            assignments.append(after.definitions[action_key].node)
+            uses.append(("actions", action_uses[0]))
+        if not definitions:
             return None
         registrations = _explicit_members(call, "scenarios")
-        assignments, uses, added = [], [], []
-        for definition in review["added"]:
+        for definition in definitions:
             assignment = after.definitions[definition].node
             if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
                 return None
@@ -1425,28 +1464,51 @@ def _scenario_addition_proof(
             if not isinstance(action_ref, ast.Name):
                 return None
             action_key = _registration_target(after, definition, action_ref)
-            if action_key is None or action_key not in before.definitions:
-                return None
-            action = source._action(
-                action_key,
-                _action_call(before, action_key, "scenario"),
-                _action_call(after, action_key, "scenario"),
-                "scenario",
-            )
+            if new_action is not None and scenario.action is new_action:
+                if action_ref.id != name:
+                    return None
+                action = new_action
+                action_uses.append(action_ref)
+            else:
+                if action_key is None or action_key not in before.definitions:
+                    return None
+                action = source._action(
+                    action_key,
+                    _action_call(before, action_key, "scenario"),
+                    _action_call(after, action_key, "scenario"),
+                    "scenario",
+                )
             if scenario.action is not action or source._read(module, action_ref) is not action:
                 return None
             assignments.append(assignment)
-            uses.append(use)
+            uses.append(("scenarios", use))
             added.append(scenario)
+        if new_action is not None and (
+            len(action_uses) < 2
+            or set(action_uses)
+            != {
+                node
+                for node in ast.walk(after.module_nodes[module])
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id == name
+            }
+        ):
+            return None
     except _Unavailable:
         return None
 
     for assignment in assignments:
         restored.body.remove(copies[id(assignment)])
-    for use in uses:
-        copies[id(keyword.value)].elts.remove(copies[id(use)])
-    if not any(kw.arg == "scenarios" for kw in old.keywords) and not copies[id(keyword.value)].elts:
-        copies[id(call)].keywords.remove(copies[id(keyword)])
+    for field in ("actions", "scenarios"):
+        removals = [use for member, use in uses if member == field]
+        if not removals:
+            continue
+        keyword = next(kw for kw in call.keywords if kw.arg == field)
+        if not isinstance(keyword.value, ast.List):
+            return None
+        for use in removals:
+            copies[id(keyword.value)].elts.remove(copies[id(use)])
+        if not any(kw.arg == field for kw in old.keywords) and not copies[id(keyword.value)].elts:
+            copies[id(call)].keywords.remove(copies[id(keyword)])
     if ast.dump(restored) != before.module_syntax[module]:
         return None
 
@@ -1454,19 +1516,32 @@ def _scenario_addition_proof(
     # Copying the already closed domain would conceal a fixture-only entity or event.
     retained = [item for item in scenarios if all(item is not new for new in added)]
     previous = source.spec.model_copy(update={**domains, "scenarios": retained})
+    if new_action is not None:
+        previous.actions = [action for action in previous.actions if action is not new_action]
+        previous._declared_actions = [
+            action for action in previous._declared_actions if action is not new_action
+        ]
     previous.close_references()
     if any(
         list(map(id, getattr(previous, field))) != list(map(id, getattr(source.spec, field)))
         for field in domains
     ):
         return None
-    return [item.id for item in added]
+    return [item.id for item in added], new_action
 
 
 def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict | None:
-    scenario_ids = _scenario_addition_proof(source, review)
-    if scenario_ids is None:
+    proof = _scenario_addition_proof(source, review)
+    if proof is None:
         return None
+    scenario_ids, action = proof
+    if action is not None:
+        return {
+            "component": "action",
+            "action_id": action.id,
+            "occurrences": [(action.id, *occurrence) for occurrence in _trial_occurrences(action)],
+            "scenario_ids": scenario_ids,
+        }
     return {"component": "scenarios", "scenario_ids": scenario_ids}
 
 
@@ -1515,9 +1590,10 @@ def exact_integer_effect_edit(
             return None
     except _Unavailable:
         return None
-    scenario_ids = _scenario_addition_proof(source, review, (key, current, previous))
-    if scenario_ids is None:
+    proof = _scenario_addition_proof(source, review, (key, current, previous))
+    if proof is None:
         return None
+    scenario_ids, _ = proof
     return {
         "component": "effect",
         "action_id": action.id,

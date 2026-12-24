@@ -780,6 +780,81 @@ def test_scenario_addition_near_misses(tmp_path, case, code):
     assert review["property_trials"]["baseline"]["verdict"] == ("PASS" if code == 4 else "FAIL")
 
 
+@pytest.mark.parametrize(
+    ("case", "missed"),
+    [
+        ("covered", None),
+        ("no_refusal", "permit.pre.0"),
+        ("no_assertion", "permit.effect.0"),
+        ("second", "permit.pre.1"),
+        ("nested", "permit.pre.0.exprs.1"),
+        ("weaken", None),
+        ("domain", None),
+        ("post", None),
+    ],
+)
+def test_action_and_scenario_additions(tmp_path, case, missed):
+    source = ADDITION_MODEL.replace("import Action", "import And, Action")
+    if case == "domain":
+        source = source.replace(
+            "class Approval", "class Note(Entity):\n    allowed: bool = True\n\nclass Approval"
+        )
+    action = "permit = Action(pre=[Approval.approved], effect=[Set(Approval.eligible, True)])\n"
+    happy = "happy = Scenario(action=permit, given=[Approval(approved=True)], then=[Approval.eligible == True])\n"
+    refusal = "blocked = Scenario(action=permit, given=[Approval()], expected=Expect.FAIL)\n"
+    if case == "no_refusal":
+        refusal = ""
+    if case == "no_assertion":
+        happy = happy.replace(", then=[Approval.eligible == True]", "")
+    if case in ("second", "nested"):
+        guard = (
+            "Approval.approved, Approval.eligible == False"
+            if case == "second"
+            else "And(Approval.approved, Approval.eligible == False)"
+        )
+        action = action.replace("pre=[Approval.approved]", f"pre=[{guard}]")
+    if case == "post":
+        action = action.replace("effect=[", "post=[Approval.eligible], effect=[")
+    scenarios = ["happy"] + (["blocked"] if refusal else [])
+    if case == "domain":
+        action = action.replace("pre=[Approval.approved]", "pre=[Approval.approved, Note.allowed]")
+        happy = happy.replace("Approval(approved=True)]", "Approval(approved=True), Note()]")
+        refusal = refusal.replace("Approval()]", "Approval(), Note()]")
+        refusal += "note_blocked = Scenario(action=permit, given=[Approval(approved=True), Note(allowed=False)], expected=Expect.FAIL)\n"
+        scenarios.append("note_blocked")
+    current = (
+        source.replace("spec = Spec", action + happy + refusal + "spec = Spec")
+        .replace("actions=[approve]", "actions=[approve, permit]")
+        .replace(
+            "scenarios=[example, second]", f"scenarios=[example, second, {', '.join(scenarios)}]"
+        )
+    )
+    if case == "weaken":
+        current = current.replace("then=[Approval.approved == True])\nsecond", "then=[])\nsecond")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(current)
+    code = 0 if case == "covered" else 4
+    args = ("--base", "HEAD", "--full")
+    report = json.loads(check(path, *args, "-f", "json", code=code))
+    review = report["change_review"]
+    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert bool(review["open_reasons"]) == (code == 4)
+    execution = next(row for row in review["action_execution"] if row["action_id"] == "permit")
+    assert execution["accepted_scenarios"] == ["happy"]
+    rows = [row for row in review["example_trials"]["rows"] if row["action_id"] == "permit"]
+    assert any(row["status"] == "detected" for row in rows)
+    if missed:
+        assert missed in execution["review_resolution"]
+        assert "missed" in execution["review_resolution"]
+        assert execution["review_resolution"] in " ".join(check(path, *args, code=code).split())
+    elif code == 0:
+        assert "All rule deletions detected" in execution["review_resolution"]
+    else:
+        assert "review_resolution" not in execution
+        if case in ("weaken", "domain"):
+            assert all(row["status"] == "detected" and row["first_failure"] for row in rows)
+
+
 @pytest.mark.parametrize("source", [MODEL, NO_GUARD])
 def test_field_edit_has_independent_review_evidence(tmp_path, source):
     path, _ = baseline(tmp_path)

@@ -284,6 +284,18 @@ declared non-parameterized actions. Changes to existing checks or rules,
 indirect reads, opaque or duplicate registrations and supplemental source
 uncertainty keep review open. Existing deletion coverage is independent.
 
+A single fresh directly declared Action with added root scenarios in the
+same module can resolve through that source proof. Register it explicitly
+in the root action list; restrict uses to registration and the new Scenario
+action references. Require unchanged model domains, at least one rule in
+explicit pre/effect lists, and no other behavioral components or parameters.
+Current validation must complete and pass, with an accepted execution and
+existing deletion detections with first failures for every rule occurrence,
+including nested paths. Inspect `action_execution[].review_resolution` for
+missed rules. Test each guard with an acceptance or refusal and distinguish
+each deleted effect or branch with assertions. Registering a previously declared action,
+mixed edits, ambiguous or incomplete evidence keep review open.
+
 Full review can resolve one changed integer operand of a direct `Set`, `Add`
 or `Subtract` on the same singleton field, with optional fresh root scenarios
 in the same module. The operand must be literal or an existing single-use

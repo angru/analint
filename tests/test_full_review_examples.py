@@ -333,7 +333,6 @@ CASES = [
         ),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
         probes=(
             (
                 (("spec.py", "    pre=[Product.price > 10.0],\n", ""),),

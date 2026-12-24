@@ -123,6 +123,16 @@ The proof requires unchanged existing checks, rules, dependencies and model
 domain, explicit identity-matched registrations and simple declarative sources.
 Indirect reads, duplicate or opaque registration and uncertain sources leave
 review open. Existing deletion coverage is independent.
+The same proof can resolve one fresh directly declared Action registered in
+the root action list with additive root scenarios in that module. Require
+explicit pre/effect lists with at least one rule, no other behavioral
+components or parameters, and uses confined to registration and added
+Scenario action references. The retained model domain must agree.
+Require an accepted execution and exact deletion detection with a first
+failure for every rule occurrence, including nested paths. Inspect
+`action_execution[].review_resolution` and add acceptance or refusal cases
+and effect assertions for missed rules. Registering a previously declared
+action, mixed edits and missing or unresolved evidence keep review open.
 One direct singleton integer effect operand change, literal or single-use
 local constant, can also resolve with optional additive root scenarios in the
 same module. Require the same source proof, an accepted action execution and

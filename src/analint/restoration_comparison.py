@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from analint.backends.fast.native import Unsupported
 from analint.deletion_comparison import _check_time, _unknown
+from analint.example_trials import deletion_id
 from analint.guard_restorations import GUARD_REWRITE_REASONS, RESTORATION_SECTIONS
 from analint.reporter.rule_deletions import _occurrence
 from analint.validator.explorer import build_canonical_initials
@@ -110,6 +111,8 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
+    if rewrite["component"] == "action":
+        return resolve_action_addition(review, rewrite)
     if rewrite["component"] == "effect" and "definition" not in rewrite:
         return resolve_integer_effect_edit(review, rewrite)
     if "definition" in rewrite or rewrite["component"] in ("description", "scenarios"):
@@ -132,27 +135,105 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     return resolve_guard_rewrite(review, rewrite)
 
 
-def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
-    """Require independent detections of the current write's deletion and old value."""
-    action_id = rewrite["action_id"]
-    occurrence = _occurrence(rewrite)
+def _completed_trials(review: dict) -> bool:
     examples, properties = review["example_trials"], review["property_trials"]
-    restorations = review["effect_restorations"]
-    if (
-        examples["status"] != "completed"
-        or examples["pending"]
-        or len(restorations["rows"]) != 1
-        or not (
+    return (
+        examples["status"] == "completed"
+        and not examples["pending"]
+        and (
             (properties["status"] == "completed" and not properties["pending"])
             or (
                 properties["status"] == "skipped"
                 and properties.get("skip_code") == "no_obligations"
             )
         )
+    )
+
+
+def _accepted(row: dict) -> bool:
+    return bool(row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
+
+
+def _deletion_detected(review: dict, occurrence: tuple[str, str, int, str]) -> bool:
+    examples, properties = review["example_trials"], review["property_trials"]
+    example_rows = [r for r in examples["rows"] if _occurrence(r) == occurrence]
+    property_rows = [r for r in properties["rows"] if _occurrence(r) == occurrence]
+    return (
+        len(example_rows) == 1
+        and (
+            (
+                example_rows[0]["status"] == "detected"
+                and bool(example_rows[0].get("first_failure"))
+                and not property_rows
+            )
+            or (
+                example_rows[0]["status"] in ("missed", "untested")
+                and properties["status"] == "completed"
+                and len(property_rows) == 1
+                and property_rows[0]["status"] == "detected"
+                and bool(property_rows[0].get("first_failure"))
+            )
+        )
+        and not any(
+            _occurrence(row) == occurrence
+            for status in ("missed", "unresolved")
+            for row in review["rule_deletions"][status]
+        )
+    )
+
+
+def resolve_action_addition(review: dict, rewrite: dict) -> dict | None:
+    """Require accepted execution and detection of each expected deletion."""
+    action_id = rewrite["action_id"]
+    rows = [row for row in review["action_execution"] if row["action_id"] == action_id]
+    if len(rows) != 1 or not _completed_trials(review):
+        return None
+    (row,) = rows
+    if not _accepted(row):
+        row["review_resolution"] = "Add an example that accepts the new action."
+        return None
+    for occurrence in rewrite["occurrences"]:
+        if not _deletion_detected(review, occurrence):
+            status = (
+                "missed"
+                if any(_occurrence(r) == occurrence for r in review["rule_deletions"]["missed"])
+                else "unresolved"
+            )
+            advice = (
+                "Test an acceptance or refusal that depends on this guard."
+                if occurrence[1] == "pre"
+                else "Assert a result that distinguishes this effect or branch."
+            )
+            row["review_resolution"] = (
+                f"Deletion probe {status} for {deletion_id(*occurrence)}. {advice}"
+            )
+            return None
+    resolved = {
+        **row,
+        "review_resolution": (
+            "All rule deletions detected. Removing the new action and scenarios "
+            "reproduces the previous source and model domain."
+        ),
+    }
+    return {
+        **review,
+        "open_reasons": {},
+        "action_execution": [
+            resolved if item is row else item for item in review["action_execution"]
+        ],
+    }
+
+
+def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
+    """Require independent detections of the current write's deletion and old value."""
+    action_id = rewrite["action_id"]
+    occurrence = _occurrence(rewrite)
+    restorations = review["effect_restorations"]
+    if (
+        not _completed_trials(review)
+        or len(restorations["rows"]) != 1
         or not any(
-            row["action_id"] == action_id
-            and (row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
-            for row in review["action_execution"]
+            row["action_id"] == action_id and _accepted(row) for row in review["action_execution"]
         )
     ):
         return None
@@ -162,22 +243,7 @@ def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
     ):
         return None
 
-    example_rows = [r for r in examples["rows"] if _occurrence(r) == occurrence]
-    property_rows = [r for r in properties["rows"] if _occurrence(r) == occurrence]
-    deletion_detected = len(example_rows) == 1 and (
-        (
-            example_rows[0]["status"] == "detected"
-            and bool(example_rows[0].get("first_failure"))
-            and not property_rows
-        )
-        or (
-            example_rows[0]["status"] in ("missed", "untested")
-            and properties["status"] == "completed"
-            and len(property_rows) == 1
-            and property_rows[0]["status"] == "detected"
-            and bool(property_rows[0].get("first_failure"))
-        )
-    )
+    deletion_detected = _deletion_detected(review, occurrence)
     restoration_detected = (
         restorations["status"] == "completed"
         and not restorations["pending"]

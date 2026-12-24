@@ -849,6 +849,25 @@ required. Existing deletion coverage is independent. Terminal and both JSON
 formats explain the addition, with `resolved_scenario_additions` recording its
 scenario IDs alongside the original source evidence.
 
+The additive proof also covers a single fresh, directly declared Action and
+its new root scenarios in the same module. Register it by name in an explicit
+root `Spec.actions` list. The action must have at least one rule in explicit
+`pre` or `effect` lists; postconditions, change rules, emissions, exploration
+guards and parameterization are outside this proof. Its uses must be confined
+to registration and the added Scenario action references. Removing the new
+action, scenarios and registrations must reproduce the complete base syntax
+and preserve the model domain. Registering a previously declared action
+or combining the addition with other edits keeps review open.
+
+Current validation must pass and complete, with an accepted execution of the
+new action. Existing example or property trials must detect deletion of
+every rule occurrence, including nested paths, with a recorded first failure.
+Missing, ambiguous, missed or unresolved evidence leaves review open.
+Inspect `review_resolution` in the existing `action_execution` row in both
+JSON formats and terminal output. Exercise acceptance or refusal cases specific to each guard
+and assert effects or branch results that distinguish the deletion variant.
+No additional solver or replay is required.
+
 Full review can also resolve a single changed integer operand of a direct
 `Set`, `Add` or `Subtract` on the same singleton field of an existing explicitly
 registered non-parameterized action. The operand must be a literal or a

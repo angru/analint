@@ -1,6 +1,7 @@
 """Full change checks combine the current verdict with source-only review."""
 
 import json
+import py_compile
 import signal
 import subprocess
 from uuid import uuid4
@@ -161,6 +162,58 @@ def test_missing_loaded_source_is_a_comparison_error(tmp_path):
     error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
     assert error["kind"] == "usage"
     assert f"Missing loaded source {rules.relative_to(tmp_path)}" in error["error"]
+
+
+@pytest.mark.parametrize(
+    "install_dir", [".venv/lib/python3.14/site-packages", ".venv/lib", "site-packages", "dist-packages"]
+)
+def test_full_review_ignores_loaded_environment_modules(tmp_path, monkeypatch, install_dir):
+    package_name = f"installed_{uuid4().hex}"
+    path, _ = baseline(tmp_path, f"import {package_name}\n" + MODEL)
+    install = tmp_path / install_dir
+    package = install / package_name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .constants import *\n")
+    (package / "constants.py").write_text("limit = 1\n")
+    monkeypatch.syspath_prepend(str(install))
+
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json"))
+    assert report["verdict"] == "PASS" and report["passed"] is True
+    assert not report["change_review"]["open_reasons"]
+    assert not report["change_review"]["source_edits"]
+
+
+def test_loaded_bytecode_without_python_source_is_a_comparison_error(tmp_path):
+    path, _ = baseline(
+        tmp_path,
+        "if True:\n    from .rules import spec\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    rules = path.with_name("rules.py")
+    bytecode = rules.with_suffix(".pyc")
+    py_compile.compile(str(rules), cfile=str(bytecode), doraise=True)
+    rules.unlink()
+
+    check(path)
+    error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
+    assert error["kind"] == "usage"
+    assert f"Cannot compare loaded source {bytecode.relative_to(tmp_path)}" in error["error"]
+
+
+def test_loaded_source_through_external_alias_is_a_comparison_error(tmp_path):
+    alias = f"linked_{uuid4().hex}"
+    path, _ = baseline(
+        tmp_path,
+        f"if True:\n    from {alias} import spec\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    (tmp_path / f"{alias}.py").symlink_to(path.with_name("rules.py"))
+
+    check(path)
+    error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
+    assert error["kind"] == "usage"
+    assert "Cannot inspect symbolic link" in error["error"]
+    assert error["error"].endswith(f"/{alias}.py")
 
 
 @pytest.mark.parametrize("rule_file", ["__init__.py", "rules.py"])

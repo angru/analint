@@ -2393,18 +2393,29 @@ def _source_pair(
         .decode()
         .strip()
     )
-    local_entries = sorted(
-        {
-            file.relative_to(root)
-            for file in additional_entries
-            if file.suffix == ".py" and file.is_relative_to(entry.parent)
-        }
-    )
+    local_entries = set()
+    environment_dirs = {".venv", "site-packages", "dist-packages"}
+    for file in additional_entries:
+        resolved = file.resolve()
+        if not (file.is_relative_to(entry.parent) or resolved.is_relative_to(entry.parent)):
+            continue
+        # A project-local environment can appear in the loader's module list.
+        if resolved.is_relative_to(root) and environment_dirs.intersection(
+            resolved.relative_to(root).parts
+        ):
+            continue
+        if file != resolved:
+            raise ValueError(f"Cannot inspect symbolic link {file}")
+        local = file.relative_to(root)
+        if local.suffix != ".py":
+            raise ValueError(f"Cannot compare loaded source {local}: expected a .py file")
+        local_entries.add(local)
+    supplemental = sorted(local_entries)
     before = _snapshot(
-        root, relative, commit, track_source=track_source, additional_entries=local_entries
+        root, relative, commit, track_source=track_source, additional_entries=supplemental
     )
     after = _snapshot(
-        root, relative, None, track_source=track_source, additional_entries=local_entries
+        root, relative, None, track_source=track_source, additional_entries=supplemental
     )
     return root, relative, commit, before, after
 

@@ -483,10 +483,12 @@ Python. It requires `--base` and is incompatible with `--only`/`--check`,
 Full review follows top-level local imports and package initializers in each
 revision. It also compares local Python sources already loaded by the current
 check, including imports inside conditionals or functions, against their Git
-versions where present. A missing or unreadable loaded source is a comparison
-error. The inventory covers top-level declarations within the spec directory.
-Historical imports hidden behind runtime control flow can still be missed if
-the current check did not load those modules.
+versions where present. This extra coverage excludes modules in `.venv`,
+`site-packages` and `dist-packages`. Full review reports a comparison error if
+a loaded local module lacks a readable regular `.py` file. The inventory
+covers top-level declarations within the spec directory. Historical imports
+hidden behind runtime control flow can still be missed if the current check did
+not load those modules.
 
 The `change_review` section in full and compact JSON contains the [impact](#impact)
 inventory, changed source modules and `open_reasons`. Both firing-note groups

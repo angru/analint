@@ -1471,9 +1471,13 @@ of lists after construction, or runtime membership. It does not gate
 validation verdicts.
 
 The comparison covers simple top-level assignments, classes and functions in the
-entry and its explicit local imports below the entry directory. Each name
-unpacked from a tuple or list tracks the entire right-hand side. It follows
-aliases and can include newly imported untracked modules.
+entry, its explicit local imports and the implicit package initializers
+(`__init__.py`) at or below the entry directory. It includes intermediate
+packages in dotted imports and follows the initializers' own local imports.
+Reachability and file existence are determined separately in the Git revision
+and working tree. Each name unpacked from a tuple or list tracks the entire
+right-hand side. The comparison follows aliases and can include newly imported
+untracked modules.
 
 For a package with `book/__init__.py` and `book/spec.py`, use
 `from .orders import orders`. Version 0.11.0 also follows

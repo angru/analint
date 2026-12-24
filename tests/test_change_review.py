@@ -3216,3 +3216,209 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
                 if stop == "occurrence"
                 else "action:approve (joint guard deletions)"
             )
+
+
+@pytest.mark.parametrize("with_solver", [False, True])
+def test_compare_restored_last_guard_without_deletion_misses(tmp_path, monkeypatch, with_solver):
+    from analint import deletion_comparison, restoration_comparison
+
+    def unexpected():
+        pytest.fail("No deletion comparison should load the solver")
+
+    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected)
+    if with_solver:
+        pytest.importorskip("z3")
+    else:
+        monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    path, _ = baseline(tmp_path, MODEL + '\nraise RuntimeError("Historical source executed")\n')
+    path.write_text(NO_GUARD)
+    result = validate(path, base="HEAD", full=True, fast=False)
+    review = result.change_review
+    (raw,) = review["guard_restorations"]["rows"]
+    assert raw["status"] == raw["example_status"] == "missed"
+    assert raw["property_status"] == "passed" and raw["after"] is None
+    assert raw["before"]["expression"] == "Approval.eligible"
+    assert not review["rule_deletions"]["missed"] and not review["deletion_comparison"]["rows"]
+    assert review["open_reasons"]["changed_action_rules"] and result.verdict == "INCONCLUSIVE"
+    decision = {"component": "pre", "row_index": 0, "action_id": "approve"}
+    decision.update(
+        {"status": "current_only", "never_accepted": False}
+        if with_solver
+        else {"status": "unknown", "reason": "Optional Z3 solver is unavailable"}
+    )
+    comparison = {"status": "completed", "rows": [decision], "pending": 0}
+    assert review["restoration_comparison"] == comparison
+    for args in ((), ("--compact",)):
+        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
+        assert report["change_review"]["restoration_comparison"] == comparison
+        assert report["change_review"]["guard_restorations"] == review["guard_restorations"]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "approve pre[0] (spec.py:approve, base line 8)" in terminal
+    assert ("current only" if with_solver else "Optional Z3 solver is unavailable") in terminal
+    assert json.loads(check(path, "--base", "HEAD", "-f", "json"))["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("current", "blocked", "expected"),
+    [
+        ("Person.age >= 16", False, "current_only"),
+        ("Person.age >= 19", False, "restored_only"),
+        ("Person.age > 17", False, "same_transition"),
+        ("Person.age >= 16", True, "same_transition"),
+    ],
+)
+def test_compare_restored_threshold(tmp_path, current, blocked, expected):
+    original = AGE_MODEL
+    if blocked:
+        original = original.replace("Person.age >= 18]", "Person.age >= 18, Person.age < 0]")
+        original = original.replace(
+            "given=[Person(age=20)])", "given=[Person(age=20)], expected=Expect.FAIL)"
+        )
+    path, _ = baseline(tmp_path, original)
+    path.write_text(original.replace("Person.age >= 18", current))
+    review = validate(path, base="HEAD", full=True, fast=False).change_review
+    (decision,) = review["restoration_comparison"]["rows"]
+    assert review["guard_restorations"]["rows"][decision["row_index"]]["status"] == "missed"
+    pytest.importorskip("z3")
+    assert decision["status"] == expected
+    assert decision["never_accepted"] is blocked
+
+
+def test_compare_restored_final_effect_with_terminal_lock(tmp_path):
+    old = """
+from enum import Enum
+from analint import Action, Entity, Field, Lifecycle, Scenario, Set, Spec
+
+class Status(Enum):
+    OPEN = 1
+    CLOSED = 2
+
+class Account(Entity):
+    fee: int = Field(5, values=[5])
+    status: Status = Lifecycle(Status.OPEN, {Status.OPEN: [Status.CLOSED]}, [Status.CLOSED])
+
+charge = Action(effect=[Set(Account.fee, 5)])
+example = Scenario(action=charge, given=[Account()])
+spec = Spec(id="fee", name="Fee", entities=[Account], actions=[charge], scenarios=[example])
+"""
+    path, _ = baseline(tmp_path, old)
+    path.write_text(old.replace("Action(effect=[Set(Account.fee, 5)])", "Action()"))
+    review = validate(path, base="HEAD", full=True, fast=False).change_review
+    (raw,) = review["effect_restorations"]["rows"]
+    assert raw["status"] == "missed" and raw["after"] is None
+    (decision,) = review["restoration_comparison"]["rows"]
+    pytest.importorskip("z3")
+    # The restored effect cannot change fee, but touching Account adds the lock.
+    assert decision == {
+        "component": "effect",
+        "row_index": 0,
+        "action_id": "charge",
+        "status": "current_only",
+        "never_accepted": False,
+    }
+
+
+def test_compare_changed_effect_outputs(tmp_path):
+    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
+    path.write_text(FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7"))
+    review = validate(path, base="HEAD", full=True, fast=False).change_review
+    (decision,) = review["restoration_comparison"]["rows"]
+    assert decision["component"] == "effect"
+    assert review["effect_restorations"]["rows"][decision["row_index"]]["status"] == "missed"
+    pytest.importorskip("z3")
+    assert decision["status"] == "both_directions"
+
+
+def test_restoration_comparison_skips_detected_rows(tmp_path, monkeypatch):
+    from analint import restoration_comparison
+
+    def unexpected():
+        pytest.fail("A detected restoration should not load the solver")
+
+    monkeypatch.setattr(restoration_comparison, "_load_solver", unexpected)
+    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
+    path.write_text(
+        FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7").replace(
+            "Account.fee > 0", "Account.fee == 7"
+        )
+    )
+    review = validate(path, base="HEAD", full=True, fast=False).change_review
+    (raw,) = review["effect_restorations"]["rows"]
+    assert raw["status"] == "detected" and raw["first_failure"]["id"] == "example"
+    assert review["restoration_comparison"] == {"status": "completed", "rows": [], "pending": 0}
+
+
+@pytest.mark.parametrize("stop", ["none", "local", "deadline"])
+def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, stop):
+    from analint import restoration_comparison
+    from analint.validator.run_budget import current_budget, run_bounded
+
+    if stop == "deadline" and not hasattr(signal, "setitimer"):
+        pytest.skip("POSIX timers")
+    old = NAMED_AGE_MODEL.replace(
+        "eligible = Person.age >= 18", "eligible = And(Person.allowed, Person.age >= 18)"
+    ).replace("pre=[eligible]", "pre=[eligible, eligible]")
+    old = old.replace(
+        "spec = Spec",
+        "review = Action(pre=[eligible, Person.age >= 20])\n"
+        "other = Scenario(action=review, given=[Person(age=20)])\nspec = Spec",
+    ).replace(
+        "actions=[approve], scenarios=[adult, child]",
+        "actions=[approve, review], scenarios=[adult, child, other]",
+    )
+    path, _ = baseline(tmp_path, old)
+    path.write_text(old.replace(">= 18", ">= 16"))
+    calls = []
+
+    def compare(spec, roots, trial, deadline):
+        calls.append((trial.action.id, trial.index, trial.path, deadline))
+        assert trial.variant.pre[trial.index].exprs[1].right == 18
+        assert trial.action.pre[trial.index].exprs[1].right == 16
+        if trial.action.id == "approve" and trial.index == 1:
+            if stop == "deadline":
+                assert deadline == current_budget.get().until
+                current_budget.get().expired = True
+            if stop in ("deadline", "local"):
+                raise TimeoutError
+        return {
+            "status": "current_only" if trial.action.id == "approve" else "same_transition",
+            "never_accepted": False,
+        }
+
+    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: compare)
+
+    def run():
+        return validate(path, base="HEAD", full=True, fast=False)
+
+    result = run_bounded(run, 4, None) if stop == "deadline" else run()
+    review = result.change_review
+    raw = review["guard_restorations"]["rows"]
+    assert [(row["action_id"], row["before"]["index"], row["before"]["path"]) for row in raw] == [
+        ("approve", 0, "exprs.1"),
+        ("approve", 1, "exprs.1"),
+        ("review", 0, "exprs.1"),
+    ]
+    assert all(row["status"] == "missed" for row in raw)
+    expected_calls = [("approve", 0, "exprs.1"), ("approve", 1, "exprs.1")]
+    if stop != "deadline":
+        expected_calls.append(("review", 0, "exprs.1"))
+    assert [call[:3] for call in calls] == expected_calls
+    assert calls[0][3] == calls[1][3]
+    comparison = review["restoration_comparison"]
+    rows = comparison["rows"]
+    assert [(row["component"], row["row_index"], row["action_id"]) for row in rows] == [
+        ("pre", index, source["action_id"]) for index, source in enumerate(raw)
+    ]
+    assert [row["status"] for row in rows] == {
+        "none": ["current_only", "current_only", "same_transition"],
+        "local": ["current_only", "unknown", "same_transition"],
+        "deadline": ["current_only", "pending", "pending"],
+    }[stop]
+    if stop == "deadline":
+        assert comparison["pending"] == 2 and comparison["status"] == "interrupted"
+        assert result.interruption["stage"] == "restoration_comparison"
+        assert result.interruption["location"] == "action:approve pre restoration row 1"
+    else:
+        assert comparison["pending"] == 0 and not result.interruption
+        if stop == "local":
+            assert "time limit" in rows[1]["reason"]

@@ -507,6 +507,7 @@ def _validate_prepared(
         )
         from analint.property_trials import replay_property_trials
         from analint.reporter.rule_deletions import report_rule_deletions
+        from analint.restoration_comparison import compare_restorations
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
         report_rule_deletions(prepared.change_review)
@@ -516,6 +517,7 @@ def _validate_prepared(
                 spec, result, part, trials, max_states=max_states, sliced=sliced, fast=portfolio
             )
         compare_deletions(spec, prepared.change_review)
+        compare_restorations(spec, prepared.change_review, prepared.restoration_trials)
     return result
 
 

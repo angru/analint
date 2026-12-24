@@ -516,11 +516,14 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
         sides = [
             f"{item['expression']} (line {item['line']}"
             + (f", {component}[{item['index']}]" if "index" in item else "")
+            + (f".{item['path']}" if "path" in item else "")
             + ")"
             if item
             else "absent"
             for item in (before, after)
         ]
+        if after is None and (path := row.get("target_path")):
+            sides[1] += f" (insert at {component}[{row['target_index']}].{path})"
         if component == "effect" and row["status"] == "unavailable":
             if before is None:
                 sides[0] = "unknown"

@@ -15,6 +15,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
+import analint
 from analint import (
     And,
     Enabled,
@@ -31,6 +32,7 @@ from analint.impact import (
     _MEMBERSHIP_KINDS,
     _action_items,
     _composed_membership,
+    _declared_names,
     _evidence,
     _named_call,
     _reads,
@@ -1100,6 +1102,152 @@ def _fresh_use(source: _SourceRestorations, module: str, assignment: ast.Assign)
     return uses[0] if len(uses) == 1 else None
 
 
+def _namespace_independent(source: _SourceRestorations) -> bool:
+    """Admit a closed subset without dynamic namespace access in any compared file."""
+    # Exact substitution establishes the same syntax in the base, apart from
+    # the fresh binding. Only admit capabilities from inspected local sources
+    # or the declarative API, and never arbitrary attribute/call expressions.
+    snapshot = source.after
+    external = {f"analint.{name}" for name in analint.__all__ if not name.startswith("_")}
+    external.update({"analint.models.action.Action", "enum.Enum", "enum.StrEnum"})
+    bases = {"analint.Entity", "analint.Event", "enum.Enum", "enum.StrEnum"}
+    scalars = {"bool", "int", "float", "str"}
+    modules = {"analint", "enum", *snapshot.module_nodes}
+    local = snapshot.definitions
+    imports_allowed = external | modules | local.keys() | {"__future__.annotations"}
+    calls = (
+        external
+        | scalars
+        | {
+            key
+            for key, decl in local.items()
+            if isinstance(decl.node, (ast.ClassDef, ast.FunctionDef))
+        }
+    )
+    fields = {
+        key: {name for stmt in decl.node.body for name in _declared_names(stmt)}
+        for key, decl in local.items()
+        if isinstance(decl.node, ast.ClassDef)
+    }
+    fields["analint.Expect"] = {"PASS", "FAIL"}
+    imports_by_file = {key.rpartition(":")[0]: decl.imports for key, decl in local.items()}
+    for file, tree in snapshot.module_nodes.items():
+        imports = snapshot.external_imports[file] | imports_by_file.get(file, {})
+        counts = source.writes[1][file]
+        names = set(counts) | scalars
+        # A read before a local definition could otherwise fall through to a builtin.
+        if any(count != 1 for count in counts.values()) or counts.keys() & vars(builtins).keys():
+            return False
+
+        def origin(node: ast.expr, file: str = file, imports: dict[str, str] = imports) -> str:
+            name, dot, member = _dotted_name(node).partition(".")
+            target = imports.get(name, name if name in scalars else f"{file}:{name}")
+            if not dot:
+                return target
+            if target in modules:
+                return (
+                    f"{target}:{member}"
+                    if target in snapshot.module_nodes
+                    else f"{target}.{member}"
+                )
+            return ""
+
+        for stmt in tree.body:
+            locals_ = set()
+            match stmt:
+                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                    if any(
+                        a.name.startswith("__")
+                        or (a.asname or a.name).startswith("__")
+                        or imports.get(a.asname or a.name) not in imports_allowed
+                        for a in aliases
+                    ):
+                        return False
+                    continue
+                case ast.ClassDef(name=name, bases=[base]) if (
+                    origin(base) in bases
+                    and not stmt.decorator_list
+                    and not stmt.keywords
+                    and not stmt.type_params
+                    and not name.startswith("__")
+                ):
+                    locals_ = fields[f"{file}:{name}"]
+                    if not all(
+                        isinstance(s, (ast.Assign, ast.AnnAssign, ast.Pass)) for s in stmt.body
+                    ):
+                        return False
+                    if any(n.startswith("_") for n in locals_):
+                        return False
+                case ast.FunctionDef(name=name, body=[ast.Return()]) if (
+                    not stmt.decorator_list and not stmt.type_params and not name.startswith("__")
+                ):
+                    locals_ = {n.arg for n in ast.walk(stmt.args) if isinstance(n, ast.arg)}
+                    # Defaults and annotations are evaluated outside the helper's parameters.
+                    if any(
+                        isinstance(n, ast.Name) and n.id not in names
+                        for expr in (stmt.args, stmt.returns)
+                        if expr is not None
+                        for n in ast.walk(expr)
+                    ):
+                        return False
+                case ast.Assign() | ast.AnnAssign() | ast.Expr(value=ast.Constant()) | ast.Pass():
+                    pass
+                case _:
+                    return False
+            if locals_ & names or any(n.startswith("__") for n in locals_):
+                return False
+            visible = names | locals_ if isinstance(stmt, ast.FunctionDef) else names
+            for node in ast.walk(stmt):
+                match node:
+                    case ast.Name(id=name, ctx=ctx) if not name.startswith("__") and (
+                        name in visible or (isinstance(ctx, ast.Store) and name in locals_)
+                    ):
+                        pass
+                    case ast.Attribute(value=value, attr=attr) if not attr.startswith("_") and (
+                        origin(node) in external | local.keys()
+                        or attr in fields.get(origin(value), ())
+                    ):
+                        pass
+                    case ast.Call(func=func) if origin(func) in calls:
+                        pass
+                    case (
+                        ast.Assign(targets=[ast.Name()])
+                        | ast.AnnAssign(target=ast.Name(), annotation=ast.Name() | ast.Attribute())
+                    ):
+                        pass
+                    case (
+                        ast.ClassDef()
+                        | ast.FunctionDef()
+                        | ast.Return()
+                        | ast.arguments()
+                        | ast.arg()
+                        | ast.Expr()
+                        | ast.Pass()
+                        | ast.Constant()
+                        | ast.List()
+                        | ast.Tuple()
+                        | ast.Dict()
+                        | ast.Set()
+                        | ast.Compare()
+                        | ast.BinOp()
+                        | ast.UnaryOp()
+                        | ast.IfExp()
+                        | ast.BoolOp()
+                        | ast.JoinedStr()
+                        | ast.FormattedValue()
+                        | ast.operator()
+                        | ast.cmpop()
+                        | ast.unaryop()
+                        | ast.boolop()
+                        | ast.expr_context()
+                        | ast.keyword()
+                    ):
+                        pass
+                    case _:
+                        return False
+    return True
+
+
 def exact_name_extraction(
     source: _SourceRestorations, review: dict, action_ids: list[str]
 ) -> dict | None:
@@ -1122,8 +1270,12 @@ def exact_name_extraction(
     if position == len(body) or body[position] is not after.definitions[key].node:
         return None
     use = _fresh_use(source, module, assignment)
-    if use is None or not _identical_substitution(
-        before, after, module, use, assignment.value, assignment=assignment
+    if (
+        use is None
+        or not _identical_substitution(
+            before, after, module, use, assignment.value, assignment=assignment
+        )
+        or not _namespace_independent(source)
     ):
         return None
     try:

@@ -161,6 +161,20 @@ CASES = [
         "PASS",
     ),
     Case(
+        "named-card-count",
+        "taskboard",
+        (
+            (
+                "actions.py",
+                "create_card = Action(",
+                "CARDS_PER_CREATION = 1\ncreate_card = Action(",
+            ),
+            ("actions.py", "Add(Board.card_count, 1)", "Add(Board.card_count, CARDS_PER_CREATION)"),
+        ),
+        ("PASS", "PASS"),
+        "PASS",
+    ),
+    Case(
         "remove-move-guard",
         "taskboard",
         (REMOVE_MOVE_GUARD,),

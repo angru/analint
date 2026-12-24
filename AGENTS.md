@@ -653,6 +653,14 @@ in explicit `pre` lists and integer literal operands of `Set`, `Add` or
 `Subtract`. Verify `resolved_name_extraction` and the retained source evidence.
 The complete compared syntax must agree after substitution, with matching
 loaded bindings and no opaque registration or supplemental source uncertainty.
+Every compared module must stay within the namespace-independent declarative
+subset: direct local and supported Analint, enum and future imports, scalar
+builtins, plain entity, event and enum classes, and single-return helpers.
+Require unique module bindings with no builtin shadowing. Calls must directly
+name approved constructors or helpers, and attributes
+must name known module declarations or class members. Reject reflective reads,
+dynamic calls and unsupported syntax even in unchanged modules. Retain the
+fresh-name occurrence checks as well.
 Existing missed deletions do not block this identity proof. Current validation
 and interruption still control the verdict.
 

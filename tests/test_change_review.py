@@ -4,6 +4,7 @@ import json
 import py_compile
 import signal
 import subprocess
+import sys
 from uuid import uuid4
 
 import pytest
@@ -2367,6 +2368,77 @@ def test_exact_name_extraction_keyword_operand(tmp_path):
         == "Add(field=Item.stock, amount=amount)"
     )
     assert not review["open_reasons"]
+
+
+@pytest.mark.parametrize("expression", ["1", "Item.stock > 0"])
+@pytest.mark.parametrize(
+    ("helper", "condition", "suffix", "files"),
+    [
+        ("", "'extr' + 'acted' in globals()", "", None),
+        ("def seen():\n    return 'extr' + 'acted' in globals()\n", "seen()", "", None),
+        ("namespace = globals\n", "'extr' + 'acted' in namespace()", "", None),
+        (
+            "def seen():\n    return 'extr' + 'acted' in '{0.__globals__}'.format(seen)\n",
+            "seen()",
+            "",
+            None,
+        ),
+        ("", "'extr' + 'acted' in globals()", "\ndef globals():\n    return {}\n", None),
+        (
+            "from .checks import seen\n",
+            "seen()",
+            "",
+            {
+                "__init__.py": "",
+                "checks.py": "import sys\ndef seen():\n"
+                "    return 'extr' + 'acted' in vars(sys.modules[__package__ + '.spec'])\n",
+            },
+        ),
+    ],
+    ids=["direct", "helper", "alias", "format", "late-shadow", "imported-helper"],
+)
+def test_name_extraction_indirect_namespace_read(
+    tmp_path, expression, helper, condition, suffix, files
+):
+    source = EXTRACTION_MODEL.replace("example = Scenario", helper + "example = Scenario").replace(
+        "then=[Item.stock >= 0]", f"then=[Item.stock >= 0] if {condition} else [Item.stock == 9]"
+    )
+    source += suffix
+    path, _ = baseline(tmp_path, source, package_files=files)
+    current = extract_name(source, expression)
+    # Both original models pass, but removing the deduction exposes a lost check.
+    for model, code in ((source, 1), (current, 0)):
+        mutant = model.replace("effect=[Subtract(Item.stock, 1)]", "effect=[]").replace(
+            "effect=[Subtract(Item.stock, extracted)]", "effect=[]"
+        )
+        assert mutant != model
+        for text, expected in ((model, 0), (mutant, code)):
+            path.write_text(text)
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "from analint.cli import app; app()",
+                    "check",
+                    str(path),
+                    "-f",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            assert run.returncode == expected, (run.stdout, run.stderr)
+            ordinary = json.loads(run.stdout)
+            assert ordinary["verdict"] == ("FAIL" if expected else "PASS")
+            assert ordinary["scenarios"][0]["passed"] is (expected == 0)
+    path.write_text(current)
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    review = report["change_review"]
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert review["open_reasons"]["source_edits"]
+    assert not any(key.startswith("resolved_") for key in review)
 
 
 DESCRIPTION_MODEL = EXTRACTION_MODEL.replace(

@@ -253,8 +253,14 @@ Full review can resolve one exact extraction into a fresh, single-use name
 immediately before a registered action. This covers simple guards in an explicit
 `pre` list and integer literal operands of `Set`, `Add` or `Subtract`. Inspect
 `resolved_name_extraction` for the occurrence and source evidence. All compared
-syntax must agree after substitution, and current validation must pass and
-complete. Existing missed deletions remain visible.
+syntax must agree after substitution. Each compared module must use direct local
+or supported Analint, enum and future imports, scalar builtins, plain entity,
+event and enum classes, and simple single-return helpers. Module bindings must
+be unique and cannot shadow builtins. Calls must directly
+name supported constructors or helpers, and attributes must name known module
+declarations or class members. Reflective reads, dynamic calls and unsupported
+syntax leave review open even in unchanged modules. Current validation must pass
+and complete. Existing missed deletions remain visible.
 
 The same proof can resolve an isolated edit between two explicit literal
 strings in a directly registered, non-parameterized Action's `description`.

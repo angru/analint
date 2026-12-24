@@ -72,10 +72,10 @@ def _joint_variant(action: Action, rows: list[dict], deadline: float) -> Action:
 
 
 def compare_deletions(spec: Spec, review: dict) -> None:
-    """Stream finished decisions before publishing the ordered report."""
-    section: dict = {"rows": [], "groups": []}
-    review["deletion_comparison"] = section
-    misses = review["rule_deletions"]["missed"]
+    """Record each completed comparison on its occurrence."""
+    inventory = review["rule_deletions"]
+    misses = inventory["missed"]
+    groups = inventory.setdefault("groups", [])
     if misses:
         _focus("deletion comparison setup")
         solver = _load_solver()
@@ -119,10 +119,9 @@ def compare_deletions(spec: Spec, review: dict) -> None:
                     except (Unsupported, TimeoutError) as exc:
                         outcome = _unknown(exc)
                 _focus(location)
-                decided = {**row, **outcome}
-                section["rows"].append(decided)
+                row["comparison"] = outcome
                 if part == "pre" and outcome["status"] == "same_transition":
-                    equal_guards.append(decided)
+                    equal_guards.append(row)
             if comparison is not None and len(equal_guards) >= 2:
                 location = f"action:{action_id} (joint guard deletions)"
                 _focus(location)
@@ -132,59 +131,51 @@ def compare_deletions(spec: Spec, review: dict) -> None:
                 except (Unsupported, TimeoutError) as exc:
                     outcome = _unknown(exc)
                 _focus(location)
-                section["groups"].append({"action_id": action_id, **outcome})
+                groups.append(_group(action_id, equal_guards, outcome))
     finish_deletion_comparison(review)
 
 
-def finish_deletion_comparison(review: dict) -> None:
-    """Rebuild the public view from finished comparisons, including on interruption."""
-    section = review.get("deletion_comparison", {})
-    decided = {
-        _occurrence(row): row for row in section.get("rows", []) if row["status"] != "pending"
+def _group(action_id: str, members: list[dict], outcome: dict) -> dict:
+    return {
+        "action_id": action_id,
+        **outcome,
+        "members": [
+            {key: member[key] for key in ("index", "path") if key in member} for member in members
+        ],
     }
-    rows = [
-        {**decided.get(_occurrence(row), {**row, "status": "pending"})}
-        for row in review["rule_deletions"]["missed"]
-    ]
-    groups = {g["action_id"]: g for g in section.get("groups", []) if g["status"] != "pending"}
+
+
+def finish_deletion_comparison(review: dict) -> None:
+    """Derive pending work and guidance from the recorded outcomes."""
+    inventory = review["rule_deletions"]
+    rows = inventory["missed"]
+    joint = inventory.setdefault("groups", [])
+    groups = {group["action_id"]: group for group in joint}
     equal_guards: dict[str, list[dict]] = {}
     pending_guards = set()
     for row in rows:
+        status = row.setdefault("comparison", {"status": "pending"})["status"]
         if row["component"] == "pre":
-            if row["status"] == "same_transition":
+            if status == "same_transition":
                 equal_guards.setdefault(row["action_id"], []).append(row)
-            elif row["status"] == "pending":
+            elif status == "pending":
                 pending_guards.add(row["action_id"])
-    joint = []
     for action_id, members in equal_guards.items():
         if len(members) >= 2:
-            group = groups.get(action_id, {"action_id": action_id, "status": "pending"})
-            joint.append(
-                {
-                    **group,
-                    "members": [
-                        {key: member[key] for key in ("index", "path") if key in member}
-                        for member in members
-                    ],
-                }
-            )
+            if action_id not in groups:
+                group = _group(action_id, members, {"status": "pending"})
+                joint.append(group)
+                groups[action_id] = group
             for member in members:
                 member["group"] = action_id
     for row in rows:
         action_id = row["action_id"]
-        row["actionable"] = row["status"] != "same_transition" or (
+        row["actionable"] = row["comparison"]["status"] != "same_transition" or (
             row["component"] == "pre"
             and (
                 action_id in pending_guards
-                or ("group" in row and groups.get(action_id, {}).get("status") != "same_transition")
+                or ("group" in row and groups[action_id]["status"] != "same_transition")
             )
         )
-    pending = sum(row["status"] == "pending" for row in rows)
-    pending_groups = sum(group["status"] == "pending" for group in joint)
-    review["deletion_comparison"] = {
-        "status": "interrupted" if pending or pending_groups else "completed",
-        "rows": rows,
-        "groups": joint,
-        "pending": pending,
-        "pending_groups": pending_groups,
-    }
+    inventory["pending_comparisons"] = sum(row["comparison"]["status"] == "pending" for row in rows)
+    inventory["pending_groups"] = sum(group["status"] == "pending" for group in joint)

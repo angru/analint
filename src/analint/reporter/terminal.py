@@ -517,7 +517,9 @@ def _deletion_location(row: dict) -> str:
 
 def _print_restorations(report: dict, label: str, component: str) -> None:
     console.print(
-        f"  {label} restorations ({len(report['rows'])}, {report['pending']} pending)", markup=False
+        f"  {label} restorations ({len(report['rows'])}, {report['pending']} pending, "
+        f"{report['pending_comparisons']} comparisons pending)",
+        markup=False,
     )
     for row in report["rows"]:
         before, after = row["before"], row["after"]
@@ -554,37 +556,17 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
             detail += f"; {row['reason']}"
         if row.get("review_resolution"):
             detail += f"; {row['review_resolution']}"
+        if comparison := row.get("comparison"):
+            detail += f"; comparison: {comparison['status'].replace('_', ' ')}"
+            if comparison.get("never_accepted"):
+                detail += ", current action never accepted"
+            if reason := comparison.get("reason"):
+                detail += f" ({reason})"
         console.print(f"    {detail}", markup=False)
-
-
-def _print_restoration_comparison(review: dict) -> None:
-    from analint.guard_restorations import RESTORATION_SECTIONS
-
-    comparison = review["restoration_comparison"]
-    rows = comparison["rows"]
-    if not rows:
-        return
-    console.print(
-        f"  Missed restoration comparisons ({len(rows)}, {comparison['pending']} pending)"
-    )
-    for row in rows:
-        component = row["component"]
-        rule = review[RESTORATION_SECTIONS[component]]["rows"][row["row_index"]]
-        before = rule["before"]
-        location = f"{row['action_id']} {component}[{before['index']}]"
-        if path := before.get("path"):
-            location += f".{path}"
-        status = row["status"].replace("_", " ")
-        if row.get("never_accepted"):
-            status += ", current action never accepted"
-        if reason := row.get("reason"):
-            status += f" ({reason})"
-        source = rule.get("definition_key", rule["source"]["id"])
+    if any("comparison" in row for row in report["rows"]):
         console.print(
-            f"    {location} ({source}, base line {before['line']}) — {status}",
-            markup=False,
+            "    Directions refer to legal input/output pairs for one restoration at a time."
         )
-    console.print("    Directions refer to legal input/output pairs for one restoration at a time.")
 
 
 def _print_change_review(review: dict) -> None:
@@ -721,13 +703,12 @@ def _print_change_review(review: dict) -> None:
     if reason := properties.get("reason"):
         console.print(f"    {reason}", markup=False)
     inventory = review["rule_deletions"]
-    comparison = review["deletion_comparison"]
     console.print(f"  Rule deletion inventory: {inventory['status']}", markup=False)
     console.print(
         f"    {len(inventory['missed'])} individual deletions missed by all applicable checks"
     )
-    groups = {group["action_id"]: group for group in comparison["groups"]}
-    actionable = [row for row in comparison["rows"] if row["actionable"]]
+    groups = {group["action_id"]: group for group in inventory["groups"]}
+    actionable = [row for row in inventory["missed"] if row["actionable"]]
     for rows, label in (
         (actionable, "Actionable deletions"),
         (inventory["unresolved"], "Unresolved deletions"),
@@ -748,11 +729,12 @@ def _print_change_review(review: dict) -> None:
                 if row["property_status"] == "no_obligations"
                 else f"properties {row['property_status']}"
             )
-            status = row.get("status")
+            comparison = row.get("comparison", {})
+            status = comparison.get("status")
             notes = [example_note, property_note]
             if status:
                 status_note = status.replace("_", " ")
-                if reason := row.get("reason"):
+                if reason := comparison.get("reason"):
                     status_note += f": {reason}"
                 notes.insert(0, status_note)
             if group := groups.get(row.get("group")):
@@ -773,12 +755,12 @@ def _print_change_review(review: dict) -> None:
         )
     console.print(
         f"    Proven equal and cleared from the actionable list: "
-        f"{len(comparison['rows']) - len(actionable)}"
+        f"{len(inventory['missed']) - len(actionable)}"
     )
-    if comparison["pending"] or comparison["pending_groups"]:
+    if inventory["pending_comparisons"] or inventory["pending_groups"]:
         console.print(
-            f"    Unfinished comparisons: {comparison['pending']} individual, "
-            f"{comparison['pending_groups']} joint"
+            f"    Unfinished comparisons: {inventory['pending_comparisons']} individual, "
+            f"{inventory['pending_groups']} joint"
         )
     console.print(
         "    Equality covers accepted transitions on complete legal inputs. "
@@ -786,7 +768,6 @@ def _print_change_review(review: dict) -> None:
     )
     _print_restorations(review["guard_restorations"], "Guard", "pre")
     _print_restorations(review["effect_restorations"], "Effect", "effect")
-    _print_restoration_comparison(review)
     console.print("  See change_review in -f json for all review evidence.")
 
 

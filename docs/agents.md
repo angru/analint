@@ -109,7 +109,10 @@ Follow `change_review.open_reasons` to the evidence that needs review.
   Retained named guards and direct named integer effect operands can have
   restoration rows even when the action expression is unchanged. Check each
   occurrence's definition and failure evidence.
-  Use `deletion_comparison` and `restoration_comparison` to prioritize misses.
+  Use each missed row's `comparison` to prioritize misses, along with
+  `rule_deletions.groups` for joint guard evidence. Check
+  `pending_comparisons` in each inventory and `rule_deletions.pending_groups`
+  independently of replay completion.
 - Read `action_execution` for accepted and refused examples and exact
   property firings or misses. Report action IDs and root sets from both
   `never_fired` and `never_fired_outside_scope`, including gaps on unchanged

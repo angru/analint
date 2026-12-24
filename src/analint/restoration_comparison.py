@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -15,7 +14,7 @@ from analint.validator.explorer import build_canonical_initials
 from analint.validator.run_budget import bounded_deadline, current_budget
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from analint.example_trials import Trial
     from analint.models.root import Spec
@@ -31,17 +30,6 @@ def _load_solver() -> Callable[[Spec, list[dict], Trial, float], dict] | None:
     return compare_restoration
 
 
-def _misses(review: dict) -> Iterator[dict]:
-    for component, section in RESTORATION_SECTIONS.items():
-        for index, row in enumerate(review[section]["rows"]):
-            if row["status"] == "missed":
-                yield {
-                    "component": component,
-                    "row_index": index,
-                    "action_id": row["action_id"],
-                }
-
-
 def _focus(location: str) -> None:
     if (timer := current_budget.get()) is not None:
         timer.stage = "restoration_comparison"
@@ -50,10 +38,15 @@ def _focus(location: str) -> None:
         timer.poll()
 
 
+def _misses(review: dict) -> Iterator[tuple[str, int, dict]]:
+    for component, section in RESTORATION_SECTIONS.items():
+        for index, row in enumerate(review[section]["rows"]):
+            if row["status"] == "missed":
+                yield component, index, row
+
+
 def compare_restorations(spec: Spec, review: dict, trials: dict[str, dict[int, Trial]]) -> None:
     timer = current_budget.get()
-    rows: list[dict] = []
-    review["restoration_comparison"] = {"rows": rows}
     misses = list(_misses(review))
     if misses:
         _focus("restoration comparison setup")
@@ -62,14 +55,13 @@ def compare_restorations(spec: Spec, review: dict, trials: dict[str, dict[int, T
         if solver is not None:
             roots, error = build_canonical_initials(spec.model_copy(update={"explore_states": []}))
 
-        candidates: dict[str, list[dict]] = {}
-        for row in misses:
-            candidates.setdefault(row["action_id"], []).append(row)
+        candidates: dict[str, list[tuple[str, int, dict]]] = {}
+        for component, index, row in misses:
+            candidates.setdefault(row["action_id"], []).append((component, index, row))
         for action_rows in candidates.values():
             deadline = bounded_deadline(monotonic() + 5)
             assert deadline is not None
-            for row in action_rows:
-                component, index = row["component"], row["row_index"]
+            for component, index, row in action_rows:
                 trial = trials.get(component, {}).get(index)
                 _focus(f"action:{row['action_id']} {component} restoration row {index}")
                 try:
@@ -83,7 +75,7 @@ def compare_restorations(spec: Spec, review: dict, trials: dict[str, dict[int, T
                     if timer is not None:
                         timer.poll()
                     outcome = _unknown(exc)
-                rows.append({**row, **outcome})
+                row["comparison"] = outcome
                 if timer is not None:
                     timer.poll()
     finish_restoration_comparison(review)
@@ -91,20 +83,13 @@ def compare_restorations(spec: Spec, review: dict, trials: dict[str, dict[int, T
 
 def finish_restoration_comparison(review: dict) -> None:
     """Keep completed decisions and show which eligible misses remain pending."""
-    decided = {
-        (row["component"], row["row_index"]): row
-        for row in review.get("restoration_comparison", {}).get("rows", [])
-    }
-    rows = [
-        decided.get((row["component"], row["row_index"]), {**row, "status": "pending"})
-        for row in _misses(review)
-    ]
-    pending = sum(row["status"] == "pending" for row in rows)
-    review["restoration_comparison"] = {
-        "status": "interrupted" if pending else "completed",
-        "rows": rows,
-        "pending": pending,
-    }
+    for section in RESTORATION_SECTIONS.values():
+        report = review[section]
+        report["pending_comparisons"] = sum(
+            row.setdefault("comparison", {"status": "pending"})["status"] == "pending"
+            for row in report["rows"]
+            if row["status"] == "missed"
+        )
 
 
 def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
@@ -302,11 +287,11 @@ def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
     ):
         return None
     deletions = review["rule_deletions"]
-    comparison = review["deletion_comparison"]
     if (
         deletions["status"] != "completed"
-        or comparison["status"] != "completed"
-        or any(row["actionable"] for row in comparison["rows"])
+        or deletions["pending_comparisons"]
+        or deletions["pending_groups"]
+        or any(row["actionable"] for row in deletions["missed"])
         or not any(
             _occurrence(row) == occurrence and row["status"] == "detected"
             for stage in ("example_trials", "property_trials")
@@ -315,20 +300,19 @@ def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
     ):
         return None
     restorations = review["guard_restorations"]
-    decisions = review["restoration_comparison"]
     if (
         restorations["status"] != "completed"
         or restorations["pending"]
         or len(restorations["rows"]) != 1
         or restorations["rows"][0]["status"] != "missed"
-        or decisions["status"] != "completed"
-        or len(decisions["rows"]) != 1
+        or restorations["pending_comparisons"]
+        or any(row["status"] == "missed" for row in review["effect_restorations"]["rows"])
     ):
         return None
-    (decision,) = decisions["rows"]
+    (row,) = restorations["rows"]
+    decision = row["comparison"]
     if (
-        (decision["action_id"], decision["component"], decision["row_index"])
-        != (action_id, "pre", 0)
+        row["action_id"] != action_id
         or not (
             (decision["status"] == "same_transition" and decision.get("never_accepted") is False)
             or (decision["status"] == "unknown" and decision.get("reason") == _SOLVER_UNAVAILABLE)

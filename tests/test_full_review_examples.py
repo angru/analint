@@ -150,7 +150,6 @@ CASES = [
         ),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
     ),
     Case(
         "named-constant",
@@ -161,7 +160,6 @@ CASES = [
         ),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
     ),
     Case(
         "remove-move-guard",

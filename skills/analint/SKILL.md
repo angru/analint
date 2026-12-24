@@ -249,6 +249,13 @@ actions. When the option is unavailable, inspect the unfiltered report. For
 each gap, name the action and root set, then try a multi-step flow with the
 relevant inputs. A missing note cannot prove the changed branch ran.
 
+Full review can resolve one exact extraction into a fresh, single-use name
+immediately before a registered action. This covers simple guards in an explicit
+`pre` list and integer literal operands of `Set`, `Add` or `Subtract`. Inspect
+`resolved_name_extraction` for the occurrence and source evidence. All compared
+syntax must agree after substitution, and current validation must pass and
+complete. Existing missed deletions remain visible.
+
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
 `interruption` is present, inspect its location, attempts and pending work.

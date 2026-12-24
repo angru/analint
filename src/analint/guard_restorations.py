@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from bisect import bisect_left
 from collections import Counter
 from collections.abc import Iterator
@@ -27,6 +28,7 @@ from analint import (
 )
 from analint.example_trials import Trial, example_outcome, example_skip_reason, relevant_examples
 from analint.impact import (
+    _MEMBERSHIP_KINDS,
     _action_items,
     _composed_membership,
     _evidence,
@@ -285,14 +287,20 @@ def _local_key(snapshot: _Snapshot, key: str, spelling: str) -> str | None:
 
 class _SourceRestorations:
     def __init__(
-        self, before: _Snapshot, after: _Snapshot, spec: Spec, modules: dict[str, dict]
+        self, root: Path, before: _Snapshot, after: _Snapshot, spec: Spec, modules: list[ModuleType]
     ) -> None:
         self.before = before
         self.after = after
         self.actions = {id(action) for action in spec.actions}
         self.entities = {id(entity) for entity in spec.entities}
         self.scoped = {id(scope.entity_cls) for scope in spec.scopes}
-        self.modules = modules
+        self.modules = {}
+        for module in modules:
+            names = vars(module)
+            if filename := names.get("__file__"):
+                path = Path(filename).resolve()
+                if path.is_relative_to(root):
+                    self.modules[str(path.relative_to(root))] = names
         self.writes = [
             {file: _writes(tree) for file, tree in snapshot.module_nodes.items()}
             for snapshot in (before, after)
@@ -770,11 +778,7 @@ class _SourceRestorations:
 
 
 def prepare_restorations(
-    root: Path,
-    before: _Snapshot,
-    after: _Snapshot,
-    spec: Spec,
-    modules: list[ModuleType],
+    source: _SourceRestorations,
     changes: list[dict],
 ) -> tuple[dict[str, dict], dict[str, dict[int, Trial]]]:
     """Return evidence by section and executable trials by component and row index."""
@@ -784,18 +788,10 @@ def prepare_restorations(
         if part not in edits or row["classification"] == "added":
             continue
         if part == "effect" and row["before"] is None:
-            previous = _named_call(before, row["key"])
+            previous = _named_call(source.before, row["key"])
             if previous is not None and not _opaque_action_arguments(previous.call):
                 continue  # The old action truly omitted its effects.
         edits[part].append(row)
-    bindings = {}
-    for module in modules:
-        names = vars(module)
-        if filename := names.get("__file__"):
-            path = Path(filename).resolve()
-            if path.is_relative_to(root):
-                bindings[str(path.relative_to(root))] = names
-    source = _SourceRestorations(before, after, spec, bindings)
     named_edits = source.named_guard_edits()
     # Impact also reports reordered occurrences. A named restoration already
     # accounts for that pair, with the alignment failure as its reason.
@@ -823,6 +819,160 @@ def _literal_guard(node: ast.expr) -> bool:
             lhs, rhs = rhs, lhs
         return isinstance(lhs, ast.Attribute) and type(_literal(rhs)) in (bool, int)
     return False
+
+
+def _registered_once(snapshot: _Snapshot, key: str, *, all_members: bool = False) -> bool:
+    categories = {"actions": {"Action"}}
+    if all_members:
+        categories.update(_MEMBERSHIP_KINDS)
+    registrations = _composed_membership(snapshot, categories)
+    return (
+        registrations is not None
+        and not any(reg.opaque for reg in registrations.values())
+        and sum(key in reg.targets for reg in registrations.values()) == 1
+    )
+
+
+def _identical_substitution(
+    before: _Snapshot,
+    after: _Snapshot,
+    module: str,
+    use: ast.expr,
+    expression: ast.expr,
+    *,
+    assignment: ast.stmt | None = None,
+) -> bool:
+    # Substitute by node identity and compare the entire module, including imports.
+    copies: dict = {id(use): expression}
+    restored = deepcopy(after.module_nodes[module], copies)
+    if assignment is not None:
+        restored.body.remove(copies[id(assignment)])
+    return ast.dump(restored) == before.module_syntax[module]
+
+
+def _fresh_use(source: _SourceRestorations, module: str, assignment: ast.Assign) -> ast.Name | None:
+    target = assignment.targets[0]
+    assert isinstance(target, ast.Name)
+    name = target.id
+    if (
+        name.startswith("__")
+        or name in vars(builtins)
+        or source.writes[0][module][name]
+        or source.writes[1][module][name] != 1
+    ):
+        return None
+    uses = []
+    for tree in source.after.module_nodes.values():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.alias) and node.name == "*":
+                return None
+            if node is target or isinstance(node, ast.keyword):
+                continue
+            # Include import aliases, attribute reads, nested bindings and literal
+            # references to the name (e.g. globals()["name"]).
+            if any(
+                value == name if isinstance(value, str) else name in value
+                for _, value in ast.iter_fields(node)
+                if isinstance(value, (str, list))
+            ):
+                if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+                    return None
+                uses.append(node)
+    return uses[0] if len(uses) == 1 else None
+
+
+def exact_name_extraction(
+    source: _SourceRestorations, review: dict, action_ids: list[str]
+) -> dict | None:
+    """Prove one fresh assignment and direct guard or integer operand substitution."""
+    before, after = source.before, source.after
+    if len(review["source_edits"]) != 1 or len(review["added"]) != 1 or len(review["changed"]) != 1:
+        return None
+    (module,), (definition,), (key,) = review["source_edits"], review["added"], review["changed"]
+    if any(k.rpartition(":")[0] != module for k in (definition, key)):
+        return None
+    assignment = after.definitions[definition].node
+    if (
+        not isinstance(assignment, ast.Assign)
+        or len(assignment.targets) != 1
+        or not isinstance(assignment.targets[0], ast.Name)
+    ):
+        return None
+    body = after.module_nodes[module].body
+    position = body.index(assignment) + 1
+    if position == len(body) or body[position] is not after.definitions[key].node:
+        return None
+    use = _fresh_use(source, module, assignment)
+    if (
+        use is None
+        or not _identical_substitution(
+            before, after, module, use, assignment.value, assignment=assignment
+        )
+        or not all(
+            _registered_once(snapshot, key, all_members=True) for snapshot in (before, after)
+        )
+    ):
+        return None
+    try:
+        old_call = _action_call(before, key, "extraction")
+        new_call = _action_call(after, key, "extraction")
+        action = source._action(key, old_call, new_call, "extraction")
+        if action_ids != [action.id]:
+            return None
+        keyword = next(
+            (kw for kw in new_call.keywords if any(child is use for child in ast.walk(kw.value))),
+            None,
+        )
+        if keyword is None or keyword.arg not in ("pre", "effect"):
+            return None
+        part = keyword.arg
+        if part == "pre" and not isinstance(keyword.value, ast.List):
+            return None
+        old_arg = next(kw.value for kw in old_call.keywords if kw.arg == part)
+        old = _action_items(before, key, old_arg, part)
+        new = _action_items(after, key, keyword.value, part)
+        actual = getattr(action, part)
+        if (
+            old is None
+            or new is None
+            or type(actual) is not list
+            or len(old) != len(new)
+            or len(new) != len(actual)
+        ):
+            return None
+        index = next(
+            i for i, node in enumerate(new) if any(child is use for child in ast.walk(node))
+        )
+        node, loaded = new[index], source._read(module, use)
+        if part == "pre":
+            if node is not use:
+                return None
+            _, expected = source.simple(key, old[index], named=False)
+            matches = _same_value(expected, _normalize(loaded))
+        else:
+            factory, field, operand = source._effect_parts(after, key, node)
+            if operand is not use or type(_literal(assignment.value)) is not int:
+                return None
+            expected = source._simple_effect(before, key, old[index])
+            _, desc = source._field(key, field, "effect")
+            matches = _same_value(_literal(assignment.value), loaded) and _same_value(
+                expected, factory(desc, loaded), effect=True
+            )
+        if not matches or not _same_value(expected, actual[index], effect=part == "effect"):
+            return None
+    except _Unavailable:
+        return None
+    definition_evidence = _evidence(assignment)
+    assert definition_evidence is not None
+    return {
+        "action_id": action.id,
+        "component": part,
+        "index": index,
+        "source": {"id": key, "line": after.definitions[key].line},
+        "definition": {"id": definition, **definition_evidence},
+        "before": _evidence(old[index], index),
+        "after": _evidence(node, index),
+    }
 
 
 def equivalent_guard_rewrite(
@@ -859,14 +1009,8 @@ def equivalent_guard_rewrite(
         or not _same_value(trial.variant.pre[index], trial.action.pre[index])
     ):
         return None
-    for snapshot in (before, after):
-        registrations = _composed_membership(snapshot, {"actions": {"Action"}})
-        if (
-            registrations is None
-            or any(reg.opaque for reg in registrations.values())
-            or sum(key in reg.targets for reg in registrations.values()) != 1
-        ):
-            return None
+    if not all(_registered_once(snapshot, key) for snapshot in (before, after)):
+        return None
 
     old = _guard_list(_action_call(before, key, "guard"))
     new = _guard_list(_action_call(after, key, "guard"))
@@ -876,12 +1020,8 @@ def equivalent_guard_rewrite(
         or not all(_literal_guard(node) for node in (old[index], new[index]))
     ):
         return None
-    # Copy the whole module and substitute the one occurrence by identity.
     # source_edits already compared every other module, including added/removed ones.
-    copies: dict = {}
-    restored_module = deepcopy(after.module_nodes[module], copies)
-    copies[id(new)][index] = old[index]
-    if ast.dump(restored_module) != before.module_syntax[module]:
+    if not _identical_substitution(before, after, module, new[index], old[index]):
         return None
     return {"action_id": action_id, "component": "pre", "index": index, "source": row["source"]}
 

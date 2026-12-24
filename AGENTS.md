@@ -647,6 +647,15 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    with a larger `--deadline` on POSIX as needed. Unfinished work is
    INCONCLUSIVE unless a known failure takes precedence. Fix findings and commit.
 
+Full review can resolve one exact extraction into a fresh, single-use module
+name immediately before a directly registered action. It covers simple guards
+in explicit `pre` lists and integer literal operands of `Set`, `Add` or
+`Subtract`. Verify `resolved_name_extraction` and the retained source evidence.
+The complete compared syntax must agree after substitution, with matching
+loaded bindings and no opaque registration or supplemental source uncertainty.
+Existing missed deletions do not block this identity proof. Current validation
+and interruption still control the verdict.
+
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.
 Query logic lives in `src/analint/query.py` — plain dict-returning functions

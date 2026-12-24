@@ -2283,6 +2283,242 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
         assert review["open_reasons"]["changed_checks"]
 
 
+EXTRACTION_MODEL = """
+from analint import Action, Add, And, Entity, Reachable, Scenario, Set, Spec, Subtract
+
+class Item(Entity):
+    ready: bool = True
+    stock: int = 10
+    other: int = 10
+
+consume = Action(pre=[Item.ready, Item.stock > 0], effect=[Subtract(Item.stock, 1)])
+example = Scenario(action=consume, given=[Item()], then=[Item.stock >= 0])
+spec = Spec(id="items", name="Items", actions=[consume], scenarios=[example])
+"""
+
+
+def extract_name(source, expression, value=None):
+    prefix, action = source.split("consume = Action", 1)
+    return (
+        prefix
+        + f"extracted = {value or expression}\nconsume = Action"
+        + action.replace(expression, "extracted", 1)
+    )
+
+
+@pytest.mark.parametrize("with_solver", [False, True])
+@pytest.mark.parametrize(
+    ("constructor", "expression", "component", "index"),
+    [
+        ("Subtract", "Item.ready", "pre", 0),
+        ("Subtract", "Item.stock > 0", "pre", 1),
+        ("Subtract", "1", "effect", 0),
+        ("Set", "1", "effect", 0),
+        ("Add", "1", "effect", 0),
+    ],
+)
+def test_exact_name_extraction(
+    tmp_path, monkeypatch, with_solver, constructor, expression, component, index
+):
+    from analint import deletion_comparison, restoration_comparison
+
+    if with_solver:
+        pytest.importorskip("z3")
+    else:
+        for module in (deletion_comparison, restoration_comparison):
+            monkeypatch.setattr(module, "_load_solver", lambda: None)
+    source = EXTRACTION_MODEL.replace("Subtract(Item.stock, 1)", f"{constructor}(Item.stock, 1)")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(extract_name(source, expression))
+    args = ("--base", "HEAD", "--full")
+    result = validate(path, base="HEAD", full=True, fast=False)
+    assert result.verdict == "PASS"
+    review = result.change_review
+    assert review["rule_deletions"]["missed"]  # Existing gaps do not invalidate identity.
+    assert not review["open_reasons"]
+    resolution = review["resolved_name_extraction"]
+    assert (resolution["action_id"], resolution["component"], resolution["index"]) == (
+        "consume",
+        component,
+        index,
+    )
+    assert resolution["definition"]["expression"] == f"extracted = {expression}"
+    assert "extracted" in resolution["after"]["expression"]
+    assert expression in resolution["before"]["expression"]
+    assert review["changed_action_rules"] == impact("HEAD", path)["changed_action_rules"]
+    for options in ((), ("--compact",)):
+        report = json.loads(check(path, *args, "-f", "json", *options))
+        assert (
+            report["verdict"] == "PASS"
+            and report["change_review"]["resolved_name_extraction"] == resolution
+        )
+    terminal = " ".join(check(path, *args).split())
+    assert f"Exact name extraction for consume {component}[{index}]" in terminal
+    assert "No source changes detected" not in terminal
+
+
+def test_exact_name_extraction_keyword_operand(tmp_path):
+    source = EXTRACTION_MODEL.replace("Subtract(Item.stock, 1)", "Add(field=Item.stock, amount=-1)")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(extract_name(source, "-1").replace("extracted", "amount"))
+    review = validate(path, base="HEAD", full=True).change_review
+    assert (
+        review["resolved_name_extraction"]["after"]["expression"]
+        == "Add(field=Item.stock, amount=amount)"
+    )
+    assert not review["open_reasons"]
+
+
+@pytest.mark.parametrize("with_solver", [False, True])
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "amount",
+        "literal_type",
+        "predicate",
+        "field",
+        "constructor",
+        "check",
+        "import",
+        "dependency",
+        "additional_use",
+        "loaded_value",
+        "imported_name",
+        "rebound",
+        "shadowed",
+        "unsupported",
+        "nested",
+        "opaque",
+        "opaque_checks",
+        "supplemented",
+        "other_source",
+        "position",
+    ],
+)
+def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
+    from analint import deletion_comparison, restoration_comparison
+
+    if with_solver:
+        pytest.importorskip("z3")
+    else:
+        for module in (deletion_comparison, restoration_comparison):
+            monkeypatch.setattr(module, "_load_solver", lambda: None)
+    source = EXTRACTION_MODEL
+    files = None
+    expression, value = "1", None
+    if gap == "imported_name":
+        source = "from math import tau as extracted\n" + source
+    elif gap == "rebound":
+        source = "if True:\n    extracted = 1\n" + source
+    elif gap == "shadowed":
+        source = "def unused(extracted):\n    return extracted\n" + source
+    elif gap == "additional_use":
+        source += "\ndef unused():\n    return extracted\n"
+    elif gap == "loaded_value":
+        source = source.replace(
+            "example = Scenario",
+            "def modify(effect):\n    effect.amount = 2\nmodify(consume.effect[0])\nexample = Scenario",
+        )
+    elif gap == "opaque":
+        source = source.replace("spec = Spec", "actions = [consume]\nspec = Spec").replace(
+            "actions=[consume]", "actions=actions"
+        )
+    elif gap == "opaque_checks":
+        source = source.replace("spec = Spec", "examples = [example]\nspec = Spec").replace(
+            "scenarios=[example]", "scenarios=examples"
+        )
+    elif gap in ("supplemented", "other_source"):
+        files = {"__init__.py": "", "settings.py": "limit = 1\n"}
+        source = (
+            "if True:\n    from . import settings\n"
+            if gap == "supplemented"
+            else "from . import settings\n"
+        ) + source
+    elif gap == "unsupported":
+        expression = "1 + 0"
+        source = source.replace("Item.stock, 1)", f"Item.stock, {expression})")
+    elif gap == "nested":
+        expression = "Item.stock > 0"
+        source = source.replace("Item.ready, Item.stock > 0", "And(Item.ready, Item.stock > 0)")
+    elif gap in ("amount", "literal_type", "predicate"):
+        if gap == "predicate":
+            expression, value = "Item.stock > 0", "Item.stock >= 0"
+        else:
+            value = "2" if gap == "amount" else "True"
+    path, _ = baseline(tmp_path, source, package_files=files)
+    current = extract_name(source, expression, value)
+    if gap == "field":
+        current = current.replace(
+            "Subtract(Item.stock, extracted)", "Subtract(Item.other, extracted)"
+        )
+    elif gap == "constructor":
+        current = current.replace("Subtract(Item.stock, extracted)", "Add(Item.stock, extracted)")
+    elif gap == "check":
+        current = current.replace("then=[Item.stock >= 0]", "then=[Item.stock >= -1]")
+    elif gap == "dependency":
+        current = current.replace("stock: int = 10", "stock: int = 11")
+    elif gap == "import":
+        current += "\nfrom math import ceil\n"
+    elif gap == "other_source":
+        (path.parent / "settings.py").write_text("limit = 2\n")
+    elif gap == "position":
+        current = current.replace("extracted = 1\n", "").replace(
+            "class Item", "extracted = 1\n\nclass Item"
+        )
+    path.write_text(current)
+    code = 1 if gap == "literal_type" else 4
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=code))
+    review = report["change_review"]
+    assert report["verdict"] == ("FAIL" if code == 1 else "INCONCLUSIVE")
+    assert review["property_trials"]["baseline"]["verdict"] == ("FAIL" if code == 1 else "PASS")
+    assert review["open_reasons"]["source_edits"]
+    assert "resolved_name_extraction" not in review and "resolved_guard_rewrite" not in review
+    if gap == "check":
+        assert review["open_reasons"]["changed_checks"]
+
+
+@pytest.mark.parametrize("case", ["failure", "incomplete", "strict", "interrupted"])
+def test_name_extraction_preserves_baseline_precedence(tmp_path, monkeypatch, case):
+    from analint import deletion_comparison, restoration_comparison
+
+    for module in (deletion_comparison, restoration_comparison):
+        monkeypatch.setattr(module, "_load_solver", lambda: None)
+    source = EXTRACTION_MODEL
+    args = ("--base", "HEAD", "--full", "-f", "json")
+    if case == "failure":
+        source = source.replace("Item.stock >= 0", "Item.stock == 99")
+    elif case == "incomplete":
+        source = source.replace(
+            "spec = Spec", "goal = Reachable(Item.stock == 0)\nspec = Spec"
+        ).replace("scenarios=[example]", "scenarios=[example], queries=[goal]")
+        args += ("--max-states", "1")
+    elif case == "strict":
+        source += "\norphan = Action()\n"
+        args += ("--strict",)
+    else:
+        if not hasattr(signal, "setitimer"):
+            pytest.skip("POSIX timers")
+        compare = restoration_comparison.compare_restorations
+
+        def interrupt(*args):
+            compare(*args)
+            signal.raise_signal(signal.SIGALRM)
+
+        monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
+    path, _ = baseline(tmp_path, source)
+    path.write_text(extract_name(source, "1"))
+    code = 1 if case in ("failure", "strict") else 4
+    report = json.loads(check(path, *args, code=code))
+    review = report["change_review"]
+    assert report["verdict"] == ("FAIL" if code == 1 else "INCONCLUSIVE")
+    if case == "strict":
+        assert review["resolved_name_extraction"] and not review["open_reasons"]
+    else:
+        assert "resolved_name_extraction" not in review and review["open_reasons"]["source_edits"]
+    if case == "interrupted":
+        assert report["interruption"]["limit"] == "deadline"
+
+
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
 def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch):
     from analint import restoration_comparison

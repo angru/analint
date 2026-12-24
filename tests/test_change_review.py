@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from typer.testing import CliRunner
 
+from analint import deletion_comparison
 from analint.cli import app
 from analint.impact import impact
 from analint.validator.engine import validate
@@ -87,20 +88,18 @@ def assert_resolution(review, section, *, accepted=True):
 
 
 def interrupt_after_restoration_comparison(monkeypatch):
-    from analint import restoration_comparison
-
     if not hasattr(signal, "setitimer"):
         pytest.skip("POSIX timers")
-    compare = restoration_comparison.compare_restorations
+    compare = deletion_comparison.compare_review
 
     def interrupt(*args):
         compare(*args)
         signal.raise_signal(signal.SIGALRM)
 
-    monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
+    monkeypatch.setattr(deletion_comparison, "compare_review", interrupt)
 
 
-def unexpected_solver():
+def unexpected_solver(*args):
     pytest.fail("No solver should load for this review")
 
 
@@ -2375,12 +2374,7 @@ COVERED_BOOLEAN_MODEL = (
 def test_covered_identical_guard_rewrite(
     tmp_path, monkeypatch, with_solver, source, old, new, accepted, refused
 ):
-    from analint import restoration_comparison
-
-    if with_solver:
-        pytest.importorskip("z3")
-    else:
-        monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, with_solver)
     path = changed_spec(tmp_path, source, source.replace(f"pre=[{old}]", f"pre=[{new}]"))
 
     result = validate(path, base="HEAD", full=True, fast=False)
@@ -2423,9 +2417,7 @@ def test_covered_identical_guard_rewrite(
 
 
 def test_identical_guard_rewrite_uses_exact_firing_and_preserves_strict(tmp_path, monkeypatch):
-    from analint import restoration_comparison
-
-    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, False)
     # Leave the successful example unregistered. Reachability verifies the effect.
     source = COVERED_BOOLEAN_MODEL.replace("scenarios=[example, refused]", "scenarios=[refused]")
     path = changed_spec(
@@ -2561,13 +2553,10 @@ def extract_name(source, expression, value=None):
 
 
 def configure_review_solver(monkeypatch, with_solver):
-    from analint import deletion_comparison, restoration_comparison
-
     if with_solver:
         pytest.importorskip("z3")
     else:
-        for module in (deletion_comparison, restoration_comparison):
-            monkeypatch.setattr(module, "_load_solver", lambda: None)
+        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
 
 
 @pytest.mark.parametrize("with_solver", [False, True])
@@ -2940,14 +2929,12 @@ def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, c
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
 def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch):
-    from analint import restoration_comparison
-
+    configure_review_solver(monkeypatch, False)
     path = changed_spec(
         tmp_path,
         COVERED_AGE_MODEL,
         COVERED_AGE_MODEL.replace("Person.age >= 18", "18 <= Person.age"),
     )
-    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
     interrupt_after_restoration_comparison(monkeypatch)
     report = full_review(path, "--deadline", "10", code=4)
     review = report["change_review"]
@@ -4212,21 +4199,25 @@ spec = Spec(id="s", name="S",
 """
 
 
-def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
-    pytest.importorskip("z3")
-    from analint import deletion_comparison
-    from analint.reporter.json_reporter import result_to_dict
-
-    path, _ = baseline(tmp_path, '"""Previous model."""\n')
-    path.write_text(COMPARISON_MODEL)
-    build_roots = deletion_comparison.build_canonical_initials
+def track_comparison_roots(monkeypatch, error=None):
+    build = deletion_comparison.build_canonical_initials
     calls = []
 
     def roots(spec):
         calls.append(spec)
-        return build_roots(spec)
+        assert not spec.explore_states
+        return (None, error) if error else build(spec)
 
     monkeypatch.setattr(deletion_comparison, "build_canonical_initials", roots)
+    return calls
+
+
+def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
+    pytest.importorskip("z3")
+    from analint.reporter.json_reporter import result_to_dict
+
+    path = changed_spec(tmp_path, '"""Previous model."""\n', COMPARISON_MODEL)
+    calls = track_comparison_roots(monkeypatch)
     result = validate(path, base="HEAD", full=True, fast=False)
     assert len(calls) == 1
     review = result.change_review
@@ -4272,11 +4263,12 @@ def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
     assert decisions("conditional") == [different, different, cleared]
     assert decisions("family(n=0)") == [cleared] * 2
     assert decisions("family(n=1)") == [cleared, different]
-    for compact in (False, True):
-        assert result_to_dict(result, compact=compact)["change_review"] == review
-        args = ("--compact",) if compact else ()
-        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
-        assert report["change_review"] == review
+    for compact, report in zip((False, True), review_json_formats(path), strict=True):
+        assert (
+            result_to_dict(result, compact=compact)["change_review"]
+            == report["change_review"]
+            == review
+        )
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     inventory = terminal.split("Actionable deletions", 1)[1]
     assert "duplicate pre[0]" in inventory and "needs joint coverage review" in inventory
@@ -4318,7 +4310,6 @@ def test_comparison_checks_assumptions_and_ignores_limits():
 
 def test_joint_deletion_preserves_original_indices_and_shared_guards():
     from analint import Action, And, Entity
-    from analint.deletion_comparison import _joint_variant
 
     class Gate(Entity):
         level: int = 0
@@ -4326,7 +4317,7 @@ def test_joint_deletion_preserves_original_indices_and_shared_guards():
     first, second, third, fourth = (Gate.level > i for i in range(4))
     shared = And(first, second, third, fourth)
     action = Action(id="gate", pre=[And(shared, first), second, third])
-    variant = _joint_variant(
+    variant = deletion_comparison._joint_variant(
         action,
         [
             {"index": 0, "path": "exprs.0.exprs.0"},
@@ -4342,44 +4333,11 @@ def test_joint_deletion_preserves_original_indices_and_shared_guards():
     assert action.pre[1] is second and action.pre[2] is third
 
 
-@pytest.mark.parametrize("reason", ["solver", "roots", "unsupported"])
-def test_deletion_comparison_unknown(tmp_path, monkeypatch, reason):
-    from analint import deletion_comparison
-
-    source = MODEL.replace("queries=[goal]", "queries=[]")
-    if reason == "unsupported":
-        pytest.importorskip("z3")
-        source = source.replace("eligible: bool = False", "eligible: float = 1.0")
-        source = source.replace("Approval.eligible]", "Approval.eligible > 0.0]")
-        source = source.replace("eligible=True", "eligible=1.0")
-    path, _ = baseline(tmp_path, source.replace("pre=[", "pre=[True, "))
-    path.write_text(source)
-    if reason == "solver":
-        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
-    if reason == "roots":
-        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: pytest.fail)
-        monkeypatch.setattr(
-            deletion_comparison,
-            "build_canonical_initials",
-            lambda spec: (None, "no complete inputs"),
-        )
-    result = validate(path, base="HEAD", full=True)
-    comparison = result.change_review["rule_deletions"]
-    (row,) = with_status(comparison, "missed")
-    assert row["actionable"] and row["comparison"]["status"] == "unknown"
-    assert {"solver": "Z3", "roots": "no complete inputs", "unsupported": "declared type"}[
-        reason
-    ] in row["comparison"]["reason"]
-    assert not comparison["pending_comparisons"]
-
-
 def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
     from analint import (
-        deletion_comparison,
         example_trials,
         guard_restorations,
         property_trials,
-        restoration_comparison,
         source_refs,
     )
     from analint.validator import engine
@@ -4399,8 +4357,7 @@ def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
                 "replay_restoration_properties",
             ),
         ),
-        (deletion_comparison, ("compare_deletions",)),
-        (restoration_comparison, ("compare_restorations",)),
+        (deletion_comparison, ("compare_review",)),
     ):
         for name in names:
             monkeypatch.setattr(module, name, unexpected)
@@ -4442,29 +4399,33 @@ def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
     assert focused_query.never_fired_outside_scope == plain_query.never_fired
 
 
-def test_deletion_comparison_only_loads_solver_for_full_review_misses(tmp_path, monkeypatch):
-    from analint import deletion_comparison
-
+@pytest.mark.parametrize("changed", [False, True])
+def test_comparison_only_loads_solver_for_full_review_misses(tmp_path, monkeypatch, changed):
     monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected_solver)
-    path, _ = baseline(tmp_path)
-    assert validate(path).change_review is None
-    assert validate(path, base="HEAD").change_review is None
-    assert not with_status(
-        validate(path, base="HEAD", full=True).change_review["rule_deletions"], "missed"
-    )
-    fresh = tmp_path / "edited"
-    fresh.mkdir()
-    path, _ = baseline(fresh)
-    path.write_text(NO_GUARD)
+    monkeypatch.setattr(deletion_comparison, "build_canonical_initials", unexpected_solver)
+    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL if changed else MODEL)
+    if changed:
+        path.write_text(
+            FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7").replace(
+                "Account.fee > 0", "Account.fee == 7"
+            )
+        )
+    assert validate(path).change_review is validate(path, base="HEAD").change_review is None
     review = validate(path, base="HEAD", full=True).change_review
-    (row,) = review["rule_deletions"]["rows"]
-    assert row["status"] == row["example_status"] == "detected"
+    assert not with_status(review["rule_deletions"], "missed")
+    assert review["effect_restorations"]["pending_comparisons"] == 0
+    if changed:
+        (row,) = review["rule_deletions"]["rows"]
+        assert row["status"] == row["example_status"] == "detected"
+        (raw,) = review["effect_restorations"]["rows"]
+        assert raw["status"] == "detected" and raw["first_failure"]["id"] == "example"
+        assert "comparison" not in raw
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
 @pytest.mark.parametrize("stop", ["restoration", "occurrence", "joint", "local", "completed"])
 def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, stop):
-    from analint import deletion_comparison, guard_restorations
+    from analint import guard_restorations
     from analint.validator.run_budget import current_budget, run_bounded
 
     source = MODEL.replace("queries=[goal]", "queries=[]").replace(
@@ -4477,8 +4438,7 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
     old = old.replace("then=[Approval.approved == True]", "then=[]").replace(
         "queries=[goal]", "queries=[]"
     )
-    path, _ = baseline(tmp_path, old)
-    path.write_text(source)
+    path = changed_spec(tmp_path, old, source)
     restore = guard_restorations.replay_restoration_properties
     seen = []
 
@@ -4494,7 +4454,7 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
 
         def __init__(self, spec, roots, action, deadline):
             assert seen == ["pre", "effect"]
-            assert deadline == current_budget.get().until
+            assert deadline == pytest.approx(current_budget.get().until, rel=0, abs=1e-6)
 
         def compare(self, variant):
             pending = current_budget.get()
@@ -4509,27 +4469,35 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
 
     monkeypatch.setattr(guard_restorations, "replay_restoration_properties", properties)
     inventory = []
-    compare = deletion_comparison.compare_deletions
+    compare = deletion_comparison._compare_misses
 
-    def comparisons(spec, review):
-        inventory.append(review["rule_deletions"])
-        compare(spec, review)
-        if stop == "completed":
+    def comparisons(spec, review, *args, restoring):
+        if not restoring:
+            inventory.append(review["rule_deletions"])
+        compare(spec, review, *args, restoring=restoring)
+        if not restoring and stop == "completed":
+            deletion_comparison.finish_deletion_comparison(review)
             signal.raise_signal(signal.SIGALRM)
 
-    monkeypatch.setattr(deletion_comparison, "compare_deletions", comparisons)
-    monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: Solver)
+    monkeypatch.setattr(deletion_comparison, "_compare_misses", comparisons)
+    monkeypatch.setattr(
+        deletion_comparison,
+        "_load_solver",
+        lambda: (Solver, lambda *args: {"status": "same_transition", "never_accepted": False}),
+    )
+    root_calls = track_comparison_roots(monkeypatch)
     result = run_bounded(lambda: validate(path, base="HEAD", full=True, fast=False), 3, None)
+    assert len(root_calls) == (0 if stop == "restoration" else 1)
     review = result.change_review
     comparison = review["rule_deletions"]
     assert review["example_trials"]["status"] == "completed"
     assert comparison["status"] == "completed"
     rows = with_status(comparison, "missed")
     assert len(rows) == 3
-    assert not review["guard_restorations"]["pending"]
-    assert not review["effect_restorations"]["pending"]
-    assert review["guard_restorations"]["rows"]
-    assert review["effect_restorations"]["rows"]
+    for section in ("guard_restorations", "effect_restorations"):
+        assert not review[section]["pending"] and review[section]["rows"]
+        if stop == "local":
+            assert review[section]["pending_comparisons"] == 0
     assert [row["actionable"] for row in rows] == (
         [False, False, True] if stop == "completed" else [True] * 3
     )
@@ -4553,6 +4521,8 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
         if stop == "local":
             assert not result.interruption
             assert group["status"] == "unknown" and "time limit" in group["reason"]
+            (restored,) = with_status(review["effect_restorations"], "missed")
+            assert restored["comparison"]["status"] == "same_transition"
         else:
             assert result.interruption and group["status"] == "same_transition"
             assert review["open_reasons"]
@@ -4569,13 +4539,8 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
 
 @pytest.mark.parametrize("with_solver", [None, False, True])
 def test_removed_last_guard_keeps_review_open(tmp_path, monkeypatch, with_solver):
-    from analint import deletion_comparison, restoration_comparison
-
-    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected_solver)
-    if with_solver is True:
-        pytest.importorskip("z3")
-    elif with_solver is False:
-        monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    if with_solver is not None:
+        configure_review_solver(monkeypatch, with_solver)
     # Exercise isolated edits and historical source that must never be executed.
     source = (
         MODEL
@@ -4644,8 +4609,7 @@ def test_compare_restored_threshold(tmp_path, current, blocked, expected):
         original = original.replace(
             "given=[Person(age=20)])", "given=[Person(age=20)], expected=Expect.FAIL)"
         )
-    path, _ = baseline(tmp_path, original)
-    path.write_text(original.replace("Person.age >= 18", current))
+    path = changed_spec(tmp_path, original, original.replace("Person.age >= 18", current))
     review = validate(path, base="HEAD", full=True, fast=False).change_review
     (row,) = review["guard_restorations"]["rows"]
     assert row["status"] == "missed"
@@ -4672,8 +4636,9 @@ charge = Action(effect=[Set(Account.fee, 5)])
 example = Scenario(action=charge, given=[Account()])
 spec = Spec(id="fee", name="Fee", entities=[Account], actions=[charge], scenarios=[example])
 """
-    path, _ = baseline(tmp_path, old)
-    path.write_text(old.replace("Action(effect=[Set(Account.fee, 5)])", "Action()"))
+    path = changed_spec(
+        tmp_path, old, old.replace("Action(effect=[Set(Account.fee, 5)])", "Action()")
+    )
     review = validate(path, base="HEAD", full=True, fast=False).change_review
     (raw,) = review["effect_restorations"]["rows"]
     assert raw["status"] == "missed" and raw["after"] is None
@@ -4682,36 +4647,60 @@ spec = Spec(id="fee", name="Fee", entities=[Account], actions=[charge], scenario
     assert raw["comparison"] == {"status": "current_only", "never_accepted": False}
 
 
-def test_compare_changed_effect_outputs(tmp_path):
-    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
-    path.write_text(FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7"))
-    review = validate(path, base="HEAD", full=True, fast=False).change_review
-    (row,) = review["effect_restorations"]["rows"]
-    assert row["status"] == "missed"
-    pytest.importorskip("z3")
-    assert row["comparison"]["status"] == "both_directions"
-
-
-def test_restoration_comparison_skips_detected_rows(tmp_path, monkeypatch):
-    from analint import restoration_comparison
-
-    monkeypatch.setattr(restoration_comparison, "_load_solver", unexpected_solver)
-    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
-    path.write_text(
-        FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7").replace(
-            "Account.fee > 0", "Account.fee == 7"
+@pytest.mark.parametrize(
+    ("mixed", "reason"),
+    [
+        (False, "solver"),
+        (False, "roots"),
+        (False, "unsupported"),
+        (True, "solver"),
+        (True, "roots"),
+        (True, None),
+    ],
+)
+def test_comparison_outcomes(tmp_path, monkeypatch, mixed, reason):
+    if mixed:
+        old = FEE_RESTORATION_MODEL.replace("then=[Account.fee > 0]", "then=[]").replace(
+            "scenarios=[example])", "scenarios=[example], explore_states=[Account.fee == 0])"
         )
-    )
+        source = old.replace("Account.fee, 5", "Account.fee, 7")
+    else:
+        source = MODEL.replace("queries=[goal]", "queries=[]")
+        if reason == "unsupported":
+            source = source.replace("eligible: bool = False", "eligible: float = 1.0")
+            source = source.replace("Approval.eligible]", "Approval.eligible > 0.0]")
+            source = source.replace("eligible=True", "eligible=1.0")
+        old = source.replace("pre=[", "pre=[True, ")
+    path = changed_spec(tmp_path, old, source)
+    calls = track_comparison_roots(monkeypatch, "no complete inputs" if reason == "roots" else None)
+    if reason == "roots":
+        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: (unexpected_solver,) * 2)
+    else:
+        configure_review_solver(monkeypatch, reason != "solver")
     review = validate(path, base="HEAD", full=True, fast=False).change_review
-    (raw,) = review["effect_restorations"]["rows"]
-    assert raw["status"] == "detected" and raw["first_failure"]["id"] == "example"
-    assert "comparison" not in raw
-    assert review["effect_restorations"]["pending_comparisons"] == 0
+    assert len(calls) == (0 if reason == "solver" else 1)
+    deletion, restoration = review["rule_deletions"], review["effect_restorations"]
+    assert deletion["pending_comparisons"] == restoration["pending_comparisons"] == 0
+    (deleted,) = with_status(deletion, "missed")
+    assert deleted["actionable"]
+    if mixed:
+        (restored,) = restoration["rows"]
+        assert restored["status"] == "missed"
+        if reason is None:
+            assert deleted["comparison"] == {"status": "different"}
+            assert restored["comparison"] == {"status": "both_directions", "never_accepted": False}
+        else:
+            assert restored["comparison"] == deleted["comparison"]
+    if reason is not None:
+        assert deleted["comparison"]["status"] == "unknown"
+        assert {"solver": "Z3", "roots": "no complete inputs", "unsupported": "declared type"}[
+            reason
+        ] in deleted["comparison"]["reason"]
 
 
 @pytest.mark.parametrize("stop", ["none", "local", "deadline"])
 def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, stop):
-    from analint import restoration_comparison
+    from analint.backends.fast.native import Unsupported
     from analint.validator.run_budget import current_budget, run_bounded
 
     if stop == "deadline" and not hasattr(signal, "setitimer"):
@@ -4727,8 +4716,7 @@ def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, sto
         "actions=[approve], scenarios=[adult, child]",
         "actions=[approve, review], scenarios=[adult, child, other]",
     )
-    path, _ = baseline(tmp_path, old)
-    path.write_text(old.replace(">= 18", ">= 16"))
+    path = changed_spec(tmp_path, old, old.replace(">= 18", ">= 16"))
     calls = []
 
     def compare(spec, roots, trial, deadline):
@@ -4737,7 +4725,7 @@ def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, sto
         assert trial.action.pre[trial.index].exprs[1].right == 16
         if trial.action.id == "approve" and trial.index == 1:
             if stop == "deadline":
-                assert deadline == current_budget.get().until
+                assert deadline == pytest.approx(current_budget.get().until, rel=0, abs=1e-6)
                 current_budget.get().expired = True
             if stop in ("deadline", "local"):
                 raise TimeoutError
@@ -4746,7 +4734,10 @@ def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, sto
             "never_accepted": False,
         }
 
-    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: compare)
+    def unsupported(*args):
+        raise Unsupported("Deletion solver unavailable for this test")
+
+    monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: (unsupported, compare))
 
     def run():
         return validate(path, base="HEAD", full=True, fast=False)
@@ -4764,7 +4755,7 @@ def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, sto
     if stop != "deadline":
         expected_calls.append(("review", 0, "exprs.1"))
     assert [call[:3] for call in calls] == expected_calls
-    assert calls[0][3] == calls[1][3]
+    assert calls[0][3] == pytest.approx(calls[1][3], rel=0, abs=1e-6)
     rows = [row["comparison"] for row in raw]
     assert [row["status"] for row in rows] == {
         "none": ["current_only", "current_only", "same_transition"],

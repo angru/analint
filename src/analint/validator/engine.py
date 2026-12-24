@@ -518,13 +518,13 @@ def _validate_prepared(
     # Leave baseline memo, work, firing collection and the exploration store
     # before preparing any synthetic model.
     if prepared.change_review is not None and spec is not None:
-        from analint.deletion_comparison import compare_deletions
+        from analint.deletion_comparison import compare_review
         from analint.guard_restorations import (
             replay_restoration_examples,
             replay_restoration_properties,
         )
         from analint.property_trials import finish_deletion_trials, replay_property_trials
-        from analint.restoration_comparison import compare_restorations, resolve_source_rewrite
+        from analint.restoration_comparison import resolve_source_rewrite
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
         finish_deletion_trials(prepared.change_review)
@@ -533,8 +533,7 @@ def _validate_prepared(
             replay_restoration_properties(
                 spec, result, part, trials, max_states=max_states, sliced=sliced, fast=portfolio
             )
-        compare_deletions(spec, prepared.change_review)
-        compare_restorations(spec, prepared.change_review, prepared.restoration_trials)
+        compare_review(spec, prepared.change_review, prepared.restoration_trials)
         if prepared.source_rewrite is not None and (
             resolved := resolve_source_rewrite(prepared.change_review, prepared.source_rewrite)
         ):

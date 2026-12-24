@@ -679,6 +679,11 @@ counts and comparisons. Preserve unavailable restorations and stage-specific ski
 reasons. Resolve source edits only with unique, completed detection evidence
 including the first failure where required.
 
+After all replays, compare deletions before restorations using one lazy
+preparation per full review. Load the optional solver only for eligible misses
+and build canonical roots or record their construction error at most once,
+with `explore_states` cleared. Each stage keeps its own per-action allowance
+bounded by the global deadline.
 Record deletion and restoration solver outcomes under `comparison` on each
 eligible missed occurrence. Keep joint guard comparisons in
 `rule_deletions.groups`, and `pending_comparisons` per inventory and

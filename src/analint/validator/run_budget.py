@@ -132,16 +132,14 @@ class RunBudget:
         result.filter_firing_notes()
         report_action_execution(result, self.selection)
         if result.change_review is not None:
-            from analint.deletion_comparison import finish_deletion_comparison
+            from analint.deletion_comparison import finish_comparisons
             from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
             from analint.property_trials import finish_deletion_trials
-            from analint.restoration_comparison import finish_restoration_comparison
 
             finish_deletion_trials(result.change_review)
             for section in RESTORATION_SECTIONS.values():
                 finish_restorations(result.change_review[section])
-            finish_deletion_comparison(result.change_review)
-            finish_restoration_comparison(result.change_review)
+            finish_comparisons(result.change_review)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

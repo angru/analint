@@ -737,6 +737,10 @@ receives a `comparison` with its solver `status` and any reason, alongside
 the occurrence evidence and an `actionable` flag. The optional Z3 solver
 compares accepted transitions on complete inputs that satisfy field constraints
 and pre-state invariants. It ignores exploration limits and proves no reachability.
+After all replays, both comparison stages share a lazy preparation. The solver
+loads only if either stage has eligible misses, and when available, canonical
+roots are built once with exploration state limits cleared. Both stages reuse
+those roots or their construction error.
 Diagnostics and results on partial fixtures may differ even when the accepted
 transitions are equal.
 
@@ -782,7 +786,8 @@ pair, `both_directions` means each version has an exclusive pair, and
 identifies an impossible current action, including when both sets are empty.
 `unknown` gives a reason when the solver cannot decide. `pending` marks
 comparisons unfinished at the global deadline, and completed decisions remain
-visible. Comparisons share a time limit per concrete action.
+visible. Each comparison stage has its own time limit per concrete action,
+bounded by the global deadline.
 
 These comparisons cover individual accepted transitions. Reachability, joint
 changes, diagnostic differences, partial fixtures and revision-wide equivalence

@@ -804,6 +804,18 @@ proof needs no solver or deletion coverage, and existing missed deletions remain
 visible. Terminal and both JSON formats report the extraction, with the original
 source evidence retained in `resolved_name_extraction`.
 
+The same identity proof covers one edit to an explicit literal string
+`Action(description=...)` on a directly declared, registered non-parameterized
+action. The loaded description must match and substituting the old string
+must reproduce the base syntax. The supported sources are simple declarative
+modules with direct Analint imports, plain entity, event and enum classes,
+and explicit constructor calls. Action references may appear directly in
+`Scenario.action` and `Spec` or `Contract` action lists. Scenario and contract
+references must stay in their explicit registration lists. Aliases, helper
+code, reflective reads, unsupported imports or syntax, and opaque registrations
+leave the review open. Terminal and both JSON formats report the reason and
+retain the source evidence in `resolved_description_edit` (JSON).
+
 Other business rule changes, changes to checks or registration, and additional
 syntax edits keep the review open even when current checks pass.
 

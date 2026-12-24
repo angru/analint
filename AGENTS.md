@@ -656,6 +656,16 @@ loaded bindings and no opaque registration or supplemental source uncertainty.
 Existing missed deletions do not block this identity proof. Current validation
 and interruption still control the verdict.
 
+The same final identity path resolves a single explicit literal-string Action
+description edit when the loaded value matches and restoring the old literal
+reproduces all compared syntax. Keep the scope to simple declarative sources
+with direct Analint imports, plain entity, event and enum classes, and direct
+action registrations and Scenario action references. Scenario and contract
+objects may only be used in explicit registration lists. Reject aliases,
+helpers, reflective reads, unsupported imports or syntax, opaque registration,
+and supplemental source uncertainty. Preserve evidence in
+`resolved_description_edit` and the existing validation precedence.
+
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.
 Query logic lives in `src/analint/query.py` — plain dict-returning functions

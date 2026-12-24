@@ -500,6 +500,7 @@ def _validate_prepared(
     # Leave baseline memo, work, firing collection and the exploration store
     # before preparing any synthetic model.
     if prepared.change_review is not None and spec is not None:
+        from analint.deletion_comparison import compare_deletions
         from analint.guard_restorations import (
             replay_restoration_examples,
             replay_restoration_properties,
@@ -514,6 +515,7 @@ def _validate_prepared(
             replay_restoration_properties(
                 spec, result, part, trials, max_states=max_states, sliced=sliced, fast=portfolio
             )
+        compare_deletions(spec, prepared.change_review)
     return result
 
 

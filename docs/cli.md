@@ -711,14 +711,35 @@ exploration.
   were absent after a passing baseline) and no work remains unresolved.
   Otherwise it is `incomplete`, even when no individual rows are available.
 
-Each recorded miss has a terminal line with its action, indexed rule, any
-nested path, readable expression, source location when available and
-example/property status.
-Unresolved rows and unfinished example work are also shown. Completed evidence
-survives deadline interruption. A surviving deletion may be redundant, and
-equivalence and attribution to the source change require separate analysis.
-The inventory does not affect the review verdict or open reasons. Standalone
-`mutate` retains its existing selection.
+After example, property and restoration replays, `change_review.deletion_comparison`
+classifies only the individual misses in the inventory. Both JSON formats and
+the library expose ordered `rows` with the original occurrence and evidence,
+the comparison `status` and an `actionable` flag. The optional Z3 solver compares
+accepted transitions on complete inputs that satisfy field constraints and
+pre-state invariants. It ignores exploration limits and proves no reachability.
+Diagnostics and results on partial fixtures may differ even when the accepted
+transitions are equal.
+
+- `different` identifies an accepted transition that differs, including an
+  input the deletion newly accepts. `never_accepted` keeps every miss on an
+  action visible when its original transition cannot be accepted on legal
+  inputs.
+- `same_transition` records a proof of equality. If two or more precondition
+  removals on the same bound action are individually equal, the solver also
+  compares their simultaneous removal. Each member's `group` links to an entry
+  in `groups` by `action_id`. Members stay actionable unless their joint
+  comparison proves equality. A joint difference needs joint coverage review.
+  The combined deletion had no example or property replay.
+- `unknown` includes a reason, such as a missing solver, unusable roots,
+  unsupported inputs, inconsistent assumptions or a solver time limit.
+  `pending` marks unfinished comparisons after an interruption. Counts of
+  pending individual and joint comparisons are reported separately.
+
+Terminal output lists actionable and unresolved rows with their indexed paths,
+expressions and source locations when available. It summarizes cleared
+equalities and unfinished work. Completed evidence survives deadline
+interruption. The raw inventory, review verdict and open reasons remain
+independent of the comparison. Standalone `mutate` retains its existing behavior.
 
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when

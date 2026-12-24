@@ -650,12 +650,17 @@ def _print_change_review(review: dict) -> None:
     if reason := properties.get("reason"):
         console.print(f"    {reason}", markup=False)
     inventory = review["rule_deletions"]
+    comparison = review["deletion_comparison"]
     console.print(f"  Rule deletion inventory: {inventory['status']}", markup=False)
-    for key, label in (
-        ("missed", "Missed by all applicable checks"),
-        ("unresolved", "Unresolved deletions"),
+    console.print(
+        f"    {len(inventory['missed'])} individual deletions missed by all applicable checks"
+    )
+    groups = {group["action_id"]: group for group in comparison["groups"]}
+    actionable = [row for row in comparison["rows"] if row["actionable"]]
+    for rows, label in (
+        (actionable, "Actionable deletions"),
+        (inventory["unresolved"], "Unresolved deletions"),
     ):
-        rows = inventory[key]
         console.print(f"    {label} ({len(rows)})")
         for row in rows:
             detail = f"{_deletion_location(row)}: {row['rule']}"
@@ -672,12 +677,42 @@ def _print_change_review(review: dict) -> None:
                 if row["property_status"] == "no_obligations"
                 else f"properties {row['property_status']}"
             )
-            console.print(f"      {detail} — {example_note}, {property_note}", markup=False)
+            status = row.get("status")
+            notes = [example_note, property_note]
+            if status:
+                status_note = status.replace("_", " ")
+                if reason := row.get("reason"):
+                    status_note += f": {reason}"
+                notes.insert(0, status_note)
+            if group := groups.get(row.get("group")):
+                joint_status = group["status"]
+                if joint_status == "different":
+                    notes.append("joint deletion differs; needs joint coverage review")
+                elif joint_status in ("pending", "unknown"):
+                    joint_note = f"joint comparison {joint_status}"
+                    if reason := group.get("reason"):
+                        joint_note += f": {reason}"
+                    notes.append(joint_note)
+            elif status == "same_transition":
+                notes.append("joint comparison awaiting individual results")
+            console.print(f"      {detail} — {', '.join(notes)}", markup=False)
     if inventory["pending_examples"]:
         console.print(
             f"    {inventory['pending_examples']} unfinished example trials (rows unavailable)"
         )
-    console.print("    Missed removals may be redundant. Missed replacements may be equivalent.")
+    console.print(
+        f"    Proven equal and cleared from the actionable list: "
+        f"{len(comparison['rows']) - len(actionable)}"
+    )
+    if comparison["pending"] or comparison["pending_groups"]:
+        console.print(
+            f"    Unfinished comparisons: {comparison['pending']} individual, "
+            f"{comparison['pending_groups']} joint"
+        )
+    console.print(
+        "    Equality covers accepted transitions on complete legal inputs. "
+        "Reachability is outside the proof. Diagnostics and partial fixtures may differ."
+    )
     _print_restorations(review["guard_restorations"], "Guard", "pre")
     _print_restorations(review["effect_restorations"], "Effect", "effect")
     console.print("  See change_review in -f json for all review evidence.")

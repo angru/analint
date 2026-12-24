@@ -598,15 +598,15 @@ interruption identifies the active trial. The terminal summarizes the
 outcomes.
 
 `change_review.guard_restorations` asks whether current checks distinguish a
-removed or replaced top-level action guard from its previous version. It also
-checks retained uses of an edited named guard. For
+removed or replaced action guard or an individual predicate inside it from its
+previous version. It also checks retained uses of an edited named guard. For
 example, when the minimum age changes from 18 to 16, acceptance at 20 and
 refusal at 15 can catch deletion of the current guard. Both examples still
 pass with the old guard restored. An acceptance example at 16 distinguishes
 the two versions.
 
-Each trial starts from the loaded current action and restores one old guard
-at the matched replacement index or between its retained neighbours. Pure
+Each trial starts from the loaded current action and restores one old predicate
+at the matched replacement position or between its retained neighbours. Pure
 additions have no restoration trial. Supported guards use unchanged local
 singleton entity fields. They include bare boolean fields, comparisons with
 boolean or integer literals and equality or inequality with members of a
@@ -621,15 +621,25 @@ enum dependencies, and a verified loaded value. A replacement must read the
 same field. Both revisions must use direct
 `Action` declarations with explicit `pre` lists or an unambiguous omission.
 The current action must be registered without parameters, and the loaded
-guard list must match the source order. Compound edits, opaque inputs,
-ambiguous matches and reordered guards are reported as unavailable. The base
-source is read from Git and inspected as syntax without executing it.
+guard list must match the source order. Inside directly written positional
+`And`, `Or`, `Not` and `Implies` calls, including in an edited direct named
+definition, trials can replace simple leaves on the same field or reinsert
+unambiguously removed simple operands in a retained `And` or `Or`. Each trial
+copies the enclosing path and keeps the other current predicates in order.
+The logical operators must match, resolve to Analint factories in both
+revisions, and agree with the loaded current tree. Unsupported shape or
+binding changes, opaque inputs, ambiguous matches and reordered predicates
+are reported as unavailable. The base source is read from Git and inspected
+as syntax without executing it.
 
 The library result, both JSON formats and terminal output show the action
 source, before and after expressions, lines and zero-based occurrence indices.
 A retained named guard also identifies its definition and shows the definition
 lines. Formatting and unrelated definition edits create no trials. The
 JSON row also gives the current `target_index` when a trial could be planned.
+Nested rows add a `path` to each available expression and a `target_path` for
+the current replacement or insertion position. Paths use `exprs.N` for
+`And` or `Or`, `expr` for `Not`, and `left` or `right` for `Implies`.
 Relevant scenarios and flows run first, followed by property checks for
 survivors, using the same baseline gates, budgets and engine isolation as
 the deletion trials. A `detected` row identifies the first failing check.

@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 from bisect import bisect_left
 from collections import Counter
-from dataclasses import fields
+from collections.abc import Iterator
+from dataclasses import dataclass, fields, replace
 from enum import Enum, EnumType, StrEnum
+from itertools import pairwise
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -75,7 +77,8 @@ _ARITHMETIC = {
     ast.Mult: _MulExpr,
     ast.FloorDiv: _FloorDivExpr,
 }
-_FACTORIES = (And, Or, Not, Implies, In, IsNull, IsNotNull, Enabled)
+_LOGICAL = {And: _And, Or: _Or, Not: _Not, Implies: _Implies}
+_FACTORIES = (*_LOGICAL, In, IsNull, IsNotNull, Enabled)
 _DSL_NODES = (
     _And,
     _Or,
@@ -550,9 +553,9 @@ class _SourceRestorations:
                 )
         return edits
 
-    def restore_named_guard(
+    def named_guard(
         self, key: str, action: Action, old: ast.expr, new: ast.expr, position: int
-    ) -> Action:
+    ) -> tuple[str, ast.expr, ast.expr]:
         spelling = _dotted_name(new)
         file, _, _ = key.rpartition(":")
         previous = _local_key(self.before, key, spelling)
@@ -590,11 +593,13 @@ class _SourceRestorations:
                 use.col_offset,
             ):
                 raise _Unavailable("Named guard must be bound before its use.")
-        desc, restored = self.simple(ref, _direct_value(a.node), named=False)
-        current_desc, expected = self.simple(ref, _direct_value(b.node), named=False)
+        previous_value, current_value = _direct_value(a.node), _direct_value(b.node)
+        if previous_value is None or current_value is None:
+            raise _Unavailable("Both versions need a direct named guard definition.")
         origin, _, binding_name = ref.rpartition(":")
         loaded = self.modules.get(origin, {}).get(binding_name, _MISSING)
         actual = action.pre[position]
+        expected = _normalize(self._current(origin, current_value))
         matches = (
             _same_value(expected, actual) if type(loaded) is FieldDescriptor else actual is loaded
         )
@@ -604,11 +609,32 @@ class _SourceRestorations:
             or not matches
         ):
             raise _Unavailable("Named guard does not match the loaded value at this occurrence.")
-        if current_desc is not desc:
-            raise _Unavailable("Replacement must match the loaded guard on the same field.")
-        pre = list(action.pre)
-        pre[position] = restored
-        return action.model_copy(update={"pre": pre})
+        return ref, previous_value, current_value
+
+    def logical_binding(self, snapshot: _Snapshot, key: str, node: ast.expr) -> str:
+        if (
+            not isinstance(node, ast.Call)
+            or node.keywords
+            or any(isinstance(arg, ast.Starred) for arg in node.args)
+        ):
+            raise _Unavailable("Compound guards need explicit positional operands.")
+        file = key.rpartition(":")[0]
+        origin = self._constructor_binding(snapshot, file, node.func, "Guard factory", stable=False)
+        for factory in _LOGICAL:
+            if origin in (
+                f"analint.{factory.__name__}",
+                f"{factory.__module__}.{factory.__name__}",
+            ) and (snapshot is self.before or self._read(file, node.func) is factory):
+                return origin
+        raise _Unavailable("Guard factory is outside the directly imported Analint whitelist.")
+
+    def retained_leaf(self, key: str, node: ast.expr) -> None:
+        # A retained spelling can hide an edited nested definition.
+        if spelling := _dotted_name(node):
+            for snapshot in (self.before, self.after):
+                if _local_key(snapshot, key, spelling) in snapshot.definitions:
+                    self._local(key, node)
+                    return
 
     def _effect_parts(
         self, snapshot: _Snapshot, key: str, node: ast.expr
@@ -817,58 +843,196 @@ def _prepare_trials(
             row["action_id"] = action.id
             if index is None:
                 raise _Unavailable("No unambiguous removed or replaced occurrence.")
-            if "definition_key" in row:
-                _, old, new, (retained, _, _) = prepared
-                after = row["after"]
-                assert after is not None
-                position = after["index"]
-                if retained.get(index) != position:
-                    raise _Unavailable("No unambiguous retained guard occurrence.")
-                variant = source.restore_named_guard(
-                    key, action, old[index], new[position], position
-                )
-            elif part == "pre":
-                position, variant = _restore_guard(source, key, prepared, row, index)
+            if part == "pre":
+                restorations = list(_restore_guards(source, key, prepared, row, index))
             else:
                 position, variant = _restore_effect(source, key, prepared, row, index)
-            plans[len(rows)] = Trial(action, variant, part, index, row["before"]["expression"])
-            row.update(
-                target_index=position,
-                status="unresolved",
-                example_status="pending",
-                property_status="pending",
-                reason="Example trials have not completed.",
-            )
+                restorations = [(row, position, variant)]
         except _Unavailable as exc:
             row.update(status="unavailable", reason=str(exc))
-        rows.append(row)
+            rows.append(row)
+            continue
+        for evidence, position, variant in restorations:
+            if variant is not None:
+                before = evidence["before"]
+                plans[len(rows)] = Trial(
+                    action, variant, part, index, before["expression"], before.get("path", "")
+                )
+                evidence.update(
+                    target_index=position,
+                    status="unresolved",
+                    example_status="pending",
+                    property_status="pending",
+                    reason="Example trials have not completed.",
+                )
+            rows.append(evidence)
     report = {"rows": rows}
     finish_restorations(report)
     return report, plans
 
 
-def _restore_guard(
+@dataclass
+class _GuardChange:
+    old: ast.expr
+    new: ast.expr | None
+    path: str
+    target_path: str
+    restored: Predicate | None = None
+    reason: str | None = None
+
+
+def _guard_pairs(
+    old: list[ast.expr], new: list[ast.expr], *, variadic: bool
+) -> list[tuple[int, int, bool]]:
+    """Pair children in each retained gap, using insertion indices for deletions."""
+    retained, _, _ = _alignment(old, new)
+    if not variadic:
+        if len(old) != len(new) or any(i != j for i, j in retained.items()):
+            raise _Unavailable("Fixed guard operands were reordered or changed arity.")
+        return [(i, i, False) for i in range(len(old))]
+    pairs = []
+    unmatched_old = len(retained) != len(old)
+    gaps = pairwise([(-1, -1), *retained.items(), (len(old), len(new))])
+    for (prev_old, prev_new), (next_old, next_new) in gaps:
+        old_count, new_count = next_old - prev_old - 1, next_new - prev_new - 1
+        if new_count and old_count != new_count and unmatched_old:
+            raise _Unavailable("Cannot align edited guard operands within retained neighbours.")
+        for offset in range(old_count):
+            pairs.append(
+                (prev_old + 1 + offset, prev_new + 1 + (offset if new_count else 0), not new_count)
+            )
+        if next_old < len(old):
+            pairs.append((next_old, next_new, False))
+    return pairs
+
+
+def _guard_changes(
+    source: _SourceRestorations,
+    key: str,
+    old: ast.expr,
+    new: ast.expr | None,
+    actual: Predicate | None,
+    path: str = "",
+    target_path: str = "",
+    *,
+    named: bool = True,
+) -> Iterator[_GuardChange]:
+    same = _syntax(old) == _syntax(new)
+    compound = isinstance(new, ast.Call) and type(actual) in _LOGICAL.values()
+    try:
+        if compound:
+            assert isinstance(new, ast.Call)
+            previous = source.logical_binding(source.before, key, old)
+            current = source.logical_binding(source.after, key, new)
+            if previous != current:
+                raise _Unavailable("Compound guard operator or factory binding changed.")
+            assert isinstance(old, ast.Call)
+            match actual:
+                case _And(exprs=children) | _Or(exprs=children):
+                    labels = [f"exprs.{i}" for i in range(max(len(old.args), len(new.args)))]
+                    variadic = True
+                case _Not(expr=child):
+                    children, labels, variadic = [child], ["expr"], False
+                case _Implies(left=left, right=right):
+                    children, labels, variadic = [left, right], ["left", "right"], False
+                case _:
+                    raise AssertionError("Expected a verified logical predicate.")
+            pairs = _guard_pairs(old.args, new.args, variadic=variadic)
+            for i, j, deleted in pairs:
+                yield from _guard_changes(
+                    source,
+                    key,
+                    old.args[i],
+                    None if deleted else new.args[j],
+                    None if deleted else children[j],
+                    f"{path}.{labels[i]}" if path else labels[i],
+                    f"{target_path}.{labels[j]}" if target_path else labels[j],
+                )
+        elif same:
+            source.retained_leaf(key, old)
+        else:
+            desc, restored = source.simple(key, old, named=named)
+            if new is not None:
+                current_desc, expected = source.simple(key, new, named=named)
+                if current_desc is not desc or not _same_value(expected, actual):
+                    raise _Unavailable("Replacement must match the loaded guard on the same field.")
+            yield _GuardChange(old, new, path, target_path, restored)
+    except _Unavailable as exc:
+        yield _GuardChange(old, new, path, target_path, reason=str(exc))
+
+
+def _splice_guard(
+    actual: Predicate, path: list[str], restored: Predicate, *, insert: bool
+) -> Predicate:
+    field, *remaining = path
+    if field == "exprs":
+        assert isinstance(actual, (_And, _Or))
+        index, *remaining = remaining
+        i = int(index)
+        children = list(actual.exprs)
+        if remaining:
+            children[i] = _splice_guard(children[i], remaining, restored, insert=insert)
+        elif insert:
+            children.insert(i, restored)
+        else:
+            children[i] = restored
+        return replace(actual, exprs=children)
+    assert isinstance(actual, (_Not, _Implies))
+    child = (
+        _splice_guard(getattr(actual, field), remaining, restored, insert=insert)
+        if remaining
+        else restored
+    )
+    return replace(actual, **{field: child})
+
+
+def _restore_guards(
     source: _SourceRestorations,
     key: str,
     prepared: tuple[Action, list[ast.expr], list[ast.expr], _Alignment],
     row: dict,
     index: int,
-) -> tuple[int, Action]:
+) -> Iterator[tuple[dict, int, Action | None]]:
     action, old, new, (retained, old_anchors, new_anchors) = prepared
     target = (row["after"] or {}).get("index")
-    if (row["after"] is not None and target is None) or index in retained:
-        raise _Unavailable("No unambiguous removed or replaced occurrence.")
-    position = _position(index, target, old_anchors, new_anchors, len(old), len(new))
-    desc, restored = source.simple(key, old[index])
-    pre = list(action.pre)
-    if target is None:
-        pre.insert(position, restored)
+    named_edit = "definition_key" in row
+    if named_edit:
+        if target is None or retained.get(index) != target:
+            raise _Unavailable("No unambiguous retained guard occurrence.")
+        position = target
+        key, previous, current = source.named_guard(key, action, old[index], new[target], target)
     else:
-        current_desc, expected = source.simple(key, new[target])
-        if current_desc is not desc or not _same_value(expected, pre[target]):
-            raise _Unavailable("Replacement must match the loaded guard on the same field.")
-        pre[target] = restored
-    return position, action.model_copy(update={"pre": pre})
+        if (row["after"] is not None and target is None) or index in retained:
+            raise _Unavailable("No unambiguous removed or replaced occurrence.")
+        position = _position(index, target, old_anchors, new_anchors, len(old), len(new))
+        previous, current = old[index], new[target] if target is not None else None
+    actual = action.pre[position] if target is not None else None
+    for edit in _guard_changes(source, key, previous, current, actual, named=not named_edit):
+        evidence = dict(row)
+        if edit.path:
+            before, after = _evidence(edit.old, index), _evidence(edit.new, target)
+            assert before is not None
+            before["path"] = edit.path
+            if after is not None:
+                after["path"] = edit.target_path
+            evidence.update(
+                before=before, after=after, classification="removed" if after is None else "review"
+            )
+        if edit.restored is None:
+            yield dict(evidence, status="unavailable", reason=edit.reason), position, None
+            continue
+        pre = list(action.pre)
+        if edit.path:
+            assert actual is not None
+            evidence["target_path"] = edit.target_path
+            pre[position] = _splice_guard(
+                actual, edit.target_path.split("."), edit.restored, insert=edit.new is None
+            )
+        elif target is None:
+            pre.insert(position, edit.restored)
+        else:
+            pre[position] = edit.restored
+        yield evidence, position, action.model_copy(update={"pre": pre})
 
 
 def _restore_effect(

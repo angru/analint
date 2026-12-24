@@ -110,15 +110,18 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
-    if "definition" in rewrite or rewrite["component"] == "description":
+    if "definition" in rewrite or rewrite["component"] in ("description", "scenarios"):
         if review["example_trials"]["status"] != "completed":
             return None
         if "definition" in rewrite:
             section = "resolved_name_extraction"
             reason = "Expanding the fresh name reproduces the previous module exactly."
-        else:
+        elif rewrite["component"] == "description":
             section = "resolved_description_edit"
             reason = "Only the literal description changed, and all uses are declarative."
+        else:
+            section = "resolved_scenario_additions"
+            reason = "Only checks were added. Removing them reproduces the previous source and model domain."
         return {
             **review,
             "open_reasons": {},

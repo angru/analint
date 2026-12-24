@@ -116,6 +116,13 @@ Follow `change_review.open_reasons` to the evidence that needs review.
   downstream actions. Gaps can predate the change.
 
 An open review returns exit `4` (`INCONCLUSIVE`) even when current checks pass.
+An isolated addition of fresh passing scenarios to the explicit root scenario
+list can resolve as `resolved_scenario_additions`, including expected refusals
+and the first scenario. Inspect the retained source evidence and scenario IDs.
+The proof requires unchanged existing checks, rules, dependencies and model
+domain, explicit identity-matched registrations and simple declarative sources.
+Indirect reads, duplicate or opaque registration and uncertain sources leave
+review open. Existing deletion coverage is independent.
 Current failures, including warnings under `--strict`, take precedence with
 exit `1`. For an observed firing, identify which branch and inputs it exercised.
 A solver difference gives a legal input. Check whether a flow or trace reaches

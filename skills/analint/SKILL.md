@@ -274,6 +274,16 @@ or Scenario action references, and scenario and contract uses must be direct
 registration. Aliases, helpers, reflective reads, unsupported imports or
 syntax, opaque registration and supplemental sources leave review open.
 
+Full review can resolve fresh passing Scenario additions to the explicit root
+`Spec.scenarios` list, including refusals and the first scenario. Inspect
+`resolved_scenario_additions` and the retained source evidence. Removing those
+declarations and registrations must reproduce the base syntax and preserve the
+model domain after reference closure. Require simple declarative sources,
+unique bindings, explicit identity-matched registrations and existing directly
+declared non-parameterized actions. Changes to existing checks or rules,
+indirect reads, opaque or duplicate registrations and supplemental source
+uncertainty keep review open. Existing deletion coverage is independent.
+
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
 `interruption` is present, inspect its location, attempts and pending work.

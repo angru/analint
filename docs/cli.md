@@ -631,6 +631,29 @@ completed rows. Detection establishes that at least one check distinguishes
 the variants. The trials leave the current verdict and static review open
 reasons as they were.
 
+`change_review.effect_restorations` asks the same question about directly
+removed or replaced effects. For example, a check that a fee is positive can
+catch deletion of `Set(Account.fee, 7)` while still passing when the old
+`Set(Account.fee, 5)` is restored. A check for the exact fee can detect the
+restoration.
+
+Each trial restores one old effect on the original current action. A
+replacement must write the same field. A removed write is appended only
+when its target is no longer written and its entity remains in the current
+model. Effects still read the pre-state simultaneously. Retained writes
+can change order. Pure additions need no trial, and an ambiguous mix of
+removed and newly written targets is reported as unavailable.
+
+Supported edits use directly imported `Set`, `Add` or `Subtract` with integer
+literals on unchanged local singleton entity fields. `Set` also supports
+boolean literals and members of a matching local `Enum` or `StrEnum`. Both
+revisions need direct action declarations with explicit effect lists,
+direct singleton effects or omitted effects. The current action must be
+registered without parameters, and its loaded effect list must match the
+current source. The base is inspected as syntax. Effect restorations use
+the same evidence, replay order, deadlines and statuses as guard
+restorations.
+
 `change_review.rule_deletions` is the combined inventory in the library result,
 both JSON formats and terminal output, including branch replacements. It joins
 the recorded example and property trials by concrete `action_id`, `component`,

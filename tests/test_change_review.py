@@ -2077,3 +2077,284 @@ spec = Spec""",
     assert report["interruption"]["stage"] == f"guard_restoration_{stage}"
     assert report["interruption"]["location"] == "action:approve.pre.1"
     assert report["scenarios"][0]["passed"]
+
+
+FEE_RESTORATION_MODEL = """
+from analint import Action, Add, Assert, Entity, Flow, If, Reachable, Scenario, Set, Spec, Subtract
+
+class Account(Entity):
+    fee: int = 0
+    credit: int = 10
+    saved: int = 0
+    previous_fee: int = 0
+
+charge = Action(effect=[Set(Account.fee, 5)])
+example = Scenario(action=charge, given=[Account()], then=[Account.fee > 0])
+spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
+"""
+
+
+@pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
+def test_restore_previous_effect_value(tmp_path, detected_by):
+    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
+    source = FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7")
+    if detected_by == "scenario":
+        source = source.replace("Account.fee > 0", "Account.fee == 7")
+    elif detected_by == "flow":
+        source = source.replace(
+            "spec = Spec",
+            "exact = Flow(given=[Account()], steps=[charge, Assert(Account.fee == 7)])\nspec = Spec",
+        ).replace("scenarios=[example]", "scenarios=[example], flows=[exact]")
+    elif detected_by == "property":
+        source = source.replace(
+            "spec = Spec", "exact = Reachable(Account.fee == 7)\nspec = Spec"
+        ).replace("scenarios=[example]", "scenarios=[example], queries=[exact]")
+    path.write_text(source)
+    plain = validate(path)
+    result = validate(path, base="HEAD", full=True)
+    review = result.change_review
+    assert plain.verdict == "PASS" and result.verdict == "INCONCLUSIVE"
+    assert result.scenario_results == plain.scenario_results
+    assert review["example_trials"]["rows"][0]["first_failure"] == {
+        "kind": "scenario",
+        "id": "example",
+    }
+    assert review["open_reasons"]["changed_action_rules"]
+    inventory = review["effect_restorations"]
+    assert inventory["status"] == "completed" and inventory["pending"] == 0
+    (row,) = inventory["rows"]
+    assert row["action_id"] == "charge" and row["source"] == {"id": "spec.py:charge", "line": 10}
+    assert row["before"] == {"expression": "Set(Account.fee, 5)", "line": 10, "index": 0}
+    assert row["after"] == {"expression": "Set(Account.fee, 7)", "line": 10, "index": 0}
+    assert row["target_index"] == 0
+    if detected_by is None:
+        assert row["status"] == "missed"
+        assert (row["example_status"], row["property_status"]) == ("missed", "no_obligations")
+        assert "first_failure" not in row
+        args = ("--base", "HEAD", "--full")
+        for compact in ((), ("--compact",)):
+            report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+            assert report["change_review"]["effect_restorations"] == inventory
+        terminal = " ".join(check(path, *args, code=4).split()).split("Effect restorations", 1)[1]
+        assert "Set(Account.fee, 5) (line 10, effect[0])" in terminal
+        assert "Set(Account.fee, 7) (line 10, effect[0]): missed" in terminal
+        assert "change_review" not in json.loads(check(path, "--base", "HEAD", "-f", "json"))
+        assert "effect_restorations" not in impact("HEAD", path)
+    elif detected_by == "property":
+        assert (row["status"], row["example_status"], row["property_status"]) == (
+            "detected",
+            "missed",
+            "detected",
+        )
+        assert row["first_failure"]["location"] == "query:exact"
+        assert row["first_failure"]["code"] == "query.not_reachable"
+        assert [r.status for r in result.query_results] == [r.status for r in plain.query_results]
+    else:
+        assert row["status"] == "detected" and row["property_status"] == "not_needed"
+        assert row["first_failure"] == {
+            "kind": detected_by,
+            "id": "exact" if detected_by == "flow" else "example",
+        }
+
+
+def test_restore_final_effect(tmp_path):
+    old = (
+        FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", "effect=Set(Account.fee, 5)")
+        + '\nraise RuntimeError("Historical source executed")\n'
+    )
+    path, _ = baseline(tmp_path, old)
+    path.write_text(
+        FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", "").replace(
+            "Account.fee > 0", "Account.fee == 0"
+        )
+    )
+    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert row["classification"] == "removed"
+    assert row["after"] is None and row["target_index"] == 0
+    assert row["first_failure"] == {"kind": "scenario", "id": "example"}
+
+
+def _reordered_effects(tmp_path):
+    retained = "Set(Account.previous_fee, Account.fee), Set(Account.saved, If(True, 1, 0))"
+    old = f"Set(Account.fee, 5), {retained}, Subtract(Account.credit, 2)"
+    new = (
+        "Add(field=Account.credit, amount=-1), Set(Account.saved, If(True, 1, 0)), "
+        "Set(Account.fee, 7), Set(Account.previous_fee, Account.fee)"
+    )
+    path, _ = baseline(
+        tmp_path,
+        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", old).replace(
+            "Action, Add,", "Action,"
+        ),
+    )
+    path.write_text(
+        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", new)
+        .replace(", Subtract\n", "\n")
+        .replace(
+            "Account.fee > 0", "Account.fee == 7, Account.previous_fee == 0, Account.saved == 1"
+        )
+        .replace(
+            "spec = Spec",
+            "balance = Scenario(action=charge, given=[Account()], then=[Account.credit == 9])\nspec = Spec",
+        )
+        .replace("scenarios=[example]", "scenarios=[example, balance]")
+    )
+    return path
+
+
+def test_effect_replacements_match_targets_independently(tmp_path, monkeypatch):
+    from analint import guard_restorations
+    from analint.validator.engine import prepare_model
+
+    path = _reordered_effects(tmp_path)
+    (action,) = prepare_model(path).spec.actions
+    effects = action.effect
+    replay = guard_restorations.example_outcome
+
+    def observe(spec, examples, trial):
+        assert trial.action is action and action.effect is effects
+        assert trial.variant.effect is not effects
+        changed = [
+            i
+            for i, (a, b) in enumerate(zip(effects, trial.variant.effect, strict=True))
+            if a is not b
+        ]
+        assert changed == [{0: 2, 3: 0}[trial.index]]
+        return replay(spec, examples, trial)
+
+    monkeypatch.setattr(guard_restorations, "example_outcome", observe)
+    rows = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert [
+        (r["before"]["index"], r["after"]["index"], r["first_failure"]["id"]) for r in rows
+    ] == [(0, 2, "example"), (3, 0, "balance")]
+    assert rows[1]["before"]["expression"] == "Subtract(Account.credit, 2)"
+
+
+@pytest.mark.parametrize(("enum_base", "values"), [("Enum", "1, 2"), ("StrEnum", "'held', 'paid'")])
+def test_restore_boolean_and_enum_effects(tmp_path, enum_base, values):
+    old = f"""
+from enum import {enum_base}
+from analint import Action, Entity, Scenario, Set as Write, Spec
+
+class Status({enum_base}):
+    HELD, PAID = {values}
+
+class Account(Entity):
+    settled: bool = False
+    status: Status = Status.HELD
+
+charge = Action(effect=[Write(Account.settled, False), Write(Account.status, Status.HELD)])
+example = Scenario(action=charge, given=[Account()], then=[Account.settled, Account.status == Status.PAID])
+spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
+"""
+    path, _ = baseline(tmp_path, old)
+    path.write_text(
+        old.replace("settled, False", "settled, True").replace(
+            "status, Status.HELD", "status, Status.PAID"
+        )
+    )
+    rows = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert [r["status"] for r in rows] == ["detected", "detected"]
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "old_tail", "new_tail", "reason"),
+    [
+        ("Set(Account.fee, 5)", "Set(Account.saved, 7)", "", "", "ambiguous"),
+        ("Set(Account.fee, 5.0)", "Set(Account.fee, 7)", "", "", "whitelist"),
+        (
+            "Set(Account.fee, 5)",
+            "Set(Account.fee, 7)",
+            "",
+            "\nsetattr(charge.effect[0], 'value', 8)\n",
+            "values",
+        ),
+        (
+            "Set(Account.fee, 5)",
+            "Set(Account.fee, 7)",
+            "\nSet = Add\n",
+            "",
+            "binding",
+        ),
+        (
+            "Set(Account.fee, 5)",
+            "Set(Account.fee, 7)",
+            "",
+            "\nSet = Add\n",
+            "binding",
+        ),
+        (
+            "history(Account.fee)",
+            "Set(Account.fee, 7)",
+            '\nraise RuntimeError("Historical source executed")\n',
+            "",
+            "binding",
+        ),
+        (
+            "Set(Account.fee, 5)",
+            "Set(Account.fee, 7), Set(Account.fee, 8)",
+            "",
+            "",
+            "ambiguous",
+        ),
+        (
+            "Set(Account.fee, 5)",
+            "",
+            "",
+            "",
+            "current model",
+        ),
+    ],
+)
+def test_unavailable_effect_restorations(tmp_path, old, new, old_tail, new_tail, reason):
+    path, _ = baseline(
+        tmp_path, FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", old) + old_tail
+    )
+    path.write_text(
+        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", new).replace(
+            "scenarios=[example]", "scenarios=[]"
+        )
+        + new_tail
+    )
+    inventory = validate(path, base="HEAD", full=True).change_review["effect_restorations"]
+    assert inventory["pending"] == 0 and inventory["status"] == "incomplete"
+    (row,) = inventory["rows"]
+    assert row["status"] == "unavailable" and reason in row["reason"]
+
+
+def test_effect_addition_has_no_restoration(tmp_path):
+    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
+    path.write_text(
+        FEE_RESTORATION_MODEL.replace(
+            "Set(Account.fee, 5)", "Set(Account.fee, 5), Set(Account.saved, 1)"
+        )
+    )
+    review = validate(path, base="HEAD", full=True).change_review
+    assert review["effect_restorations"] == {"status": "completed", "rows": [], "pending": 0}
+    assert review["open_reasons"]["changed_action_rules"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_interrupted_effect_restorations_keep_completed_evidence(tmp_path, monkeypatch):
+    from analint import guard_restorations
+
+    path = _reordered_effects(tmp_path)
+    replay = guard_restorations.example_outcome
+
+    def interrupt(spec, examples, trial):
+        if trial.index == 3:
+            signal.raise_signal(signal.SIGALRM)
+        return replay(spec, examples, trial)
+
+    monkeypatch.setattr(guard_restorations, "example_outcome", interrupt)
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    )
+    inventory = report["change_review"]["effect_restorations"]
+    assert inventory["status"] == "incomplete" and inventory["pending"] == 1
+    first, second = inventory["rows"]
+    assert first["first_failure"] == {"kind": "scenario", "id": "example"}
+    assert second["status"] == "unresolved" and second["example_status"] == "pending"
+    assert report["interruption"]["stage"] == "effect_restoration_examples"
+    assert report["interruption"]["location"] == "action:charge.effect.3"
+    assert all(r["passed"] for r in report["scenarios"])

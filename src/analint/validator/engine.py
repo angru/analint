@@ -146,7 +146,7 @@ class PreparedModel:
     never_fired_scope_note: str | None = None
     change_review: dict | None = None
     review_sources: dict[str, dict] = field(default_factory=dict)
-    restoration_trials: dict[int, Trial] = field(default_factory=dict)
+    restoration_trials: dict[str, dict[int, Trial]] = field(default_factory=dict)
 
     @property
     def has_structural_errors(self) -> bool:
@@ -509,17 +509,11 @@ def _validate_prepared(
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
         report_rule_deletions(prepared.change_review)
-        replay_restoration_examples(
-            spec, result, prepared.restoration_trials, valid=selection is not None
-        )
-        replay_restoration_properties(
-            spec,
-            result,
-            prepared.restoration_trials,
-            max_states=max_states,
-            sliced=sliced,
-            fast=portfolio,
-        )
+        for part, trials in prepared.restoration_trials.items():
+            replay_restoration_examples(spec, result, part, trials, valid=selection is not None)
+            replay_restoration_properties(
+                spec, result, part, trials, max_states=max_states, sliced=sliced, fast=portfolio
+            )
     return result
 
 

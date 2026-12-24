@@ -196,7 +196,7 @@ def validate(
     ``base`` scopes never_fired diagnostics to affected actions without changing selection.
     ``full`` requires a base and an unfiltered check. It executes trusted history in
     a fresh process and compares loaded models; ``deadline`` and ``coverage_seconds``
-    override the review wall-clock and coverage allowances.
+    override the review wall-clock and coverage allowances and require ``full=True``.
     The explain_invariants option reports checks attempted in the executed examples.
     Explicit property selections limit sliced action coverage to their dependencies.
 
@@ -246,6 +246,8 @@ def validate(
             "write_lock": write_lock,
         }
         return validate_full(path, base, options, deadline, coverage_seconds)
+    if deadline is not None or coverage_seconds is not None:
+        raise SelectionError("library review time limits require full=True")
     prepared = prepare_model(path, what_if=extra)
     entry = resolve_entry(path) if prepared.spec is not None else None
     if (

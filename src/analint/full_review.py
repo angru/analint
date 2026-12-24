@@ -8,6 +8,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
+from analint.models.enabled import _Enabled
+from analint.models.root import Spec, model_nodes
 from analint.reporter.base import ValidationResult
 from analint.review_snapshot import encoded
 
@@ -338,6 +340,20 @@ def compact_review(review: dict) -> dict:
     return result
 
 
+def include_action_dependents(spec: Spec, affected: set[str]) -> None:
+    """Follow family bindings and Enabled references to a fixed point."""
+    dependencies = {
+        action.id: {node.action.id for node in model_nodes([action]) if isinstance(node, _Enabled)}
+        | ({action.family} if action.family else set())
+        for action in (*spec._declared_actions, *spec.actions)
+    }
+    while True:
+        dependents = {key for key, reads in dependencies.items() if reads & affected} - affected
+        if not dependents:
+            return
+        affected.update(dependents)
+
+
 def review_current(payload: dict) -> ValidationResult:
     from time import monotonic
 
@@ -407,18 +423,18 @@ def review_current(payload: dict) -> ValidationResult:
         # values or source-only edits require a wider current probe scope.
         action_rows = [r for r in report["changes"] if r["id"].startswith("Action:")]
         affected = {r["id"].split(":", 1)[1] for r in action_rows}
-        if any(a.family in affected for a in spec.actions):
-            affected.update(a.id for a in spec.actions if a.family in affected)
         if (
             len(action_rows) != len(report["changes"])
             or before["unsupported"]
             or after["unsupported"]
+            or prepared.has_structural_errors
             or report["new_diagnostics"]
             or not affected
         ):
             affected = {a.id for a in spec.actions}
             report["trial_scope"] = "all_current_actions"
         else:
+            include_action_dependents(spec, affected)
             report["trial_scope"] = "loaded_action_changes"
         ids = sorted(affected & {a.id for a in spec.actions})
         report["affected_actions"] = ids

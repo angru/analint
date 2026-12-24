@@ -5,6 +5,7 @@ import os
 import py_compile
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -125,6 +126,32 @@ def test_package_contributors_and_initializer(tmp_path):
     (path.parent / "__init__.py").write_text("external = 3\n")
     r = full(path)
     assert "review_book/__init__.py" in r["change_review"]["source_edits"]
+
+
+def test_symlinked_temporary_directory(tmp_path, monkeypatch):
+    repo = tmp_path / "model"
+    repo.mkdir()
+    path = baseline(
+        repo,
+        "from limits import LIMIT\n" + MODEL.replace("age >= 18", "age >= LIMIT"),
+        files={"limits.py": "LIMIT = 18\n"},
+        package=True,
+    )
+    temporary = tmp_path / "temporary"
+    temporary.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(temporary, target_is_directory=True)
+    monkeypatch.setenv("TMPDIR", str(alias))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.chdir(repo)
+    path.write_text("# comment\n" + path.read_text())
+    assert full(path, code=0)["verdict"] == "PASS"
+    (repo / "limits.py").write_text("LIMIT = 16\n")
+    report = full(path)
+    (change,) = changes(report, "Action:approve", "pre")
+    assert change["before_index"] == change["after_index"] == 0
+    assert "limits.py" in report["change_review"]["source_edits"]
+    assert not list(temporary.iterdir())
 
 
 @pytest.mark.parametrize("remove", [False, True])
@@ -302,6 +329,13 @@ def test_usage(tmp_path, flags):
         validate(path, base="HEAD", full=True, checks=["accept"])
 
 
+@pytest.mark.parametrize("limit", ["deadline", "coverage_seconds"])
+def test_library_review_limits_require_full(tmp_path, limit):
+    path = baseline(tmp_path)
+    with pytest.raises(SelectionError, match="require full=True"):
+        validate(path, **{limit: 1})
+
+
 def test_current_and_historical_load_errors(tmp_path):
     path = baseline(tmp_path, "invalid ?\n")
     path.write_text(MODEL)
@@ -407,6 +441,48 @@ spec = Spec(id="gate", name="Gate", actions=[first, second, probe], scenarios=[c
         row["after"]
     )
     assert changes(r, "Action:probe", "explore_pre") and changes(r, "spec", "initial")
+
+
+@pytest.mark.parametrize("parameterized", [False, True])
+def test_probe_scope_includes_enabled_dependents(tmp_path, parameterized):
+    source = MODEL.replace("from analint import ", "from analint import Enabled, Param, ")
+    source = (
+        source.replace(
+            "accept = Scenario",
+            "probe = Action(pre=[Enabled(approve), Applicant.age >= 16])\n"
+            "indirect = Action(pre=[Enabled(probe)])\n"
+            "unrelated = Action(pre=[Applicant.approved == False])\n"
+            "probe_refusal = Scenario(action=probe, given=[Applicant(age=15)], expected=Expect.FAIL)\n"
+            "accept = Scenario",
+        )
+        .replace("actions=[approve]", "actions=[approve, probe, indirect, unrelated]")
+        .replace("scenarios=[accept, refuse]", "scenarios=[accept, refuse, probe_refusal]")
+    )
+    if parameterized:
+        source = source.replace("probe = Action(", 'probe = Action(params=[Param("n", 1, 2)], ')
+        source = source.replace("Enabled(probe)", "Enabled(probe, n=1)")
+        source = source.replace("action=probe,", "action=probe.bind(n=1),")
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("age >= 18", "age >= 16"))
+    review = full(path)["change_review"]
+    assert {row["id"] for row in review["changes"]} == {"Action:approve"}
+    expected = [
+        "approve",
+        "indirect",
+        *(["probe(n=1)", "probe(n=2)"] if parameterized else ["probe"]),
+    ]
+    assert review["affected_actions"] == expected
+    assert review["trial_scope"] == "loaded_action_changes"
+    rows = review["rule_deletions"]["rows"]
+    assert {row["action_id"] for row in rows} == set(expected)
+    for action_id in expected[2:]:
+        assert [
+            (row["component"], row["index"]) for row in rows if row["action_id"] == action_id
+        ] == [("pre", 0), ("pre", 1)]
+    assert [row["status"] for row in rows if row["action_id"] == expected[2]] == [
+        "missed",
+        "missed",
+    ]
 
 
 def test_custom_init_is_opaque_even_when_values_match(tmp_path):

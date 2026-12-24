@@ -493,6 +493,8 @@ wall deadline covers both loads, current validation, comparison and probes.
 Use `--deadline 60` to override it. Completed failures take precedence over
 uncertainty. A historical comparison input error returns exit 2; failure to
 load the current spec returns exit 3.
+The current profile and lock govern verification. The loaded-model report
+does not inventory changes to `analint.toml`, `analint.lock` or an external profile.
 
 PASS requires completed passing current validation and positively established
 identity. The typed snapshot covers composed model membership, declared and
@@ -525,7 +527,8 @@ When review remains open, read these sections of regular JSON:
 | `open_reasons` | Reasons the comparison requires an owner's review. |
 
 When all loaded differences identify action changes and the snapshot has no
-unknown fragments, probes follow those concrete actions and their bindings.
+unknown fragments, probes follow those concrete actions, their bindings and
+actions that depend on them through `Enabled`, including indirect dependencies.
 Other model changes, unknown loaded values and source-only edits widen the
 probe scope. Source independence remains a separate reason to keep review open.
 The `trial_scope` field describes this selection.

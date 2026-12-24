@@ -398,7 +398,9 @@ def validate_full(
     # Resolve the current import environment without requiring a valid revision
     # before the current model has loaded.
     with tempfile.TemporaryDirectory(prefix="analint-review-") as temp:
-        directory = Path(temp)
+        # The entry loader resolves paths, including macOS's /var and /tmp
+        # aliases. Both workers must use that same canonical historical root.
+        directory = Path(temp).resolve()
         try:
             try:
                 root = Path(
@@ -421,7 +423,7 @@ def validate_full(
                     "path": path.absolute(),
                     "historical": False,
                     "paths": import_paths(root, root, historical=False),
-                    "directory": temp,
+                    "directory": directory,
                     "base": base,
                     "options": options,
                     "end": end,

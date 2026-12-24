@@ -187,12 +187,7 @@ def run_bounded(
     check: Callable[[], ValidationResult],
     seconds: float | None,
     coverage: float | None,
-    *,
-    default_seconds: float | None = None,
 ) -> ValidationResult:
-    explicit = seconds is not None or coverage is not None
-    if seconds is None:
-        seconds = default_seconds
     if seconds is None and coverage is None:
         return check()
     for value in (seconds, coverage):
@@ -200,12 +195,9 @@ def run_bounded(
             raise SelectionError("time limits must be finite positive seconds")
     use_timer = hasattr(signal, "setitimer") and current_thread() is main_thread()
     if not use_timer:
-        if explicit:
-            raise SelectionError("check time limits require a POSIX main thread")
+        raise SelectionError("check time limits require a POSIX main thread")
     elif signal.getitimer(signal.ITIMER_REAL)[0]:
-        if explicit:
-            raise SelectionError("another real-time interval timer is already active")
-        use_timer = False
+        raise SelectionError("another real-time interval timer is already active")
 
     def expire(*_: object) -> None:
         # A finalizer can swallow exceptions. Latch expiry and retry until

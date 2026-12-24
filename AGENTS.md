@@ -786,6 +786,39 @@ of its old value. Unresolved or missed evidence for either keeps review open.
 Retain other trials and source evidence. Report the reason on the existing
 effect restoration row as `review_resolution`.
 
+The `allow-inactive-move` case in `tests/test_full_review_examples.py` remains
+a strict known gap. The current model passes, the completed guard restoration
+detects the removed named top-level guard at index 0 with the added scenario
+`move-card/inactive-user` as its first failure, and the independent reversal
+fails exactly that scenario. Example trials completed and the passing baseline
+has checks but no property obligations. Full review is still INCONCLUSIVE.
+The original and current composed membership can be resolved explicitly and
+the loaded membership helper accepts the current model. The obstacles are the single
+edited-module dispatcher, root-only scenario removal, and the source-use
+restrictions. `_single_use` rejects the fresh scenario's import alias, while
+the combined `_safe_source` policy rejects the relative imports, fixture
+helpers and flow action references. The namespace-only policy accepts the
+taskboard sources, including an experimental retained check using a helper
+that returns `Enabled(move_card)`. That experiment still detects restoration
+at the new scenario, so namespace inspection and trial success alone cannot
+establish independence of the retained checks.
+
+A narrow prototype reused the reconstruction, membership, domain and trial
+helpers. It resolved the target and left missed restoration, weakened retained
+checks and the indirect helper probe open. After formatting it required 203
+production insertions and seven deletions (+196 lines). Its composed-use scan
+still needed an audit of imported declaration bindings, and its restored-model
+closure needed the separate retained-domain check without the new scenario.
+It was discarded under the roughly 150-line limit.
+A future proof needs exact ordered reconstruction of the removed guard, fresh
+scenario, direct import alias and contract registration across the three
+compared modules. It also needs a cross-module registration-use policy for
+imported objects and helper bodies, explicit membership and identity agreement,
+domain reclosure with the restored guard and retained behaviour, and a
+completed unique exact restoration detected first by the new accepting scenario
+on a passing, nonempty baseline. Keep the existing gates, historical
+observations and independent reversal probe when the gap is eventually closed.
+
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.
 Query logic lives in `src/analint/query.py` — plain dict-returning functions

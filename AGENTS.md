@@ -654,7 +654,10 @@ unchanged singleton targets and loaded-value agreement. Replay each occurrence
 independently, preserving other current uses and checks. Keep definition
 identity, values, lines and occurrence indices in the existing restoration
 inventories. Historical source is inspected as syntax. Restoration evidence
-alone leaves static open reasons in place.
+alone leaves static open reasons in place. The terminal review uses a single
+restoration row for an exact matching source occurrence, previews unmatched
+source evidence and keeps incomplete work and the JSON pointer visible. Keep
+both JSON inventories and all open reasons unchanged by terminal formatting.
 
 Keep one ordered `rule_deletions.rows` record per completed example deletion
 trial, keyed by concrete action ID, component, index and optional path.

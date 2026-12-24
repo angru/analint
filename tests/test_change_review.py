@@ -79,6 +79,44 @@ def check(path, *args, code=0):
     return result.output
 
 
+def assert_removed_guard(review, key):
+    (rule,) = review["changed_action_rules"]
+    assert (rule["key"], rule["id"], rule["component"], rule["classification"]) == (
+        key,
+        "approve",
+        "pre",
+        "removed",
+    )
+    assert rule["before"] == {"expression": "Approval.eligible", "line": 8, "index": 0}
+    assert rule["after"] is None and review["open_reasons"]["changed_action_rules"]
+    (restored,) = review["guard_restorations"]["rows"]
+    assert restored["action_id"] == "approve" and restored["source"] == {"id": key, "line": 8}
+    assert restored["before"] == rule["before"] and restored["after"] is None
+    assert restored["status"] == restored["example_status"] == "missed"
+    assert restored["property_status"] == "passed"
+    return restored
+
+
+def assert_removed_guard_terminal(path, key="spec.py:approve"):
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    detail = f"approve ({key}) Approval.eligible (line 8, pre[0]) → absent: missed"
+    assert terminal.count("Approval.eligible") == 1
+    assert f"{detail}; examples passed; properties passed; comparison:" in terminal
+    assert "INCONCLUSIVE" in terminal and "change_review in -f json" in terminal
+    assert "Changed declarations need review" not in terminal
+    assert "Source edits may affect behavior outside the static inventory" not in terminal
+    for empty in (
+        "Effect restorations",
+        "Example trials:",
+        "Property trials:",
+        "Rule deletion inventory:",
+        "Actionable deletions",
+        "Unresolved deletions",
+    ):
+        assert empty not in terminal
+    return terminal
+
+
 @pytest.mark.parametrize("format_args", [("-f", "json"), ("-f", "json", "--compact"), ()])
 @pytest.mark.parametrize("stage", ["load", "comparison"])
 def test_default_deadline_before_review_prepared(tmp_path, monkeypatch, format_args, stage):
@@ -160,50 +198,42 @@ def test_default_deadline_keeps_structural_failure_during_source_comparison(tmp_
 
 
 @pytest.mark.parametrize(
-    "historical_tripwire", ["", '\nraise RuntimeError("Historical source executed")\n']
+    ("rule_file", "conditional", "historical_tripwire"),
+    [
+        ("rules.py", True, ""),
+        ("rules.py", True, '\nraise RuntimeError("Historical source executed")\n'),
+        ("__init__.py", False, ""),
+        ("rules.py", False, ""),
+    ],
 )
-def test_removed_guard_in_conditionally_loaded_module(tmp_path, historical_tripwire):
-    path, commit = baseline(
-        tmp_path,
-        "if True:\n    from .rules import spec\n",
-        package_files={
-            "__init__.py": "",
-            "rules.py": MODEL + historical_tripwire,
-        },
-    )
-    rules = path.with_name("rules.py")
-    rules.write_text(NO_GUARD)
-    key = f"{rules.relative_to(tmp_path)}:approve"
+def test_removed_guard_in_loaded_module(tmp_path, rule_file, conditional, historical_tripwire):
+    # Importing spec.py binds package.spec; use a different model name in initializers.
+    source = MODEL if conditional else MODEL.replace("spec = Spec", "model = Spec")
+    files = {rule_file: source + historical_tripwire}
+    if rule_file == "rules.py":
+        files["__init__.py"] = "" if conditional else "from .rules import model\n"
+    entry = "if True:\n    from .rules import spec\n" if conditional else '"""Approval model."""\n'
+    path, commit = baseline(tmp_path, entry, package_files=files)
+    rules = path.with_name(rule_file)
+    rules.write_text(source.replace("pre=[Approval.eligible], ", ""))
+    relative = str(rules.relative_to(tmp_path))
+    key = f"{relative}:approve"
     plain = json.loads(check(path, "-f", "json"))
-    assert plain["verdict"] == "PASS" and plain["passed"] is True
     focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
-    assert focused["never_fired_scope"] == {"base": commit, "actions": []}
-    assert impact("HEAD", path)["changed_action_rules"] == []
-
-    args = ("--base", "HEAD", "--full")
-    for compact in ((), ("--compact",)):
-        report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+    assert plain["verdict"] == focused["verdict"] == "PASS" and plain["passed"] is True
+    assert focused["never_fired_scope"] == {
+        "base": commit,
+        "actions": [] if conditional else ["approve"],
+    }
+    static = impact("HEAD", path)["changed_action_rules"]
+    for report in review_json_formats(path):
         assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
         assert report["never_fired_scope"] == {"base": commit, "actions": ["approve"]}
         review = report["change_review"]
-        (rule,) = review["changed_action_rules"]
-        assert (rule["key"], rule["id"], rule["component"], rule["classification"]) == (
-            key,
-            "approve",
-            "pre",
-            "removed",
-        )
-        assert rule["before"] == {"expression": "Approval.eligible", "line": 8, "index": 0}
-        assert rule["after"] is None
-        (restoration,) = review["guard_restorations"]["rows"]
-        assert restoration["action_id"] == "approve"
-        assert restoration["source"] == {"id": key, "line": 8}
-        assert restoration["before"] == rule["before"]
-        assert restoration["after"] is None and restoration["status"] == "missed"
-    terminal = " ".join(check(path, *args, code=4).split())
-    assert "approve pre: removed" in terminal and "INCONCLUSIVE" in terminal
-    restoration = terminal.split("Guard restorations", 1)[1]
-    assert key in restoration and "Approval.eligible" in restoration and "missed" in restoration
+        assert_removed_guard(review, key)
+        assert review["source_edits"] == [relative]
+        assert static == ([] if conditional else review["changed_action_rules"])
+    assert_removed_guard_terminal(path, key)
 
 
 def test_weakened_check_in_module_imported_by_function(tmp_path):
@@ -319,45 +349,6 @@ def test_loaded_source_through_external_alias_is_a_comparison_error(tmp_path):
     assert error["error"].endswith(f"/{alias}.py")
 
 
-@pytest.mark.parametrize("rule_file", ["__init__.py", "rules.py"])
-def test_removed_guard_in_implicit_entry_initializer(tmp_path, rule_file):
-    # Importing spec.py binds the submodule as package.spec, so name the root model separately.
-    source = MODEL.replace("spec = Spec", "model = Spec")
-    files = {rule_file: source}
-    if rule_file == "rules.py":
-        files["__init__.py"] = "from .rules import model\n"
-    path, commit = baseline(tmp_path, '"""Approval model."""\n', package_files=files)
-    rules = path.with_name(rule_file)
-    rules.write_text(source.replace("pre=[Approval.eligible], ", ""))
-
-    plain = json.loads(check(path, "-f", "json"))
-    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
-    assert plain["verdict"] == focused["verdict"] == "PASS"
-    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
-    assert report["verdict"] == "INCONCLUSIVE"
-    assert (
-        report["never_fired_scope"]
-        == focused["never_fired_scope"]
-        == {"base": commit, "actions": ["approve"]}
-    )
-    review = report["change_review"]
-    key = f"{rules.relative_to(tmp_path)}:approve"
-    (row,) = review["changed_action_rules"]
-    assert (row["key"], row["id"], row["component"], row["classification"]) == (
-        key,
-        "approve",
-        "pre",
-        "removed",
-    )
-    assert row["before"] == {"expression": "Approval.eligible", "line": 8, "index": 0}
-    assert row["after"] is None
-    assert review["source_edits"] == [str(rules.relative_to(tmp_path))]
-    assert review["open_reasons"]["changed_action_rules"]
-    assert impact("HEAD", path)["changed_action_rules"] == [row]
-    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "approve pre: removed" in terminal and "Approval.eligible" in terminal
-
-
 def test_implicit_intermediate_initializer_with_repeated_and_cyclic_imports(tmp_path):
     source = MODEL.replace("given=[Approval(eligible=True)])", "given=[Approval(eligible=False)])")
     source += "\nfrom .inner import leaf\nfrom pathlib import Path\n"
@@ -407,7 +398,8 @@ def test_implicit_intermediate_initializer_with_repeated_and_cyclic_imports(tmp_
     assert review["changed_checks"] == [goal]
     assert review["source_edits"] == [key]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "approve pre: removed" in terminal and "goal declaration: reversed" in terminal
+    assert "Approval.eligible (line 8, pre[0]) → absent: detected" in terminal
+    assert "goal declaration: reversed" in terminal
     assert not historical.exists() and current.exists()
 
 
@@ -459,45 +451,6 @@ def test_unchanged_initializers_and_unrelated_packages_keep_review_closed(tmp_pa
     assert not report["change_review"]["source_edits"]
 
 
-@pytest.mark.parametrize("compact", [(), ("--compact",)])
-def test_removed_last_guard_keeps_review_open(tmp_path, compact):
-    path, commit = baseline(tmp_path)
-    path.write_text(NO_GUARD)
-    args = ("-f", "json", *compact)
-    plain = json.loads(check(path, *args))
-    focused = json.loads(check(path, *args, "--base", "HEAD"))
-    assert plain["verdict"] == focused["verdict"] == "PASS"
-    assert "change_review" not in plain and "change_review" not in focused
-    assert "CHANGE REVIEW" not in check(path, "--base", "HEAD")
-
-    report = json.loads(check(path, *args, "--base", "HEAD", "--full", "--strict", code=4))
-    assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
-    assert report["scenarios"][0]["passed"]
-    assert report["queries"][0]["status"] == "PASS"
-    assert (
-        report["never_fired_scope"]
-        == focused["never_fired_scope"]
-        == {"base": commit, "actions": ["approve"]}
-    )
-    review = report["change_review"]
-    assert review["base"] == commit
-    assert review["open_reasons"]["changed_action_rules"]
-    (row,) = review["changed_action_rules"]
-    assert (row["id"], row["component"], row["classification"]) == ("approve", "pre", "removed")
-    assert row["before"]["expression"] == "Approval.eligible" and row["after"] is None
-    trials = review["example_trials"]
-    assert trials["status"] == "completed" and trials["pending"] == 0
-    assert [(r["component"], r["example_status"]) for r in review["rule_deletions"]["rows"]] == [
-        ("effect", "detected")
-    ]
-    # All static evidence has the same row shapes and contents as standalone impact.
-    for key, value in impact("HEAD", path).items():
-        assert review[key] == value
-    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "approve pre: removed" in terminal and "Approval.eligible" in terminal
-    assert "INCONCLUSIVE" in terminal and "change_review in -f json" in terminal
-
-
 def test_import_only_reversal_without_action_or_declaration_deltas(tmp_path):
     source = MODEL.replace("Reachable,", "Unreachable as Check,").replace(
         "goal = Reachable", "goal = Check"
@@ -519,16 +472,36 @@ def test_import_only_reversal_without_action_or_declaration_deltas(tmp_path):
     assert row["before"]["constructor"] == "Unreachable"
     assert row["after"]["constructor"] == "Reachable"
     assert review["open_reasons"]["changed_checks"]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "goal declaration: reversed" in terminal
+    assert "(Unreachable)" in terminal and "(Reachable)" in terminal
 
 
-def test_source_fallback_without_inventory_or_declaration_deltas(tmp_path):
-    path, _ = baseline(tmp_path)
-    path.write_text(MODEL.replace("Action, Entity,", "Action, Entity, Field,"))
+@pytest.mark.parametrize("edit", ["import", "order", "declaration"])
+def test_source_fallback_without_detailed_inventory(tmp_path, edit):
+    source = MODEL + "\nother = 1\n"
+    path, _ = baseline(tmp_path, source)
+    example, goal = MODEL.splitlines()[8:10]
+    path.write_text(
+        {
+            "import": source.replace("Action, Entity,", "Action, Entity, Field,"),
+            "order": source.replace(f"{example}\n{goal}", f"{goal}\n{example}"),
+            "declaration": source.replace("other = 1", "other = 2"),
+        }[edit]
+    )
     report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
     review = report["change_review"]
-    assert review["open_reasons"].keys() == {"source_edits"}
+    reasons = {"source_edits", "changed"} if edit == "declaration" else {"source_edits"}
+    assert review["open_reasons"].keys() == reasons
     assert review["source_edits"] == ["spec.py"]
     assert report["never_fired_scope"]["actions"] == []
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    if edit == "declaration":
+        assert "spec.py:other (no direct rule or check inventory row)" in terminal
+    else:
+        assert (
+            "Source edits may affect behavior outside the static inventory. (1) spec.py" in terminal
+        )
 
 
 def test_removed_check_and_membership_are_retained(tmp_path):
@@ -544,8 +517,10 @@ def test_removed_check_and_membership_are_retained(tmp_path):
     assert review["changed_checks"][0]["classification"] == "removed"
     assert review["membership_review"][0]["id"] == "goal"
     assert review["open_reasons"]["membership_review"]
-    assert "goal declaration: removed" in " ".join(
-        check(path, "--base", "HEAD", "--full", code=4).split()
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert (
+        "goal declaration: removed" in terminal
+        and "Check registration changes need review" in terminal
     )
 
 
@@ -900,8 +875,10 @@ def test_field_edit_has_independent_review_evidence(tmp_path, source):
         }
     ]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "spec.py:Approval (no direct rule or check inventory row)" in terminal
     assert "spec.py:Approval.eligible default: changed before: False after: True" in terminal
+    assert "Changed declarations need review" not in terminal
+    if source == NO_GUARD:
+        assert "Approval.eligible (line 8, pre[0]) → absent: unavailable" in terminal
 
 
 def test_full_review_keeps_bound_and_terminal_changes_open(tmp_path):
@@ -1076,6 +1053,10 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
     assert not execution["accepted_scenarios"] and not execution["refused_scenarios"]
     assert execution["property_evidence"] == "unavailable"
     assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", "--deadline", "10", code=4).split())
+    assert "Partial report" in terminal and "Example trials: not_run (1 pending)" in terminal
+    assert "Approval.eligible (line 8, pre[0]) → absent: unresolved" in terminal
+    assert "Unfinished guard work: 1 trials" in terminal
 
 
 @pytest.mark.parametrize(
@@ -1225,11 +1206,13 @@ def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monke
         result = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=4))
         assert result["change_review"] == report.change_review
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "Example trials: completed (1 detected, 1 missed, 0 untested, 0 pending)" in terminal
     assert terminal.count("approve pre[0]: Approval.eligible") == 1
     assert "Equality covers accepted transitions on complete legal inputs" in terminal
     assert "Actionable deletions (1)" in terminal
-    assert "approve pre[0]: Approval.eligible == True (spec.py:approve, line 8)" in terminal
+    assert (
+        "approve pre[0]: Approval.eligible == True (spec.py:approve, line 8) — examples passed, properties passed"
+        in terminal
+    )
     ordinary = validate(path, fast=False)
     assert ordinary.change_review is None and ordinary.is_successful
     assert ordinary.scenario_results == report.scenario_results
@@ -1775,13 +1758,12 @@ def test_property_trials_check_only_example_survivors(tmp_path, compact):
     assert inventory["status"] == "incomplete" and trials["pending"] == 1
     assert miss["status"] == "unresolved" and miss["property_status"] == "missing"
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    actionable = terminal.split("Actionable deletions", 1)[1]
+    assert "Actionable deletions (1)" in terminal
     assert (
-        "Property trials: completed (2 detected, 1 passed, 0 inconclusive, 0 invalid, 0 pending)"
-        in terminal
+        "approve pre[1]: Gate.opened == False (spec.py:approve, line 7) — examples passed, properties passed"
+        in actionable
     )
-    actionable = terminal.split("Rule deletion inventory:", 1)[1]
-    assert "Actionable deletions (1)" in actionable
-    assert "approve pre[1]: Gate.opened == False (spec.py:approve, line 7)" in actionable
     assert "approve pre[0]" not in actionable and "approve effect[1]" not in actionable
 
 
@@ -2155,8 +2137,8 @@ def test_conditional_fee_branch_review(tmp_path, detected_by):
 
     if detected_by is None:
         terminal = " ".join(check(path, *args, code=4).split())
-        actionable = terminal.split("Rule deletion inventory:", 1)[1]
-        assert "Actionable deletions (1)" in actionable
+        actionable = terminal.split("Actionable deletions", 1)[1]
+        assert "Actionable deletions (1)" in terminal
         assert "charge effect[0].value.else_value: Replace 5 with 1" in actionable
 
 
@@ -2417,7 +2399,7 @@ def test_covered_identical_guard_rewrite(
         assert report["change_review"] == review
     terminal = " ".join(check(path, "--base", "HEAD", "--full").split())
     assert "Equivalent guard rewrite for approve pre[0]" in terminal
-    assert f"{old} → {new}" in terminal
+    assert f"{old} (line" in terminal and f"→ {new} (line" in terminal
     assert "No source changes detected" not in terminal
 
 
@@ -2531,6 +2513,8 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
     if gap == "import":
         assert review["open_reasons"].keys() == {"changed", "source_edits", "changed_action_rules"}
         assert len(review["changed_action_rules"]) == 1
+        terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+        assert "inventory may cover only some source edits" in terminal
     if gap == "check":
         assert review["open_reasons"]["changed_checks"]
 
@@ -3220,6 +3204,10 @@ def test_final_guard_removal_without_relevant_examples(tmp_path):
     assert row["before"]["expression"] == "Approval.eligible"
     assert row["example_status"] == "untested" and row["status"] == "detected"
     assert row["first_failure"]["location"] == "query:goal"
+    terminal = restoration_terminal(path, "guard_restorations", review["guard_restorations"])
+    assert (
+        "→ absent: detected by query:goal (query.not_reachable); no relevant examples" in terminal
+    )
 
 
 def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkeypatch):
@@ -3301,6 +3289,12 @@ def test_guard_replacements_are_independent(tmp_path):
         (0, "younger"),
         (1, "lower_score"),
     ]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    for row in rows:
+        before, after = row["before"], row["after"]
+        assert terminal.count(before["expression"]) == 1
+        detail = f"{before['expression']} (line {before['line']}, pre[{before['index']}]) → {after['expression']} (line {after['line']}, pre[{after['index']}])"
+        assert f"{detail}: detected by scenario {row['first_failure']['id']}" in terminal
 
 
 @pytest.mark.parametrize("detected_by", [None, "scenario", "property"])
@@ -4348,7 +4342,7 @@ def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
         report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
         assert report["change_review"] == review
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    inventory = terminal.split("Rule deletion inventory:", 1)[1]
+    inventory = terminal.split("Actionable deletions", 1)[1]
     assert "duplicate pre[0]" in inventory and "needs joint coverage review" in inventory
     assert "conditional effect[0].value.then_value" in inventory
     assert "conditional effect[0].value.else_value" not in inventory
@@ -4637,40 +4631,65 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
             )
 
 
-@pytest.mark.parametrize("with_solver", [False, True])
-def test_compare_restored_last_guard_without_deletion_misses(tmp_path, monkeypatch, with_solver):
+@pytest.mark.parametrize("with_solver", [None, False, True])
+def test_removed_last_guard_keeps_review_open(tmp_path, monkeypatch, with_solver):
     from analint import deletion_comparison, restoration_comparison
 
     monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected_solver)
-    if with_solver:
+    if with_solver is True:
         pytest.importorskip("z3")
-    else:
+    elif with_solver is False:
         monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
-    path, _ = baseline(tmp_path, MODEL + '\nraise RuntimeError("Historical source executed")\n')
+    # Exercise isolated edits and historical source that must never be executed.
+    source = (
+        MODEL
+        if with_solver is None
+        else MODEL + '\nraise RuntimeError("Historical source executed")\n'
+    )
+    path, commit = baseline(tmp_path, source)
     path.write_text(NO_GUARD)
     result = validate(path, base="HEAD", full=True, fast=False)
     review = result.change_review
-    (raw,) = review["guard_restorations"]["rows"]
-    assert raw["status"] == raw["example_status"] == "missed"
-    assert raw["property_status"] == "passed" and raw["after"] is None
-    assert raw["before"]["expression"] == "Approval.eligible"
+    raw = assert_removed_guard(review, "spec.py:approve")
+    assert result.verdict == "INCONCLUSIVE"
     assert not with_status(review["rule_deletions"], "missed")
-    assert review["open_reasons"]["changed_action_rules"] and result.verdict == "INCONCLUSIVE"
-    decision = (
-        {"status": "current_only", "never_accepted": False}
-        if with_solver
-        else {"status": "unknown", "reason": "Optional Z3 solver is unavailable"}
-    )
-    assert raw["comparison"] == decision
+    assert [(r["component"], r["example_status"]) for r in review["rule_deletions"]["rows"]] == [
+        ("effect", "detected")
+    ]
+    trials = review["example_trials"]
+    assert trials["status"] == "completed" and trials["pending"] == 0
+    assert review["base"] == commit
+    for key, value in impact("HEAD", path).items():
+        assert review[key] == value
+    if with_solver is not None:
+        decision = (
+            {"status": "current_only", "never_accepted": False}
+            if with_solver
+            else {"status": "unknown", "reason": "Optional Z3 solver is unavailable"}
+        )
+        assert raw["comparison"] == decision
     assert review["guard_restorations"]["pending_comparisons"] == 0
     assert "restoration_comparison" not in review and "deletion_comparison" not in review
-    for report in review_json_formats(path):
-        assert report["change_review"] == review
-    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    detail = "approve (spec.py:approve) Approval.eligible (line 8, pre[0]) → absent: missed"
-    assert terminal.count(detail) == 1 and f"{detail}; comparison:" in terminal
-    assert ("current only" if with_solver else "Optional Z3 solver is unavailable") in terminal
-    assert json.loads(check(path, "--base", "HEAD", "-f", "json"))["verdict"] == "PASS"
+    for compact in ((), ("--compact",)):
+        args = ("-f", "json", *compact)
+        plain = json.loads(check(path, *args))
+        focused = json.loads(check(path, *args, "--base", "HEAD"))
+        assert plain["verdict"] == focused["verdict"] == "PASS"
+        assert "change_review" not in plain and "change_review" not in focused
+        for strict in ((), ("--strict",)):
+            report = json.loads(check(path, *args, "--base", "HEAD", "--full", *strict, code=4))
+            assert report["change_review"] == review
+            assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+            assert report["scenarios"][0]["passed"] and report["queries"][0]["status"] == "PASS"
+            assert (
+                report["never_fired_scope"]
+                == focused["never_fired_scope"]
+                == {"base": commit, "actions": ["approve"]}
+            )
+    assert "CHANGE REVIEW" not in check(path, "--base", "HEAD")
+    terminal = assert_removed_guard_terminal(path)
+    if with_solver is not None:
+        assert ("current only" if with_solver else "Optional Z3 solver is unavailable") in terminal
 
 
 @pytest.mark.parametrize(

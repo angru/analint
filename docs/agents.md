@@ -96,7 +96,11 @@ Full review shares five seconds across the entire command by default. If
 On POSIX, rerun with a larger `--deadline` (for example `--deadline 60`) to
 finish the review. Unfinished work leaves the verdict INCONCLUSIVE unless a
 failure already takes precedence.
-Follow `change_review.open_reasons` to the evidence that needs review.
+Follow `change_review.open_reasons` to the evidence that needs review. The
+terminal combines matching source occurrences and restoration results, with
+separate warnings for independent edits and unfinished work. Follow its JSON
+pointer for the complete evidence, including source edits outside the detailed
+inventory.
 
 - Compare `changed_checks` with the diff and `membership_review` and
   `action_membership_review` with the loaded IDs. Inspect

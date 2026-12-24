@@ -501,9 +501,13 @@ The `change_review` section in full and compact JSON contains the [impact](#impa
 inventory, changed source modules and `open_reasons`. Both firing-note groups
 are retained. Full review also focuses newly explicit current action registrations
 by their loaded declaration identity, including their concrete parameter bindings.
-The terminal previews the affected action and field rules, checks, registrations
-and declarations. Field edits keep their own review reason even when action
-rules change in the same comparison.
+The terminal reports affected rules, checks and registrations. When a restoration
+matches a source occurrence exactly, its row includes the source change, replay
+outcome and comparison together. Other source evidence remains visible, including
+field edits alongside action rule changes, declarations without detailed evidence
+and modules with edits outside the inventories. The source inventory can cover
+only some edits in a changed declaration or module. Use JSON for the complete
+inventory and open reasons.
 
 `change_review.action_execution` lists one row per concrete
 `never_fired_scope.actions` ID, including individual parameter bindings,
@@ -765,7 +769,9 @@ After deletion comparison, each missed row in `guard_restorations.rows` or
 Both JSON formats and the library retain the replay status on the row.
 Each restoration section reports `pending_comparisons` independently of its
 replay `pending` count. Terminal output shows each restoration together with
-its decision.
+its decision, distinguishing examples that passed from a lack of relevant
+examples. Completed empty stages are omitted. Unfinished replay and comparison
+work is identified separately.
 
 The optional Z3 solver compares the current action with one restored rule at a
 time, using the fields needed by either version and the same legal pre-state

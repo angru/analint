@@ -30,7 +30,6 @@ class Case:
     observed: tuple[str, str]
     target_full: str
     failed: tuple[str, ...] = ()
-    gap: bool = False  # Remove the marker when fixed, retaining observed verdicts.
     # Each probe independently modifies the edited model and checks ordinary verdicts.
     probes: tuple[tuple[tuple[Edit, ...], tuple[str, ...]], ...] = ()
 
@@ -158,7 +157,7 @@ CASES = [
             ("spec.py", STOCK_EFFECT, "        Subtract(Product.stock, ITEMS_PER_ORDER),\n"),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "named-card-count",
@@ -172,7 +171,7 @@ CASES = [
             ("actions.py", "Add(Board.card_count, 1)", "Add(Board.card_count, CARDS_PER_CREATION)"),
         ),
         ("PASS", "PASS"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "remove-move-guard",
@@ -203,8 +202,7 @@ CASES = [
             ),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
-        gap=True,
+        "INCONCLUSIVE",
         probes=(
             ((("actions.py", MOVE_WITHOUT_GUARD, MOVE_WITH_GUARD),), ("move-card/inactive-user",)),
         ),
@@ -269,7 +267,7 @@ CASES = [
         "ecommerce",
         (DOUBLE_STOCK, *stock_check("== 3")),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(
             ((("spec.py", DOUBLE_STOCK_EFFECT, ""),), ("checkout/stock",)),
             ((("spec.py", DOUBLE_STOCK_EFFECT, STOCK_EFFECT),), ("checkout/stock",)),
@@ -310,7 +308,7 @@ CASES = [
         "ecommerce",
         stock_check("== 4"),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(((REMOVE_STOCK,), ("checkout/stock",)),),
     ),
     Case(
@@ -332,7 +330,7 @@ CASES = [
             ),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(
             (
                 (("spec.py", "    pre=[Product.price > 10.0],\n", ""),),
@@ -467,22 +465,12 @@ def run_case(tmp_path, case, *, extended=False):
         finally:
             for file, source in originals.items():
                 file.write_text(source, encoding="utf-8")
-    if case.gap and full["verdict"] == case.observed[1] != case.target_full:
-        raise KnownFullReviewGap(f"{case.name}: {case.observed[1]} should be {case.target_full}")
     assert full["verdict"] == case.target_full, full["verdict"]
+    if case.target_full == "INCONCLUSIVE":
+        assert full["change_review"]["open_reasons"]
 
 
-class KnownFullReviewGap(Exception):
-    """The specific historical full verdict still misses the intended outcome."""
-
-
-GAP = pytest.mark.xfail(strict=True, raises=KnownFullReviewGap, reason="Known full-review gap")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [pytest.param(case, id=case.name, marks=GAP if case.gap else ()) for case in CASES],
-)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 def test_full_review_examples(tmp_path, case):
     run_case(tmp_path, case)
 
@@ -522,7 +510,7 @@ def test_named_stock_constant_change(
         apply_edits(path, (("spec.py", "Wallet.balance == 50.0,", "Wallet.balance >= 0.0,"),))
     ordinary, _ = check(path, env)
     full, _ = check(path, env, "--base", "HEAD", "--full")
-    expected = "PASS" if assertion == "== 3" and other_edit is None else "INCONCLUSIVE"
+    expected = "INCONCLUSIVE"
     assert ordinary["verdict"] == "PASS" and full["verdict"] == expected
     assert_failed_scenarios(full, ())
     review = full["change_review"]
@@ -537,32 +525,16 @@ def test_named_stock_constant_change(
         assert deletion["first_failure"] == failure
     else:
         assert "first_failure" not in deletion
-    restorations = review["effect_restorations"]
-    assert restorations["status"] == "completed" and restorations["pending"] == 0
-    (row,) = restorations["rows"]
-    assert row["action_id"] == "checkout"
-    assert row["definition_key"] == "spec.py:ITEMS_PER_ORDER"
-    line = next(
-        i
-        for i, text in enumerate((path / "spec.py").read_text().splitlines(), 1)
-        if text == "ITEMS_PER_ORDER = 2"
-    )
-    assert row["before"] == {"expression": "1", "line": line, "index": 2}
-    assert row["after"] == {"expression": "2", "line": line, "index": 2}
-    assert row["target_index"] == 2
-    assert row["status"] == row["example_status"] == restored_status
-    if restored_status == "detected":
-        assert row["first_failure"] == failure and row["property_status"] == "not_needed"
-    else:
-        assert "first_failure" not in row and row["property_status"] == "passed"
-    assert review["changed"]
-    if expected == "PASS":
-        assert not review["open_reasons"]
-        assert "independently detected" in row["review_resolution"]
-    else:
-        assert review["open_reasons"]["changed"]
-        if other_edit is None:
-            missed = "Restoration" if restored_status == "missed" else "Deletion"
-            assert f"{missed} probe missed" in row["review_resolution"]
-        else:
-            assert "review_resolution" not in row
+    changes = [
+        r for r in review["changes"] if r["id"] == "Action:checkout" and r["component"] == "effect"
+    ]
+    (row,) = changes
+    assert row["before_index"] == row["after_index"] == 2
+    assert row["before"][-1]["amount"] == ["int", 1]
+    assert row["after"][-1]["amount"] == ["int", 2]
+    assert review["open_reasons"]
+    # The independent reversal remains separate evidence about the previous value.
+    apply_edits(path, (("spec.py", "ITEMS_PER_ORDER = 2", "ITEMS_PER_ORDER = 1"),))
+    restored, _ = check(path, env)
+    assert restored["verdict"] == ("FAIL" if restored_status == "detected" else "PASS")
+    assert_failed_scenarios(restored, ("checkout/stock",) if restored_status == "detected" else ())

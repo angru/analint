@@ -155,27 +155,13 @@ deadline across the entire command. If `interruption` is present, inspect
 completed evidence and pending work; rerun against the same base with a larger
 `--deadline` on POSIX (for example `--deadline 60`). Unfinished work gives
 INCONCLUSIVE unless a failure already takes precedence.
-Follow `change_review.open_reasons`
-to the source inventories. Compare `changed_checks` with the diff and
-`membership_review` and `action_membership_review` with the loaded IDs. Inspect
-`check_dependency_review` and `unresolved_check_review` for indirect edits,
-including changes behind opaque inputs or registrations. Inspect
-`rule_deletions.rows` for trials with `status` of `missed` or `unresolved`.
-Each row includes the example and property outcomes. Read
-`guard_restorations` and `effect_restorations` to see whether checks distinguish
-the previous rules, and report unavailable trials. Retained named guards and
-direct named integer effect operands can have restoration rows even when the
-action expression is unchanged. Check each occurrence's definition and failure
-evidence.
-Use each missed row's `comparison` to prioritize misses, along with
-`rule_deletions.groups` for joint guard evidence. Check
-`pending_comparisons` in each inventory and `rule_deletions.pending_groups`
-independently of replay completion.
-Check `action_execution` for accepted and refused examples and exact property
-firings or misses. Identify the branch and inputs exercised by a firing.
-A solver difference gives a legal input. Confirm that a flow or trace reaches
-it from a relevant root, and test each changed path with independent boundary
-examples. See the [full change review reference](https://angru.github.io/analint/cli/#full-change-review).
+Full review executes trusted historical Python in a separate process; process
+separation does not sandbox side effects. Follow `change_review.open_reasons`
+to `changes`, `unsupported`, `source_edits` and `new_diagnostics`. Inspect
+`rule_deletions.rows` for missed, untested, interrupted and unresolved trials.
+Detection identifies the first failing current check. It cannot establish that
+the check distinguishes the previous value or authorizes a weakening. Test
+each changed path with independent boundary examples.
 
 During iteration, `analint check PATH --base REV -f json` keeps the ordinary
 checks and verdict and focuses firing notes. Standalone
@@ -255,63 +241,12 @@ actions. When the option is unavailable, inspect the unfiltered report. For
 each gap, name the action and root set, then try a multi-step flow with the
 relevant inputs. A missing note cannot prove the changed branch ran.
 
-Full review can resolve one exact extraction into a fresh, single-use name
-immediately before a registered action. This covers simple guards in an explicit
-`pre` list and integer literal operands of `Set`, `Add` or `Subtract`. Inspect
-`resolved_name_extraction` for the occurrence and source evidence. All compared
-syntax must agree after substitution. Each compared module must use direct local
-or supported Analint, enum and future imports, scalar builtins, plain entity,
-event and enum classes, and simple single-return helpers. Module bindings must
-be unique and cannot shadow builtins. Calls must directly
-name supported constructors or helpers, and attributes must name known module
-declarations or class members. Reflective reads, dynamic calls and unsupported
-syntax leave review open even in unchanged modules. Current validation must pass
-and complete. Existing missed deletions remain visible.
-
-The same proof can resolve an isolated edit between two explicit literal
-strings in a directly registered, non-parameterized Action's `description`.
-Inspect `resolved_description_edit` for the action, reason and source evidence.
-It requires matching loaded description and otherwise identical compared
-syntax in simple declarative sources. Action uses must be direct registration
-or Scenario action references, and scenario and contract uses must be direct
-registration. Aliases, helpers, reflective reads, unsupported imports or
-syntax, opaque registration and supplemental sources leave review open.
-
-Full review can resolve fresh passing Scenario additions to the explicit root
-`Spec.scenarios` list, including refusals and the first scenario. Inspect
-`resolved_scenario_additions` and the retained source evidence. Removing those
-declarations and registrations must reproduce the base syntax and preserve the
-model domain after reference closure. Require simple declarative sources,
-unique bindings, explicit identity-matched registrations and existing directly
-declared non-parameterized actions. Changes to existing checks or rules,
-indirect reads, opaque or duplicate registrations and supplemental source
-uncertainty keep review open. Existing deletion coverage is independent.
-
-A single fresh directly declared Action with added root scenarios in the
-same module can resolve through that source proof. Register it explicitly
-in the root action list; restrict uses to registration and the new Scenario
-action references. Require unchanged model domains, at least one rule in
-explicit pre/effect lists, and no other behavioral components or parameters.
-Current validation must complete and pass, with an accepted execution and
-existing deletion detections with first failures for every rule occurrence,
-including nested paths. Inspect `action_execution[].review_resolution` for
-missed rules. Test each guard with an acceptance or refusal and distinguish
-each deleted effect or branch with assertions. Registering a previously declared action,
-mixed edits, ambiguous or incomplete evidence keep review open.
-
-Full review can resolve one changed integer operand of a direct `Set`, `Add`
-or `Subtract` on the same singleton field, with optional fresh root scenarios
-in the same module. The operand must be literal or an existing single-use
-local constant. The same source and registration proof applies, and current
-validation must pass with an accepted action execution. Require independent
-detections of deletion and restoration for that exact effect. Inspect
-`review_resolution` on the effect restoration row and retain the trial
-evidence. Assert a result that differs both from leaving the field unchanged
-and from restoring the old operand. Changes to existing checks or constants
-shared with them keep the review open.
-Changed guard thresholds with added boundary scenarios and guard removals with
-new scenarios registered in a contract across modules can remain INCONCLUSIVE
-despite passing ordinary checks and successful trial detections.
+Full review can pass only when current verification completes successfully and
+loaded model identity and source independence are established. Comments,
+formatting, literal display edits and fresh single-use guard naming in simple
+declarative sources may qualify. Changed checks, rule values, registrations,
+opaque execution and unverified origins leave review open. See the [full change
+review reference](https://angru.github.io/analint/cli/#full-change-review).
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If

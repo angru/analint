@@ -159,9 +159,12 @@ def report_terminal(
 
     focused = result.never_fired_scope is not None
     if (scope := result.never_fired_scope) is not None:
+        comparison = (
+            "loaded comparison" if result.change_review is not None else "source comparison only"
+        )
         console.print(
             f"\nNever fired notes focused on {len(scope['actions'])} actions "
-            f"affected since {scope['base'][:12]} (source comparison only).",
+            f"affected since {scope['base'][:12]} ({comparison}).",
             markup=False,
         )
         if result.never_fired_scope_note:
@@ -176,8 +179,14 @@ def report_terminal(
             for name in group
         }
         if len(missing) > 3:
+            ids = sorted(missing)
+            detail = (
+                ", ".join(ids)
+                if result.change_review is None
+                else f"{len(ids)} action IDs (see JSON)"
+            )
             console.print(
-                "  Never fired in at least one check and root set: " + ", ".join(sorted(missing)),
+                "  Never fired in at least one check and root set: " + detail,
                 markup=False,
             )
         outside = {
@@ -510,276 +519,60 @@ def _slice_note(piece: dict | None) -> str:
     return f", slice of {piece['actions']} actions"
 
 
-def _deletion_location(row: dict) -> str:
-    location = f"{row['action_id']} {row['component']}[{row['index']}]"
-    return f"{location}.{row['path']}" if "path" in row else location
-
-
-def _trial_notes(row: dict) -> list[str]:
-    notes = []
-    if row.get("example_status") == "missed":
-        notes.append("examples passed")
-    elif row.get("example_status") == "untested":
-        notes.append("no relevant examples")
-    if (
-        (prop := row.get("property_status"))
-        and row["status"] != "detected"
-        and prop != "not_needed"
-    ):
-        notes.append(
-            "no property obligations" if prop == "no_obligations" else f"properties {prop}"
-        )
-    if row.get("reason") and prop != "no_obligations":
-        notes.append(row["reason"])
-    if resolution := row.get("review_resolution"):
-        notes.append(resolution)
-    if comparison := row.get("comparison"):
-        note = f"comparison: {comparison['status'].replace('_', ' ')}"
-        if comparison.get("never_accepted"):
-            note += ", current action never accepted"
-        if reason := comparison.get("reason"):
-            note += f" ({reason})"
-        notes.append(note)
-    return notes
-
-
-def _print_restorations(report: dict, label: str, component: str) -> None:
-    if report["rows"]:
-        console.print(f"  {label} restorations")
-    for row in report["rows"]:
-        before, after = row["before"], row["after"]
-        sides = [
-            f"{item['expression']} (line {item['line']}"
-            + (f", {component}[{item['index']}]" if "index" in item else "")
-            + (f".{item['path']}" if "path" in item else "")
-            + ")"
-            if item
-            else "absent"
-            for item in (before, after)
-        ]
-        if after is None and (path := row.get("target_path")):
-            sides[1] += f" (insert at {component}[{row['target_index']}].{path})"
-        if component == "effect" and row["status"] == "unavailable":
-            if before is None:
-                sides[0] = "unknown"
-            if after is None:
-                sides[1] = "unmatched"
-        source = row["source"]["id"]
-        if definition := row.get("definition_key"):
-            source += f", line {row['source']['line']}, {label.lower()} {definition}"
-        detail = f"{row['action_id']} ({source}) {' → '.join(sides)}: {row['status']}"
-        if failure := row.get("first_failure"):
-            check = (
-                f"{failure['kind']} {failure['id']}"
-                if "kind" in failure
-                else f"{failure['location']} ({failure['code']})"
-            )
-            detail += f" by {check}"
-        console.print("    " + "; ".join([detail, *_trial_notes(row)]), markup=False)
-    if report["pending"] or report["pending_comparisons"]:
-        console.print(
-            f"    Unfinished {label.lower()} work: {report['pending']} trials, {report['pending_comparisons']} comparisons"
-        )
-
-
-def _has_restoration(row: dict, review: dict) -> bool:
-    # Only replace an inventory row with the same source occurrence and sides.
-    # Nested edits and target-based effect correspondence may differ from impact.
-    section = {"pre": "guard_restorations", "effect": "effect_restorations"}.get(row["component"])
-    if section is None:
-        return False
-    source = row.get("key") or row["source"]["id"]
-    return (
-        sum(
-            restored["source"]["id"] == source
-            and "definition_key" not in restored
-            and restored["classification"] == row.get("classification", "review")
-            and restored["before"] == row["before"]
-            and restored["after"] == row["after"]
-            for restored in review[section]["rows"]
-        )
-        == 1
-    )
-
-
 def _print_change_review(review: dict) -> None:
+    from analint.full_review import compact_review
+
+    compact = compact_review(review)
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
-    detail = ""
-    if extraction := review.get("resolved_name_extraction"):
-        detail = f"Exact name extraction for {extraction['action_id']} {extraction['component']}[{extraction['index']}]."
-        if not _has_restoration(extraction, review):
-            detail += (
-                f" {extraction['before']['expression']} → {extraction['after']['expression']}."
-            )
-        detail += f" {extraction['reason']}"
-    elif description := review.get("resolved_description_edit"):
-        detail = f"Literal description edit for {description['action_id']}. {description['reason']}"
-    elif additions := review.get("resolved_scenario_additions"):
-        detail = f"Added scenarios: {', '.join(additions['scenario_ids'])}. {additions['reason']}"
-    elif rewrite := review.get("resolved_guard_rewrite"):
-        detail = f"Equivalent guard rewrite for {rewrite['action_id']} pre[{rewrite['index']}]. {rewrite['reason']}"
-    elif not review["open_reasons"]:
-        if any(row.get("review_resolution") for row in review["effect_restorations"]["rows"]):
-            detail = "Covered integer effect edit."
-        elif not any(row.get("review_resolution") for row in review.get("action_execution", ())):
-            detail = "No source changes detected within the comparison scope."
-    else:
-        console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
-    if detail:
-        console.print(f"  {detail}", markup=False)
-    inventoried = {
-        row["key"]
-        for section in ("changed_action_rules", "changed_checks", "changed_field_rules")
-        for row in review[section]
-    }
-    inventoried.update(
-        row["definition_key"]
-        for section in ("guard_restorations", "effect_restorations")
-        for row in review[section]["rows"]
-        if "definition_key" in row
+    if not review["open_reasons"]:
+        console.print("  Loaded model identity established.")
+        return
+    console.print(
+        "  [yellow]OPEN[/yellow] Review changed rules and checks, then missed or pending deletions."
     )
-    described_files = {
-        key.rsplit(":", 1)[0]
-        for key in chain(inventoried, review["added"], review["removed"], review["changed"])
-    } | {row["path"] for row in chain(review["statement_review"], review["loop_review"])}
-    preview_limit = 5
-    for section, reason in review["open_reasons"].items():
-        rows = review[section]
-        if section == "changed_action_rules":
-            rows = [
-                row
-                for row in rows
-                if not _has_restoration(row, review)
-                and not (
-                    row["component"] == "declaration"
-                    and "changed_checks" in review["open_reasons"]
-                    and row in review["changed_checks"][:preview_limit]
-                )
-            ]
-        elif section in ("added", "removed", "changed"):
-            rows = [row for row in rows if row not in inventoried]
-        elif section == "source_edits":
-            if described_files.intersection(rows):
-                console.print("  The inventory may cover only some source edits.")
-            rows = [row for row in rows if row not in described_files]
-        if not rows:
-            continue
-        console.print(f"  {reason} ({len(rows)})", markup=False)
-        for row in rows[:preview_limit]:
-            if isinstance(row, str):
-                detail = row
-                if section in ("added", "removed", "changed"):
-                    detail += " (no direct rule or check inventory row)"
-            elif "classification" in row:
-                identity = (
-                    row.get("id")
-                    or row.get("key")
-                    or ((row.get("before") or row.get("after") or {}).get("owner", ""))
-                )
-                if field_name := row.get("field"):
-                    identity += f".{field_name}"
-                component = row.get("component", row.get("category", ""))
-                detail = f"{identity} {component}: {row['classification']}"
-                for side in ("before", "after"):
-                    evidence = row.get(side) or {}
-                    if expression := evidence.get("expression"):
-                        detail += f"  {side}: {expression}"
-                        if constructor := evidence.get("constructor"):
-                            detail += f" ({constructor})"
-                    if definition := row.get(f"{side}_definition"):
-                        detail += f"  {side} definition: {definition['expression']}"
-            elif "path" in row:
-                detail = f"{row['path']}  before lines {row['before']}, after lines {row['after']}"
-            else:
-                detail = row["consumer"]
-                if "target" in row:
-                    detail += f" → {row['target']}"
-            console.print("    " + detail, markup=False)
-        if len(rows) > preview_limit:
-            console.print(f"    … {len(rows) - preview_limit} more in JSON.")
-    for row in review.get("action_execution", ()):
-        if resolution := row.get("review_resolution"):
-            console.print(f"  {row['action_id']}: {resolution}", markup=False)
-    gaps = [
-        row
-        for row in review.get("action_execution", ())
-        if not (row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
-    ]
-    if gaps:
-        console.print(f"  No accepted example or observed property firing ({len(gaps)} actions)")
-        for row in gaps[:5]:
-            refusal = (
-                "refusal-only examples; "
-                if row["refused_scenarios"] or row["refused_flows"]
-                else ""
-            )
-            evidence = (
-                "exact property miss" if row["property_misses"] else "no exact property evidence"
-            )
-            console.print(f"    {row['action_id']}: {refusal}{evidence}", markup=False)
-        if len(gaps) > 5:
-            console.print(f"    … {len(gaps) - 5} more in JSON.")
-    inventory = review["rule_deletions"]
-    rows = inventory["rows"]
-    for name in ("example_trials", "property_trials"):
-        stage = review[name]
-        if stage["pending"] and stage.get("skip_code") != "no_obligations":
-            label = name.replace("_", " ").capitalize()
-            detail = f"{label}: {stage['status']} ({stage['pending']} pending)"
-            if reason := stage.get("reason"):
-                detail += f"; {reason}"
-            console.print(f"  {detail}", markup=False)
-    missed = [row for row in rows if row["status"] == "missed"]
-    groups = {group["action_id"]: group for group in inventory["groups"]}
-    actionable = [row for row in missed if row["actionable"]]
-    for selected, label in (
-        (actionable, "Actionable deletions"),
-        ([row for row in rows if row["status"] == "unresolved"], "Unresolved deletions"),
-    ):
-        if not selected:
-            continue
-        console.print(f"  {label} ({len(selected)})")
-        for row in selected:
-            detail = f"{_deletion_location(row)}: {row['rule']}"
-            if source := row["source"]:
-                detail += f" ({source['id']}"
-                if source.get("line") is not None:
-                    detail += f", line {source['line']}"
-                detail += ")"
-            notes = _trial_notes(row)
-            status = row.get("comparison", {}).get("status")
-            if group := groups.get(row.get("group")):
-                joint_status = group["status"]
-                if joint_status == "different":
-                    notes.append("joint deletion differs; needs joint coverage review")
-                elif joint_status in ("pending", "unknown"):
-                    joint_note = f"joint comparison {joint_status}"
-                    if reason := group.get("reason"):
-                        joint_note += f": {reason}"
-                    notes.append(joint_note)
-            elif status == "same_transition":
-                notes.append("joint comparison awaiting individual results")
-            console.print(f"      {detail} — {', '.join(notes)}", markup=False)
-    if cleared := len(missed) - len(actionable):
-        console.print(f"  Proven equal and cleared from the actionable list: {cleared}")
-    if inventory["pending_comparisons"] or inventory["pending_groups"]:
-        console.print(
-            f"    Unfinished comparisons: {inventory['pending_comparisons']} individual, "
-            f"{inventory['pending_groups']} joint"
+    for item in compact["changes"]["examples"]:
+        occurrence = item.get("after_index", item.get("before_index"))
+        location = f"{item['id']} {item['component']}" + (
+            f"[{occurrence}]" if occurrence is not None else ""
         )
-    _print_restorations(review["guard_restorations"], "Guard", "pre")
-    _print_restorations(review["effect_restorations"], "Effect", "effect")
-    if any(
-        "comparison" in row
-        for report in (inventory, review["guard_restorations"], review["effect_restorations"])
-        for row in report["rows"]
-    ):
+        if field := item.get("field"):
+            location += f".{field}" + (
+                f".{item['field_component']}" if "field_component" in item else ""
+            )
         console.print(
-            "  Equality covers accepted transitions on complete legal inputs. "
-            "Restoration directions compare legal input/output pairs for one rule at a time. "
-            "Reachability is outside the proof. Diagnostics and partial fixtures may differ."
+            f"  {escape(item['change'])} {escape(location)}: {escape(item['before'])} → {escape(item['after'])}"
         )
-    console.print("  See change_review in -f json for all review evidence.")
+    if compact["changes"]["omitted"]:
+        console.print(f"    … {compact['changes']['omitted']} more changes in JSON.")
+    for section in ("unsupported", "source_edits", "new_diagnostics"):
+        group = compact[section]
+        if group["count"]:
+            console.print(f"  {section.replace('_', ' ')}: {group['count']}")
+            for item in group["examples"]:
+                console.print(f"    {escape(item)}")
+            if group["omitted"]:
+                console.print(f"    … {group['omitted']} more in JSON.")
+    if inventory := compact.get("rule_deletions"):
+        console.print(
+            f"  Deletion trials: {escape(str(inventory['counts']))}; {review['example_trials']['pending']} example trials pending, {review['property_trials']['pending']} property trials pending."
+        )
+        for item in inventory["examples"]:
+            console.print(
+                f"    {escape(item['action_id'])} {item['component']}[{item['index']}]{escape(item.get('path', ''))}: {escape(item['rule'])} ({item['status']})"
+            )
+        for item in inventory["detected_examples"]:
+            failure = item.get("first_failure", {})
+            check = failure.get("location") or f"{failure.get('kind')}: {failure.get('id')}"
+            edited = " (new/edited check)" if item.get("edited_check") else ""
+            console.print(
+                f"    Detected {escape(item['action_id'])} {item['component']}[{item['index']}]: {escape(check)}{edited}"
+            )
+        console.print(f"    {inventory['omitted']} other trials in JSON.")
+    if reason := review["open_reasons"].get("pending"):
+        console.print(f"  {escape(reason)}")
+    console.print(
+        "  Misses may be redundant. Detection tests deletion only. See change_review in -f json."
+    )
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:

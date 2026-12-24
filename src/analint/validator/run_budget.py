@@ -13,7 +13,6 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from analint.reporter.base import Finding, ValidationResult
-from analint.validator.action_execution import report_action_execution
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
@@ -130,16 +129,12 @@ class RunBudget:
                 completed = {getattr(item, f"{kind}_id") for item in done}
                 pending.extend(f"{kind}:{item.id}" for item in selected if item.id not in completed)
         result.filter_firing_notes()
-        report_action_execution(result, self.selection)
-        if result.change_review is not None:
-            from analint.deletion_comparison import finish_comparisons
-            from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
+        if result.change_review is not None and "rule_deletions" in result.change_review:
+            from analint.full_review import mark_edited_checks
             from analint.property_trials import finish_deletion_trials
 
             finish_deletion_trials(result.change_review)
-            for section in RESTORATION_SECTIONS.values():
-                finish_restorations(result.change_review[section])
-            finish_comparisons(result.change_review)
+            mark_edited_checks(result.change_review)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()
@@ -177,7 +172,6 @@ def isolated_budget() -> Generator[None]:
     token = current_budget.set(nested)
     try:
         yield
-        nested.poll()
     finally:
         current_budget.reset(token)
 

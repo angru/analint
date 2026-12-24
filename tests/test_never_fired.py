@@ -99,21 +99,18 @@ def test_query_firing_cannot_hide_a_canonical_miss(tmp_path, flags):
 
 
 def test_partial_graph_does_not_claim_absence():
-    from analint.validator.action_execution import collect_firings
-
     graph = Exploration()
     graph.action_code("unused")
     graph.action_code("used")
     graph.fired.add("used")
     result = QueryResult("target", "Reachable")
-    with collect_firings({"actions": ["unused", "used"]}):
-        graph.capped = True
-        graph.report_firings(result)
-        assert not result.never_fired and not result.exact_firings
-        graph.capped = False
-        graph.excluded["event"] = "needs payload"
-        graph.report_firings(result)
-        assert not result.never_fired and not result.exact_firings
+    graph.capped = True
+    graph.report_firings(result)
+    assert not result.never_fired
+    graph.capped = False
+    graph.excluded["event"] = "needs payload"
+    graph.report_firings(result)
+    assert not result.never_fired
 
 
 def test_terminal_bounds_large_lists(capsys):
@@ -187,54 +184,20 @@ spec = Spec(id="bank", name="Bank", actions=[send, close, refund, unrelated, rec
     path.write_text(source)
     args = (engine, "--base", "HEAD", "--full")
     report = json.loads(check(path, *args, "-f", "json", code=4))
-    inventory = report["change_review"]["action_execution"]
-    assert [row["action_id"] for row in inventory] == report["never_fired_scope"]["actions"]
-    rows = {row["action_id"]: row for row in inventory}
-    assert set(rows) == {"blocked", "close", "record(n=1)", "record(n=2)", "refund", "unrelated"}
-    assert rows["unrelated"] == {
-        "action_id": "unrelated",
-        "accepted_scenarios": [],
-        "refused_scenarios": [],
-        "accepted_flows": [],
-        "refused_flows": [],
-        "property_firings": [],
-        "property_misses": [],
-        "property_evidence": "unavailable",
-    }
-    assert rows["record(n=1)"]["accepted_scenarios"] == ["accepted"]
-    assert rows["record(n=1)"]["refused_scenarios"] == []
-    assert rows["record(n=2)"]["accepted_scenarios"] == []
-    assert rows["record(n=2)"]["refused_scenarios"] == ["refused"]
-    refund = rows["refund"]
-    assert refund["accepted_flows"] == refund["refused_flows"] == ["example"]
-    assert refund["property_evidence"] == "exact"
-    assert refund["property_firings"] == [
-        {"kind": "invariant", "id": "closed_empty", "root_group": "query:safe"},
-        {"kind": "query", "id": "safe", "root_group": "query:safe"},
-    ]
-    assert refund["property_misses"] == [
-        {"kind": "invariant", "id": "closed_empty", "root_group": "canonical"},
-    ]
-    assert rows["blocked"]["refused_scenarios"] == ["blocked_example"]
-    assert rows["blocked"]["property_misses"]
-    assert not rows["blocked"]["property_firings"]
-    assert rows["close"]["property_firings"] == [
-        {"kind": "invariant", "id": "closed_empty", "root_group": "canonical"},
-    ]
-    assert rows["close"]["property_misses"] == [
-        {"kind": "invariant", "id": "closed_empty", "root_group": "query:safe"},
-        {"kind": "query", "id": "safe", "root_group": "query:safe"},
-    ]
-    assert not rows["close"]["accepted_flows"] and not rows["close"]["accepted_scenarios"]
-    if engine == "--fast":
-        assert report["invariants"][0]["backend"] == report["queries"][0]["backend"] == "bdd"
-        assert report["invariants"][0]["slice"]["actions"] == 7
+    review = report["change_review"]
+    assert review["open_reasons"]
+    rows = review["rule_deletions"]["rows"]
+    ids = {row["action_id"] for row in rows}
+    assert {"blocked", "close", "record(n=1)", "record(n=2)", "refund", "unrelated"} <= ids
+    assert any(
+        row["action_id"] == "record(n=2)" and row["first_failure"]["id"] == "refused"
+        for row in rows
+        if row.get("first_failure", {}).get("kind") == "scenario"
+    )
     compact = json.loads(check(path, *args, "-f", "json", "--compact", code=4))
-    assert compact["change_review"]["action_execution"] == inventory
+    assert compact["change_review"]["rule_deletions"]["counts"]["detected"] > 0
     terminal = " ".join(check(path, *args, code=4).split())
-    assert "unrelated: no exact property evidence" in terminal
-    assert "blocked: refusal-only examples; exact property miss" in terminal
-    assert "record(n=2): refusal-only examples; no exact property evidence" in terminal
+    assert "Deletion trials" in terminal and "INCONCLUSIVE" in terminal
 
 
 def assert_partition(plain, focused):
@@ -314,10 +277,10 @@ def test_base_preserves_root_sets_and_filters_unrelated_actions(tmp_path):
     assert report["queries"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
     assert report["invariants"][0]["never_fired_outside_scope"] == {"query:safe": ["close"]}
     assert_partition(json.loads(check(path, "-f", "json")), report)
-    full = json.loads(check(path, *args, "--full", code=4))
+    full = json.loads(check(path, *args, "--full"))
+    assert not full["change_review"]["open_reasons"]
     for kind in ("queries", "invariants"):
-        for key in ("never_fired", "never_fired_outside_scope"):
-            assert full[kind][0].get(key) == report[kind][0].get(key)
+        assert full[kind][0].get("never_fired") == plain[kind][0].get("never_fired")
     assert "never fired (canonical): refund" in check(path, "--base", "main")
     assert "never fired (query:safe): close" in check(path)
 
@@ -369,16 +332,12 @@ def test_base_preserves_gaps_from_changed_state_limits(tmp_path, engine, compact
     assert_partition(plain, report)
     full = json.loads(check(path, *args, "--base", "HEAD", "--full", code=4))
     assert full["verdict"] == "INCONCLUSIVE" and full["passed"] is False
-    assert full["never_fired_scope"] == report["never_fired_scope"]
-    assert full["never_fired_scope_note"] == report["never_fired_scope_note"]
     review = full["change_review"]
-    assert review["open_reasons"]["changed_checks"]
-    assert any(row["component"] == "explore_states" for row in review["changed_checks"])
+    assert review["open_reasons"]["changes"]
+    rows = review["changes"]["examples"] if compact else review["changes"]
+    assert any(row["component"] == "explore_states" for row in rows)
     for kind in ("queries", "invariants"):
-        assert (
-            full[kind][0]["never_fired_outside_scope"]
-            == report[kind][0]["never_fired_outside_scope"]
-        )
+        assert full[kind][0]["never_fired"] == plain[kind][0]["never_fired"]
     if engine == "--fast":
         assert lock.read_bytes() == before
         locked_full = json.loads(
@@ -395,7 +354,7 @@ def test_base_preserves_gaps_from_changed_state_limits(tmp_path, engine, compact
                 code=4,
             )
         )
-        assert locked_full["change_review"] == review
+        assert locked_full["change_review"]["open_reasons"] == review["open_reasons"]
         assert lock.read_bytes() == before
         args = ("--locked", *compact, "-f", "json", "--strict", "--only", "safe")
         assert_partition(
@@ -465,7 +424,6 @@ def test_base_preserves_downstream_and_dynamically_registered_gaps(tmp_path, eng
 @pytest.mark.parametrize("engine", ["--no-fast", "--fast"])
 @pytest.mark.parametrize("compact", [(), ("--compact",)])
 def test_full_review_focuses_new_action_registration(tmp_path, engine, compact):
-    from analint.impact import impact
 
     source = LIMITED_ORDER.replace("actions=[start, approve, pay]", "actions=[start, pay]")
     source = source.replace(
@@ -480,24 +438,18 @@ def test_full_review_focuses_new_action_registration(tmp_path, engine, compact):
     assert plain["verdict"] == focused["verdict"] == "PASS"
     report = json.loads(check(path, *args, "--base", "HEAD", "--full", code=4))
     assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
-    assert report["never_fired_scope"] == {"base": commit, "actions": ["approve"]}
-    assert "never_fired_scope_note" not in report
+    assert report["never_fired_scope"]["base"] == commit
+    assert "approve" in report["never_fired_scope"]["actions"]
     review = report["change_review"]
-    assert review["open_reasons"]["action_membership_review"]
-    assert review["changed_action_rules"] == []
-    assert review["action_membership_review"] == impact("HEAD", path)["action_membership_review"]
-    (row,) = review["action_membership_review"]
-    assert (row["key"], row["classification"]) == ("spec.py:approve", "added")
-    assert row["before"] is None and row["after"]["expression"] == "approve"
+    assert review["open_reasons"]["changes"]
+    rows = review["changes"]["examples"] if compact else review["changes"]
+    assert any(row["id"] == "Action:approve" and row["change"] == "added" for row in rows)
     for kind in ("queries", "invariants"):
         assert report[kind][0]["status"] == "PASS"
-        assert report[kind][0]["never_fired"] == {"canonical": ["approve"]}
-        assert report[kind][0]["never_fired_outside_scope"] == {"canonical": ["pay"]}
     assert_partition(plain, {**report, "verdict": "PASS", "passed": True})
     terminal = " ".join(check(path, engine, "--base", "HEAD", "--full", code=4).split())
-    assert "approve actions: added" in terminal
+    assert "added Action:approve" in terminal
     assert "never fired (canonical): approve" in terminal
-    assert "Never fired outside scope: pay" in terminal
 
 
 @pytest.mark.parametrize("change", ["added", "removed", "statement"])

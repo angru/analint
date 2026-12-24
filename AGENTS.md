@@ -647,182 +647,29 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    with a larger `--deadline` on POSIX as needed. Unfinished work is
    INCONCLUSIVE unless a known failure takes precedence. Fix findings and commit.
 
-Full review restores retained uses of edited named guards and direct integer
-operands of `Set`, `Add` and `Subtract` through shared source discovery and
-binding verification. Resolve each relevant declaration pair once and share its
-written occurrences and retained syntax matches across named discovery and
-restoration planning. Keep named candidates even when loaded-value or alignment
-verification fails. Top-level and nested guards share retained-neighbour gaps
-and order and duplicate checks. Top-level restoration must match the reported
-old and new indices, with ambiguous gaps rejected locally. Nested variadic
-operands reject mixed additions and removals in unequal gaps, and fixed
-operands require matching arity and retained positions. Effects correspond by
-verified target field, including reordered writes. Distinguish omitted effects
-from opaque arguments. Require stable, unique module bindings before use,
-unchanged singleton targets and loaded-value agreement. Replay each occurrence
-independently, preserving other current uses and checks. Keep definition
-identity, values, lines and occurrence indices in the existing restoration
-inventories. Historical source is inspected as syntax. Restoration evidence
-alone leaves static open reasons in place. The terminal review uses a single
-restoration row for an exact matching source occurrence, previews unmatched
-source evidence and keeps incomplete work and the JSON pointer visible. Keep
-both JSON inventories and all open reasons unchanged by terminal formatting.
-Compare named action and check declarations in one traversal. Business rules
-prefer retained subsequences when duplicates are inserted or removed, and model
-predicates match first occurrences. In terminal review, identical Action
-declaration rows appear once under the check warning if its preview displays
-them. Keep rows beyond that preview under the business rule warning, along
-with distinct business rule evidence.
+Full review executes trusted historical Python in a disposable Git tree and a
+fresh interpreter, using the same Analint and entry loader as the current
+model. Process separation does not sandbox side effects. History remains static
+for impact, refs and ordinary `--base`. Keep review machinery lazy.
 
-Keep one ordered `rule_deletions.rows` record per completed example deletion
-trial, keyed by concrete action ID, component, index and optional path.
-Record property outcomes on these same rows. Deletions and restorations share
-outcome recording and classification (`trial_status`), including the detection
-check used by source resolution. Stage metadata and pending counts live in
-`example_trials` and `property_trials` for deletions and each restoration inventory
-for restorations. On interruption, reclassify recorded evidence before deriving
-counts and comparisons. Preserve unavailable restorations and stage-specific skip
-reasons. Resolve source edits only with unique, completed detection evidence
-including the first failure where required.
+Full PASS requires passing completed unfiltered current validation, a supported
+typed snapshot identity and independently verified contributing source syntax.
+See `review_snapshot.py`, `review_source.py`, `review_loader.py` and
+`full_review.py`. Unknown values, origins, opaque execution and unexplained
+edits keep review open. Normalize only audited display metadata, formatting,
+comments and fresh single-use guard names in the supported source subset.
+Loaded additions, removals and changed values remain open even if probes detect
+every deletion. Preserve ordinary warnings and failure precedence.
 
-After all replays, compare deletions before restorations using one lazy
-preparation per full review. Load the optional solver only for eligible misses
-and build canonical roots or record their construction error at most once,
-with `explore_states` cleared. Each stage keeps its own per-action allowance
-bounded by the global deadline.
-Record deletion and restoration solver outcomes under `comparison` on each
-eligible missed occurrence. Keep joint guard comparisons in
-`rule_deletions.groups`, and `pending_comparisons` per inventory and
-`rule_deletions.pending_groups` independent of replay completion. Derive
-actionable flags from individual and joint outcomes, keeping equal guards
-actionable while potentially related comparisons are pending. Partial review
-finalizes the existing evidence, preserving completed outcomes. Guard rewrite
-resolution requires completed replay, no pending individual or joint deletion
-comparisons, no actionable deletions and the exact restoration evidence
-(including the existing solver-unavailable exception).
-
-Full review dispatches source proofs through `prove_source_rewrite` after
-checking complete loaded-source coverage and excluding supplemental sources.
-All supported proofs undo their verified edits in a copy of the sole edited
-module and compare its complete syntax, including imports and statement order.
-Other compared modules must agree. Keep the edit-specific validation and
-distinct namespace and declarative-use policies. The shared reconstruction
-supports expression substitution, removal of verified assignments, and removal
-of fresh action and scenario registrations, including newly introduced lists.
-Resolution shares the passing nonempty baseline gate and exact occurrence
-evidence. Identity edits require completed example trials. Action, integer and
-guard edits also require completed applicable property trials and accepted
-execution. Apply successful resolutions to a separate review so interruption
-retains the original open reasons and completed evidence.
-
-Full review can resolve one exact extraction into a fresh, single-use module
-name immediately before a directly registered action. It covers simple guards
-in explicit `pre` lists and integer literal operands of `Set`, `Add` or
-`Subtract`. Verify `resolved_name_extraction` and the retained source evidence.
-The complete compared syntax must agree after substitution, with matching
-loaded bindings and no opaque registration or supplemental source uncertainty.
-Every compared module must stay within the namespace-independent declarative
-subset: direct local and supported Analint, enum and future imports, scalar
-builtins, plain entity, event and enum classes, and single-return helpers.
-Require unique module bindings with no builtin shadowing. Calls must directly
-name approved constructors or helpers, and attributes
-must name known module declarations or class members. Reject reflective reads,
-dynamic calls and unsupported syntax even in unchanged modules. Retain the
-fresh-name occurrence checks as well.
-Existing missed deletions do not block this identity proof. Current validation
-and interruption still control the verdict.
-
-The same final identity path resolves a single explicit literal-string Action
-description edit when the loaded value matches and restoring the old literal
-reproduces all compared syntax. Keep the scope to simple declarative sources
-with direct Analint imports, plain entity, event and enum classes, and direct
-action registrations and Scenario action references. Scenario and contract
-objects may only be used in explicit registration lists. Reject object aliases,
-helpers, reflective reads, unsupported imports or syntax, opaque registration,
-and supplemental source uncertainty. Preserve evidence in
-`resolved_description_edit` and the existing validation precedence.
-
-Full review can resolve additive root `Spec.scenarios` edits through the same
-final path. Require fresh direct Scenario declarations and explicit ordered
-registration, including the first scenario and expected refusals. Removing just
-the additions must reproduce the complete base syntax. Require both declarative
-registration uses and namespace independence in the shared source inspection,
-with their distinct call, attribute, annotation, binding and import restrictions.
-Require explicit unambiguous membership and identity agreement with the loaded
-scenarios and existing non-parameterized actions. Reclose references from the
-original explicit domain and retained behaviour to ensure new fixtures introduce no
-entities, events, scopes or lifecycle changes. Reject indirect reads, opaque or
-duplicate registrations, supplemental source uncertainty and mixed edits.
-Keep source evidence and the scenario IDs in `resolved_scenario_additions`.
-Require completed passing validation and preserve strict warnings and
-interruption precedence. Existing deletion coverage is independent.
-
-The additive source proof also covers one fresh, directly declared action
-registered in the root `Spec.actions` list, with new root scenarios in the
-same module. Require at least one rule in explicit `pre` or `effect` lists.
-Other behavioral components (including postconditions, change rules,
-emissions, exploration guards and parameterization) are outside this proof.
-Action uses must be its registration and added Scenario action references.
-Remove the action from both action lists on the retained-model copy before
-reference closure. Require completed passing validation, an accepted
-execution and exact deletion detection with a first failure for every rule
-occurrence, including nested paths. Missing, ambiguous, missed or unresolved
-evidence keeps review open, as does registering a previously declared action.
-Use the existing trial evidence and report the reason in
-`action_execution[].review_resolution`.
-No extra verification or solver is required.
-
-Reuse the scenario removal proof and prepared effect restoration to resolve
-one direct integer literal or existing single-use local integer operand
-change on the same singleton field of an explicitly registered
-non-parameterized action. Permit only additive root scenarios in that module.
-Restoring the old operand or definition and removing exactly those scenarios
-must reproduce the complete base syntax. Keep the same registration,
-namespace, loaded identity, domain and supplemental-source gates. A named
-operand used by any other rule or check cannot qualify. Require completed
-passing validation, an accepted execution and independent detections of
-deletion at the exact current effect index and empty path and of restoration
-of its old value. Unresolved or missed evidence for either keeps review open.
-Retain other trials and source evidence. Report the reason on the existing
-effect restoration row as `review_resolution`.
-
-The `allow-inactive-move` case in `tests/test_full_review_examples.py` remains
-a strict known gap. The current model passes, the completed guard restoration
-detects the removed named top-level guard at index 0 with the added scenario
-`move-card/inactive-user` as its first failure, and the independent reversal
-fails exactly that scenario. Example trials completed and the passing baseline
-has checks but no property obligations. Full review is still INCONCLUSIVE.
-The original and current composed membership can be resolved explicitly and
-the loaded membership helper accepts the current model. The obstacles are the single
-edited-module dispatcher, root-only scenario removal, and the source-use
-restrictions. `_single_use` rejects the fresh scenario's import alias, while
-the combined `_safe_source` policy rejects the relative imports, fixture
-helpers and flow action references. The namespace-only policy accepts the
-taskboard sources, including an experimental retained check using a helper
-that returns `Enabled(move_card)`. That experiment still detects restoration
-at the new scenario, so namespace inspection and trial success alone cannot
-establish independence of the retained checks.
-
-A narrow prototype reused the reconstruction, membership, domain and trial
-helpers. It resolved the target and left missed restoration, weakened retained
-checks and the indirect helper probe open. After formatting it required 203
-production insertions and seven deletions (+196 lines). Its composed-use scan
-still needed an audit of imported declaration bindings, and its restored-model
-closure needed the separate retained-domain check without the new scenario.
-It was discarded under the roughly 150-line limit.
-A future proof needs exact ordered reconstruction of the removed guard, fresh
-scenario, direct import alias and contract registration across the three
-compared modules. It also needs a cross-module registration-use policy for
-imported objects and helper bodies, explicit membership and identity agreement,
-domain reclosure with the restored guard and retained behaviour, and a
-completed unique exact restoration detected first by the new accepting scenario
-on a passing, nonempty baseline. Keep the existing gates, historical
-observations and independent reversal probe when the gap is eventually closed.
-
-A changed guard threshold with fresh root scenarios also remains open, even
-when deletion and restoration are independently detected. `_guard_rewrite`
-requires identical predicates; the integer operand proof covers effects.
-See the acceptance evidence in `docs/cli.md`.
+For differences, report changed/removed rules and checks before additions.
+Use independent current pre/effect deletion trials from `example_trials.py`
+and `property_trials.py`, including unchanged siblings and concrete bindings.
+Run examples first and eligible property survivors next, preserving recorded
+outcomes and pending work on interruption. Detection identifies a failing
+current check and does not establish that it distinguishes the earlier value.
+Firing evidence alone is not deletion evidence. Keep regular JSON detailed
+and bound compact JSON and terminal previews. See `docs/cli.md` and the
+historical observations and independent probes in `tests/test_full_review_examples.py`.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.

@@ -179,31 +179,20 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
             assert full["passed"] is (review_exit == 0)
             return full["change_review"]
 
-    def generated_input(review, before, after):
-        assert review["open_reasons"]["unresolved_check_review"]
-        (row,) = review["unresolved_check_review"]
-        assert (row["key"], row["component"], row["reason"]) == (
-            "spec.py:spec",
-            "scenarios",
-            "opaque_dependency",
-        )
-        assert row["before"]["key"] == row["after"]["key"] == "spec.py:sales"
-        assert before in row["before"]["expression"] and after in row["after"]["expression"]
-
     def removed_rule(review, action):
-        assert review["open_reasons"]["changed_action_rules"]
-        (row,) = review["changed_action_rules"]
-        assert (row["key"], row["id"], row["component"], row["classification"]) == (
-            f"spec.py:{action}",
-            action,
-            "pre",
-            "removed",
-        )
-        assert row["before"]["expression"] == "free_seat" and row["after"] is None
+        assert review["open_reasons"]["changes"]
+        (row,) = [
+            row
+            for row in review["changes"]
+            if row["id"] == f"Action:{action}" and row["component"] == "pre"
+        ]
+        assert row["change"] == "removed" and row["after"] is None
 
-    assert not check("original", source, set(), review_exit=0)["open_reasons"]
+    # Generated registrations are opaque to the identity gate, even when their
+    # loaded values agree. The independent ordinary examples still pass.
+    assert check("original", source, set(), review_exit=4)["unsupported"]
     formatted = "# Comment\n" + source.replace("CAPACITY = 3", "CAPACITY=3")
-    assert not check("formatted", formatted, set(), review_exit=0)["open_reasons"]
+    assert check("formatted", formatted, set(), review_exit=4)["unsupported"]
     result = runner.invoke(app, ["refs", "--actions", "CAPACITY", "-p", str(tmp_path / "original")])
     assert result.exit_code == 0, result.output
     assert {row["id"] for row in json.loads(result.output)["actions"]} == {"desk_sale", "web_sale"}
@@ -212,9 +201,13 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
     moving = higher.replace('("full", 2,', '("full", CAPACITY - 1,')
     assert moving != higher
     review = check("moving", moving, set(), review_exit=4)
-    assert review["changed"] == ["spec.py:CAPACITY", "spec.py:sales"]
-    assert [row["action_id"] for row in review["action_execution"]] == ["desk_sale", "web_sale"]
-    generated_input(review, "'full', 2, True", "'full', CAPACITY - 1, True")
+    assert any(
+        row["id"] == "Action:desk_sale" and row["component"] == "pre" for row in review["changes"]
+    )
+    assert any(
+        row["id"] == "scenarios:desk_full" and row["component"] == "given"
+        for row in review["changes"]
+    )
     missing_guard = source.replace("[Seats.desk_open, free_seat]", "[Seats.desk_open]")
     check("missing", missing_guard, {"desk_full"})
     check(
@@ -225,7 +218,10 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
     masked = missing_guard.replace('("full", 2, True,', '("full", 2, False,')
     review = check("masked", masked, set(), review_exit=4)
     removed_rule(review, "desk_sale")
-    generated_input(review, "'full', 2, True", "'full', 2, False")
+    assert any(
+        row["id"] == "scenarios:desk_full" and row["component"] == "given"
+        for row in review["changes"]
+    )
     bypass = source.replace("pre=[free_seat]", "pre=[]")
     check("bypass", bypass, {"web_full"})
     untested = bypass.replace(
@@ -234,13 +230,7 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
     )
     review = check("untested", untested, set(), count=6, review_exit=4)
     removed_rule(review, "web_sale")
-    assert review["open_reasons"]["membership_review"]
     assert any(
-        row["category"] == "scenarios"
-        and row["before"]["expression"] == "[*sales, convert_full]"
-        and row["after"]["owner"] == "spec.py:spec"
-        and "s.id != 'web_full'" in row["after"]["expression"]
-        for row in review["membership_review"]
+        row["id"] == "scenarios:web_full" and row["change"] == "removed"
+        for row in review["changes"]
     )
-    (web,) = review["action_execution"]
-    assert web["action_id"] == "web_sale" and web["refused_scenarios"] == []

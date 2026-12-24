@@ -292,44 +292,8 @@ def build_server() -> Any:
         """Compare spec source against a local Git revision without executing either version.
 
         Reports changed declarations, lost references and unchanged consumers for
-        review. `comparison_review` flags one-sided edits to similar action
-        preconditions. `changed_checks` reviews removed, reversed and edited
-        scenario expectations, flow steps, invariant expressions and all five query
-        types, including starting states, selectors and budgets. It also reviews
-        Action.post, Action.ensures, Action.explore_pre, Spec.explore_states,
-        Spec.initial and Spec.max_states, including added exploration limits.
-        The inventory covers direct declarations and reports syntactic evidence.
-        It resolves bare, analint-qualified and explicitly imported constructors
-        per declaring module, including from analint import Reachable as Goal
-        and import analint as a with a.Reachable(...), also for Spec and Contract.
-        Direct imports from Analint submodules work with or without aliases.
-        `changed_action_rules` inventories directly written named Action
-        declarations, including additions, deletions and replacements. For
-        matched actions it reports added, removed and edited guard and effect
-        occurrences, guard order changes, and edits to emits, params and where.
-        Changed opaque arguments receive review. This is source evidence and
-        cannot prove registration, reachability or weakening. Changes confined
-        to shared definitions or registrations, and actions produced by tuple
-        unpacking, loops or factories in both revisions, are outside its scope.
-        `check_dependency_review` follows retained chains of named values in
-        matched checks, including explicit local import aliases and module
-        attributes. Whole named arguments forwarded through pure aliases use
-        the inline loss rules. Indirect rows include the shortest chain of
-        intermediate declaration keys in both revisions. Value edits and
-        binding changes receive review; tracked in-place
-        edits include uncertainty evidence. This covers simple module-level
-        assignments and annotated assignments, stopping at functions,
-        comprehensions, generated or model declarations and opaque unpackings.
-        `membership_review` reports lost explicit scenario, flow, invariant and
-        query registrations in a single Spec and its imported Contracts, with
-        review candidates for changed opaque registration expressions or imports.
-        `unresolved_check_review` follows retained local source dependencies
-        behind opaque checked inputs and explicit registrations, including helper
-        calls, comprehensions, starred values and keyword unpacking. It reports
-        changed source with component, line and dependency-chain evidence for
-        review. Explicit metadata and ordinary action references are excluded.
-        It does not evaluate helpers, generated checks or runtime membership,
-        resolve arbitrary Python aliases or re-exports, or analyze top-level loops.
+        review. Comparison hints cover simple same-module preconditions. Source
+        inspection does not evaluate generated declarations or runtime membership.
         Run check to verify behaviour.
         """
         return source_impact(base, Path(path))

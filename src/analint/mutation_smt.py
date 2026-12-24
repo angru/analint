@@ -39,41 +39,25 @@ class _Comparison(Relation):
     def frame(self, name: str) -> Frame:
         return _ComparisonFrame(super().frame(name).fields, self.keys, self.check)
 
-    def solve(self, solver: z3.Solver, phase: str, *assumptions: z3.BoolRef) -> z3.CheckSatResult:
-        self.limit(solver)
-        verdict = solver.check(*assumptions)
-        self.check()
-        if verdict == z3.unknown:
-            raise Unsupported(f"{phase}: solver returned unknown ({solver.reason_unknown()})")
-        return verdict
-
 
 def _setup(
     spec: Spec,
     roots: list[dict],
     action: Action,
-    deadline: float | None = None,
-    *,
-    restored: Action | None = None,
 ) -> tuple[Action, _Comparison, z3.Solver]:
     # Search filters are not part of an action's behaviour in a Flow.
     original = action.model_copy(update={"explore_pre": []})
     actions = [original]
-    if restored is not None:
-        actions.append(restored.model_copy(update={"explore_pre": []}))
     local = spec.model_copy(update={"actions": actions, "explore_states": []})
     analysis = SliceAnalysis(local)
     if spec.scopes:
         raise Unsupported("SMT comparison does not support scopes")
     if not analysis.sliceable:
         raise Unsupported("SMT comparison cannot determine the model's field dependencies")
-    # Both edges frame the same variables. Relation adds terminal-lock reads
-    # from both plans, including for fields touched only by the restoration.
+    # Both edges frame the same variables, including terminal-lock reads.
     variables = frozenset().union(*analysis.action_vars.values(), *analysis.inv_vars.values())
     piece = Slice(variables, tuple(actions), tuple(spec.invariants))
-    relation = _Comparison(
-        analysis, piece, roots, monotonic() + 5 if deadline is None else deadline
-    )
+    relation = _Comparison(analysis, piece, roots, monotonic() + 5)
     if len(relation.actions) != len(actions):
         raise Unsupported("SMT comparison requires action inputs in the state layout")
     solver = z3.Solver()
@@ -100,47 +84,6 @@ def _compare(spec: Spec, roots: list[dict], trials: list[Trial], results: dict) 
         verdict = solver.check(z3.Xor(base, edge))
         if verdict != z3.unknown:
             results[trial.id] = "different" if verdict == z3.sat else "same"
-
-
-class DeletionComparison:
-    """Share one solver and one local deadline across a bound action's comparisons."""
-
-    def __init__(self, spec: Spec, roots: list[dict], action: Action, deadline: float) -> None:
-        original, self.relation, self.solver = _setup(spec, roots, action, deadline)
-        if self.relation.solve(self.solver, "Legal inputs") == z3.unsat:
-            raise Unsupported("Field constraints and pre-state invariants are inconsistent")
-        self.base = self.relation.edge(original, self.relation.plans[0])
-        self.never_accepted = (
-            self.relation.solve(self.solver, "Original acceptance", self.base) == z3.unsat
-        )
-
-    def compare(self, variant: Action) -> str:
-        edge = _variant_edge(self.relation, variant)
-        verdict = self.relation.solve(self.solver, "Transition comparison", z3.Xor(self.base, edge))
-        return "different" if verdict == z3.sat else "same_transition"
-
-
-def compare_restoration(spec: Spec, roots: list[dict], trial: Trial, deadline: float) -> dict:
-    _, relation, solver = _setup(spec, roots, trial.action, deadline, restored=trial.variant)
-    if relation.solve(solver, "Legal inputs") == z3.unsat:
-        raise Unsupported("Field constraints and pre-state invariants are inconsistent")
-    current, restored = (
-        relation.edge(action, plan)
-        for action, plan in zip(relation.actions, relation.plans, strict=True)
-    )
-    current_only = relation.solve(solver, "Current-only transition", current, z3.Not(restored))
-    restored_only = relation.solve(solver, "Restored-only transition", restored, z3.Not(current))
-    status = {
-        (True, False): "current_only",
-        (False, True): "restored_only",
-        (True, True): "both_directions",
-        (False, False): "same_transition",
-    }[current_only == z3.sat, restored_only == z3.sat]
-    never_accepted = (
-        current_only == z3.unsat
-        and relation.solve(solver, "Current acceptance", current) == z3.unsat
-    )
-    return {"status": status, "never_accepted": never_accepted}
 
 
 def compare(spec: Spec, trials: list[Trial]) -> dict[str, str]:

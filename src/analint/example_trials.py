@@ -48,10 +48,6 @@ def deletion_id(action_id: str, part: str, index: int, path: str = "") -> str:
     return f"{action_id}.{part}.{index}" + (f".{path}" if path else "")
 
 
-def occurrence(row: dict) -> tuple[str, str, int, str]:
-    return row["action_id"], row["component"], row["index"], row.get("path", "")
-
-
 def _nested_paths(predicate: Predicate, prefix: str = "") -> Iterator[str]:
     if isinstance(predicate, (_And, _Or)):
         for index, child in enumerate(predicate.exprs):
@@ -172,8 +168,6 @@ def first_failure(
         else:
             case = example.model_copy(update={"action": trial.variant}) if trial else example
             result = run_scenario(case, spec)
-        if timer is not None:
-            timer.poll()
         if not result.passed:
             return example
     return None
@@ -222,8 +216,12 @@ def trial_status(row: dict) -> str:
         or (example in ("missed", "untested") and prop == "detected")
     ):
         return "detected"
-    if example in ("missed", "untested") and prop in ("passed", "no_obligations"):
+    if prop == "passed" or (example == "missed" and prop == "no_obligations"):
         return "missed"
+    if example == "untested" and prop == "no_obligations":
+        return "untested"
+    if prop == "interrupted":
+        return "interrupted"
     return "unresolved"
 
 
@@ -237,9 +235,7 @@ def record_example_outcome(row: dict, outcome: dict) -> None:
     row["status"] = trial_status(row)
 
 
-def replay_example_trials(
-    spec: Spec, result: ValidationResult, sources: dict[str, dict], *, valid: bool
-) -> None:
+def replay_example_trials(spec: Spec, result: ValidationResult, *, valid: bool) -> None:
     """Reuse the completed baseline and record each trial only after replay finishes."""
     assert result.change_review is not None and result.never_fired_scope is not None
     section = result.change_review["example_trials"]
@@ -268,13 +264,12 @@ def replay_example_trials(
                 "component": part,
                 "index": index,
                 "rule": trial.rule,
-                "source": sources.get(action.id),
             }
             record_example_outcome(row, outcome)
             if path:
                 row["path"] = path
+            rows.append(row)
             if timer is not None:
                 timer.poll()
-            rows.append(row)
     section["pending"] = section["total"] - len(rows)
     section["status"] = "completed"

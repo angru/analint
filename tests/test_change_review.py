@@ -1753,11 +1753,18 @@ child = Scenario(action=approve, given=[Person(age=15)], expected=Expect.FAIL)
 spec = Spec(id="age", name="Age", actions=[approve], scenarios=[adult, child])
 """
 
+NAMED_AGE_MODEL = AGE_MODEL.replace(
+    "approve = Action(pre=[Person.age >= 18]",
+    "eligible = Person.age >= 18\napprove = Action(pre=[eligible]",
+)
 
+
+@pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
-def test_restore_previous_age_threshold(tmp_path, detected_by):
-    path, _ = baseline(tmp_path, AGE_MODEL)
-    source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16")
+def test_restore_previous_age_threshold(tmp_path, detected_by, named):
+    original = NAMED_AGE_MODEL if named else AGE_MODEL
+    path, _ = baseline(tmp_path, original)
+    source = original.replace("Person.age >= 18", "Person.age >= 16")
     if detected_by == "scenario":
         source = source.replace(
             "spec = Spec",
@@ -1780,6 +1787,10 @@ newly_eligible = Reachable(Person.approved, given=[Person(age=16)])
 spec = Spec""",
         ).replace("scenarios=[adult, child]", "scenarios=[adult, child], queries=[newly_eligible]")
     path.write_text(source)
+    if named:
+        assert validate(path).verdict == validate(path, base="HEAD").verdict == "PASS"
+        assert "guard_restorations" not in impact("HEAD", path)
+        assert impact("HEAD", path)["changed_action_rules"] == []
     result = validate(path, base="HEAD", full=True)
     review = result.change_review
     assert result.verdict == "INCONCLUSIVE"
@@ -1790,7 +1801,10 @@ spec = Spec""",
     inventory = review["guard_restorations"]
     assert inventory["status"] == "completed" and inventory["pending"] == 0
     (row,) = inventory["rows"]
-    assert row["action_id"] == "approve" and row["source"] == {"id": "spec.py:approve", "line": 11}
+    assert row["action_id"] == "approve"
+    assert row["source"] == {"id": "spec.py:approve", "line": 12 if named else 11}
+    if named:
+        assert row["definition_key"] == "spec.py:eligible"
     assert row["before"] == {"expression": "Person.age >= 18", "index": 0, "line": 11}
     assert row["after"] == {"expression": "Person.age >= 16", "index": 0, "line": 11}
     assert row["target_index"] == 0
@@ -1813,11 +1827,145 @@ spec = Spec""",
             report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
             assert report["change_review"]["guard_restorations"] == inventory
         terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
+        if named:
+            assert "spec.py:approve, line 12, guard spec.py:eligible" in terminal
         assert "Person.age >= 18 (line 11, pre[0])" in terminal
         assert "Person.age >= 16 (line 11, pre[0])" in terminal
         assert (
             "missed" if detected_by is None else "detected by scenario newly_eligible"
         ) in terminal
+
+
+@pytest.mark.parametrize("module_alias", [False, True])
+def test_restore_shared_guard_in_each_importing_action(tmp_path, module_alias):
+    imports, classes = AGE_MODEL.split("class Person", 1)
+    entity, actions = classes.split("approve = Action", 1)
+    guard_source = (
+        "from analint import Entity, Predicate\n\nclass Person"
+        + entity
+        + "eligible: Predicate = Person.age >= 18\n"
+    )
+    statement, use = (
+        ("from . import guards as rules\nfrom .guards import Person", "rules.eligible")
+        if module_alias
+        else ("from .guards import Person, eligible as admitted", "admitted")
+    )
+    source = imports + statement + "\n\napprove = Action" + actions
+    source = (
+        source.replace("Person.age >= 18", use)
+        .replace(
+            "spec = Spec",
+            f"review = Action(pre=[{use}])\n"
+            "review_adult = Scenario(action=review, given=[Person(age=20)])\n"
+            "spec = Spec",
+        )
+        .replace(
+            "actions=[approve], scenarios=[adult, child]",
+            "actions=[approve, review], scenarios=[adult, child, review_adult]",
+        )
+    )
+    trap = '\nraise RuntimeError("Historical source executed")\n'
+    path, _ = baseline(
+        tmp_path, source, package_files={"__init__.py": "", "guards.py": guard_source + trap}
+    )
+    path.with_name("guards.py").write_text(guard_source.replace(">= 18", ">= 16"))
+    path.write_text(source.replace("Person(age=20)", "Person(age=16)", 1))
+    approve, review = validate(path, base="HEAD", full=True).change_review["guard_restorations"][
+        "rows"
+    ]
+    assert (approve["action_id"], approve["status"]) == ("approve", "detected")
+    assert approve["first_failure"] == {"kind": "scenario", "id": "adult"}
+    assert (review["action_id"], review["status"]) == ("review", "missed")
+    assert (
+        approve["definition_key"]
+        == review["definition_key"]
+        == f"{path.parent.name}/guards.py:eligible"
+    )
+
+
+def test_restore_each_retained_occurrence_with_a_direct_edit(tmp_path, monkeypatch):
+    from analint import guard_restorations
+
+    source = NAMED_AGE_MODEL.replace(
+        "pre=[eligible]", "pre=[eligible, Person.score >= 4, eligible]"
+    )
+    path, _ = baseline(tmp_path, source)
+    path.write_text(
+        source.replace(">= 18", ">= 16").replace("Person.score >= 4", "Person.score >= 5")
+    )
+    replay = guard_restorations.example_outcome
+    seen = []
+
+    def observe(spec, examples, trial):
+        if trial and trial.rule == "Person.age >= 18":
+            before, after = trial.action.pre, trial.variant.pre
+            assert before[0] is before[2]
+            assert [i for i in range(len(before)) if before[i] is not after[i]] == [trial.index]
+            seen.append(trial.index)
+        return replay(spec, examples, trial)
+
+    monkeypatch.setattr(guard_restorations, "example_outcome", observe)
+    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    direct, first, last = rows
+    assert "definition_key" not in direct and direct["status"] == "missed"
+    assert [(row["target_index"], row["status"]) for row in (first, last)] == [
+        (0, "missed"),
+        (2, "missed"),
+    ]
+    assert set(seen) == {0, 2}
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "tail", "reason"),
+    [
+        ("eligible", "eligible", "", "whitelist"),
+        ("eligible, eligible", "eligible", "", "ambiguous"),
+        ("eligible, Person.allowed", "Person.allowed, eligible", "", "reordered"),
+        (
+            "eligible",
+            "eligible",
+            "\napprove.pre.clear()\napprove.pre.append(Person.age >= 16)\n",
+            "loaded value",
+        ),
+        ("eligible", "eligible", "\nif True:\n    eligible = Person.age >= 16\n", "binding"),
+    ],
+)
+def test_unavailable_retained_named_guard(tmp_path, old, new, tail, reason):
+    previous = NAMED_AGE_MODEL.replace("pre=[eligible]", f"pre=[{old}]")
+    current = NAMED_AGE_MODEL.replace("pre=[eligible]", f"pre=[{new}]").replace(">= 18", ">= 16")
+    if reason == "whitelist":
+        previous = previous.replace("Person.age >= 18", "historical()")
+    path, _ = baseline(tmp_path, previous)
+    path.write_text(current + tail)
+    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    (row,) = [row for row in rows if "definition_key" in row]
+    assert row["status"] == "unavailable" and reason in row["reason"]
+    if reason == "reordered":
+        assert len(rows) == 2  # No extra direct reorder row for the named occurrence.
+
+
+def test_retained_named_guard_with_changed_import_binding(tmp_path):
+    guards = "from analint import Entity\n\n"
+    imports, rest = NAMED_AGE_MODEL.split("class Person", 1)
+    entity, actions = rest.split("approve = Action", 1)
+    guards += "class Person" + entity + "alternate = Person.age >= 16\n"
+    source = imports + "from .guards import Person, eligible\n\napprove = Action" + actions
+    path, _ = baseline(tmp_path, source, package_files={"__init__.py": "", "guards.py": guards})
+    path.write_text(source.replace("Person, eligible", "Person, alternate as eligible"))
+    (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    assert row["status"] == "unavailable" and "binding changed" in row["reason"]
+
+
+def test_retained_named_guard_ignores_formatting_and_unrelated_edits(tmp_path):
+    original = NAMED_AGE_MODEL + "\nunrelated = Person.score >= 10\n"
+    path, _ = baseline(tmp_path, original)
+    path.write_text(
+        original.replace(
+            "eligible = Person.age >= 18", "eligible = (\n    Person.age >= 18\n)"
+        ).replace("Person.score >= 10", "Person.score >= 5")
+    )
+    result = validate(path, base="HEAD", full=True)
+    assert result.change_review["guard_restorations"]["rows"] == []
 
 
 def test_final_guard_removal_without_relevant_examples(tmp_path):

@@ -526,7 +526,10 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
                 sides[0] = "unknown"
             if after is None:
                 sides[1] = "unmatched"
-        detail = f"{row['action_id']} ({row['source']['id']}) {' → '.join(sides)}: {row['status']}"
+        source = row["source"]["id"]
+        if definition := row.get("definition_key"):
+            source += f", line {row['source']['line']}, guard {definition}"
+        detail = f"{row['action_id']} ({source}) {' → '.join(sides)}: {row['status']}"
         if failure := row.get("first_failure"):
             check = (
                 f"{failure['kind']} {failure['id']}"

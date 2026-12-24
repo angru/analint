@@ -1096,12 +1096,13 @@ def test_default_shared_deadline_and_longer_override(tmp_path):
         "Action.__pydantic_serializer__.to_python(approve)['description'] == 'Other'",
         "next(map(object.__getattribute__, [approve], ['description'])) == 'Other'",
         "partial(object.__getattribute__, approve)('description') == 'Other'",
+        "BaseModel.__dict__['__dict__'].__get__(approve)['description'] == 'Other'",
     ],
 )
 def test_metadata_observed_through_record_comparison_stays_open(tmp_path, expression):
     source = (
         (
-            "from functools import partial\nfrom operator import attrgetter\nfrom pydantic import TypeAdapter\n"
+            "from functools import partial\nfrom operator import attrgetter\nfrom pydantic import BaseModel, TypeAdapter\n"
             + MODEL
         )
         .replace("approve = Action(", 'approve = Action(description="First", ')
@@ -2025,6 +2026,26 @@ def test_display_keyword_presence_observed_through_supplied_fields(tmp_path, att
     ).replace("Applicant(age=18)", "Applicant(age=18, approved=same)")
     path = baseline(tmp_path, source)
     path.write_text(source.replace("approve = Action(", 'approve = Action(description="First", '))
+    review = full(path)["change_review"]
+    assert review["changes"] == []
+    assert review["source_locations"]
+
+
+def test_temporarily_replaced_field_access_keeps_metadata_edit_open(tmp_path):
+    source = (
+        MODEL.replace("approve = Action(", 'approve = Action(description="First", ')
+        .replace(
+            "accept = Scenario",
+            "original = Action.__getattribute__\n"
+            "Action.__getattribute__ = object.__getattribute__\n"
+            "same = approve.description == 'Other'\n"
+            "Action.__getattribute__ = original\n"
+            "accept = Scenario",
+        )
+        .replace("Applicant(age=18)", "Applicant(age=18, approved=same)")
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace('description="First"', 'description="Second"'))
     review = full(path)["change_review"]
     assert review["changes"] == []
     assert review["source_locations"]

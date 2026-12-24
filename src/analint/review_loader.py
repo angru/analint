@@ -25,6 +25,7 @@ from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from analint.loader.python_loader import resolve_entry
+from analint.review_snapshot import DISPLAY
 from analint.review_source import sources
 from analint.validator.selection import SelectionError
 
@@ -69,12 +70,8 @@ def revision(path: Path, base: str) -> tuple[Path, Path, str]:
     root = Path(
         os.fsdecode(git(path.parent, "rev-parse", "--show-toplevel").rstrip(b"\n"))
     ).resolve()
-    commit = (
-        git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
-        .decode()
-        .strip()
-    )
-    return root, path.relative_to(root), commit
+    commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
+    return root, path.relative_to(root), commit.decode().strip()
 
 
 def materialize(root: Path, commit: str, target: Path) -> None:
@@ -133,9 +130,7 @@ def runtime_path(path: Path) -> bool:
 def project_modules(root: Path) -> list[ModuleType]:
     result = []
     for module in list(sys.modules.values()):
-        if not isinstance(module, ModuleType):
-            continue
-        filename = vars(module).get("__file__")
+        filename = vars(module).get("__file__") if isinstance(module, ModuleType) else None
         if filename:
             file = Path(filename).absolute()
             if file.is_relative_to(root) and not runtime_path(file.resolve()):
@@ -191,7 +186,6 @@ class Observation:
         from analint import Field
         from analint.models.param import bind_action, instantiate_action
         from analint.models.root import model_nodes
-        from analint.review_snapshot import DISPLAY
 
         metadata = {}
         for cls, fields in {Field: {"description"}, **DISPLAY}.items():
@@ -202,13 +196,14 @@ class Observation:
             metadata[cls] = {(name, name) for name in fields} | {
                 (i, name) for i, name in enumerate(positional) if name in fields
             }
+        reflection = (*DISPLAY, object, pydantic_main.BaseModel, object.__getattribute__)
         monitoring = sys.monitoring
         monitoring.use_tool_id(4, "analint review")
 
         def call(code: CodeType, offset: int, target: Any, arg: Any) -> None:
             if isinstance(target, MethodType) and target.__func__ is Thread.start:
                 self.reasons.add("Cannot track all file reads in project threads")
-            if arg is object.__getattribute__:
+            if any(arg is obj for obj in reflection):
                 self.observed_display.update(*DISPLAY.values())
             elif type(arg) in DISPLAY and not isinstance(target, (FunctionType, MethodType, type)):
                 self.observed_display.update(DISPLAY[type(arg)])
@@ -265,6 +260,9 @@ class Observation:
             setattr(os._Environ, name, observe(getattr(os._Environ, name)))
 
     def register_code(self, code: CodeType) -> None:
+        # Raw attribute hooks can bypass or temporarily replace field observation.
+        if {"__dict__", "__getattribute__"}.intersection(code.co_names + code.co_consts):
+            self.observed_display.update(*DISPLAY.values())
         self.codes.add(code)
         sys.monitoring.set_local_events(4, code, sys.monitoring.events.CALL)
         for child in code.co_consts:

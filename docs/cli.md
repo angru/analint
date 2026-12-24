@@ -507,7 +507,8 @@ initial relations and exploration restrictions. Tags and domain fields named
 `name` or `description` participate in comparison. Literal display metadata on
 verified DSL constructors may be ignored when the project does not observe the
 field, including through record representations, comparisons, serialization or
-inspection of the supplied fields.
+inspection of the supplied fields. Direct access to Python attribute hooks can
+also make display text part of the source comparison.
 Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
 Project files opened during loading or checks are compared across both trees,

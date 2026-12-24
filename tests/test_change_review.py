@@ -165,7 +165,8 @@ def test_missing_loaded_source_is_a_comparison_error(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "install_dir", [".venv/lib/python3.14/site-packages", ".venv/lib", "site-packages", "dist-packages"]
+    "install_dir",
+    [".venv/lib/python3.14/site-packages", ".venv/lib", "site-packages", "dist-packages"],
 )
 def test_full_review_ignores_loaded_environment_modules(tmp_path, monkeypatch, install_dir):
     package_name = f"installed_{uuid4().hex}"
@@ -3506,7 +3507,11 @@ def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
         (property_trials, ("record_property_baseline", "replay_property_trials")),
         (
             guard_restorations,
-            ("prepare_restorations", "replay_restoration_examples", "replay_restoration_properties"),
+            (
+                "prepare_restorations",
+                "replay_restoration_examples",
+                "replay_restoration_properties",
+            ),
         ),
         (deletion_comparison, ("compare_deletions",)),
         (restoration_comparison, ("compare_restorations",)),

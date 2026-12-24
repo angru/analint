@@ -667,6 +667,12 @@ alone leaves static open reasons in place. The terminal review uses a single
 restoration row for an exact matching source occurrence, previews unmatched
 source evidence and keeps incomplete work and the JSON pointer visible. Keep
 both JSON inventories and all open reasons unchanged by terminal formatting.
+Compare named action and check declarations in one traversal. Business rules
+prefer retained subsequences when duplicates are inserted or removed, and model
+predicates match first occurrences. In terminal review, identical Action
+declaration rows appear once under the check warning if its preview displays
+them. Keep rows beyond that preview under the business rule warning, along
+with distinct business rule evidence.
 
 Keep one ordered `rule_deletions.rows` record per completed example deletion
 trial, keyed by concrete action ID, component, index and optional path.

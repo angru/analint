@@ -907,6 +907,92 @@ def test_field_edit_has_independent_review_evidence(tmp_path, source):
         assert "Approval.eligible (line 8, pre[0]) → absent: unavailable" in terminal
 
 
+@pytest.mark.parametrize(
+    "preceding_checks, add_guard", [(0, True), (4, False), (5, False), (5, True)]
+)
+def test_full_review_prints_duplicate_action_declaration_once(
+    tmp_path, preceding_checks, add_guard
+):
+    source = MODEL.replace(
+        'approve = Action(id="approve",',
+        'old_options = {"description": "old"}\n'
+        'new_options = {"description": "new"}\n'
+        'approve = Action(id="approve", **old_options,',
+    )
+    query_names = [f"a{i}" for i in range(preceding_checks)]
+    queries = "".join(
+        f"{name} = Reachable(Approval.approved, given=[Approval(eligible=True)])\n"
+        for name in query_names
+    )
+    source = source.replace("spec = Spec", queries + "spec = Spec").replace(
+        "queries=[goal]", f"queries=[{', '.join(['goal', *query_names])}]"
+    )
+    current = source.replace("**old_options", "**new_options").replace(
+        "Reachable(Approval.approved,", "Reachable(Approval.eligible,"
+    )
+    if add_guard:
+        current = current.replace(
+            "pre=[Approval.eligible]", "pre=[Approval.eligible, Approval.eligible == True]"
+        )
+    guards = "Approval.eligible, Approval.eligible == True" if add_guard else "Approval.eligible"
+    path = changed_spec(tmp_path, source, current)
+    declaration = {
+        "kind": "action",
+        "key": "spec.py:approve",
+        "id": "approve",
+        "component": "declaration",
+        "classification": "review",
+        "before": {
+            "expression": "Action(id='approve', **old_options, pre=[Approval.eligible], "
+            "effect=[Set(Approval.approved, True)])",
+            "line": 10,
+        },
+        "after": {
+            "expression": "Action(id='approve', **new_options, "
+            f"pre=[{guards}], effect=[Set(Approval.approved, True)])",
+            "line": 10,
+        },
+    }
+    guard = {
+        **declaration,
+        "component": "pre",
+        "classification": "added",
+        "before": None,
+        "after": {"expression": "Approval.eligible == True", "line": 10, "index": 1},
+    }
+    checks = [
+        {
+            "kind": "reachable",
+            "key": f"spec.py:{name}",
+            "id": name,
+            "component": "predicate",
+            "classification": "review",
+            "before": {"expression": "Approval.approved", "line": line},
+            "after": {"expression": "Approval.eligible", "line": line},
+        }
+        for line, name in enumerate(query_names, 13)
+    ] + [declaration]
+    rules = [declaration, guard] if add_guard else [declaration]
+    static = impact("HEAD", path)
+    assert static["changed_checks"] == checks
+    assert static["changed_action_rules"] == rules
+    for report in review_json_formats(path):
+        review = report["change_review"]
+        assert review["changed_checks"] == checks
+        assert review["changed_action_rules"] == rules
+        assert {"changed_checks", "changed_action_rules"} <= review["open_reasons"].keys()
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert terminal.count("approve declaration: review") == 1
+    assert f"Changed checks or exploration inputs need review. ({len(checks)})" in terminal
+    business_rows = int(preceding_checks >= 5) + int(add_guard)
+    if business_rows:
+        assert f"Business rule changes need coverage review. ({business_rows})" in terminal
+    else:
+        assert "Business rule changes need coverage review." not in terminal
+    assert ("approve pre: added after: Approval.eligible == True" in terminal) == add_guard
+    assert ("… 1 more in JSON." in terminal) == (preceding_checks >= 5)
+
+
 def test_full_review_keeps_bound_and_terminal_changes_open(tmp_path):
     source = """\
 from analint import Action, Entity, Field, Lifecycle, Reachable, Scenario, Set, Spec

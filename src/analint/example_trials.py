@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
 from analint.models.action import Action
 from analint.models.flow import Flow, Refused, step_action
+from analint.models.predicate import Predicate, _And, _Implies, _Not, _Or
 from analint.models.root import Spec
 from analint.models.scenario import Scenario
 from analint.query import _effect_str
@@ -23,10 +25,11 @@ class Trial:
     part: str
     index: int
     rule: str
+    path: str = ""
 
     @property
     def id(self) -> str:
-        return f"{self.action.id}.{self.part}.{self.index}"
+        return deletion_id(self.action.id, self.part, self.index, self.path)
 
     def substitute(self, flow: Flow) -> Flow:
         steps = list(flow.steps)
@@ -36,7 +39,56 @@ class Trial:
         return replace(flow, steps=steps)
 
 
-def deletion_trial(action: Action, part: str, index: int) -> Trial:
+def deletion_id(action_id: str, part: str, index: int, path: str = "") -> str:
+    return f"{action_id}.{part}.{index}" + (f".{path}" if path else "")
+
+
+def _nested_paths(predicate: Predicate, prefix: str = "") -> Iterator[str]:
+    if isinstance(predicate, (_And, _Or)):
+        for index, child in enumerate(predicate.exprs):
+            path = f"{prefix}exprs.{index}"
+            if len(predicate.exprs) >= 2:
+                yield path
+            yield from _nested_paths(child, path + ".")
+    elif isinstance(predicate, _Not):
+        yield from _nested_paths(predicate.expr, prefix + "expr.")
+    elif isinstance(predicate, _Implies):
+        yield from _nested_paths(predicate.left, prefix + "left.")
+        yield from _nested_paths(predicate.right, prefix + "right.")
+
+
+def _deletion_occurrences(action: Action) -> Iterator[tuple[str, int, str]]:
+    for index, predicate in enumerate(action.pre):
+        yield "pre", index, ""
+        for path in _nested_paths(predicate):
+            yield "pre", index, path
+    for index in range(len(action.effect)):
+        yield "effect", index, ""
+
+
+def _remove_operand(predicate: Predicate, path: list[str]) -> tuple[Predicate, Predicate]:
+    """Return a copied expression path and the original removed operand."""
+    field, *remaining = path
+    if isinstance(predicate, (_And, _Or)):
+        index = int(remaining[0])
+        children = list(predicate.exprs)
+        if len(remaining) == 1:
+            removed = children.pop(index)
+        else:
+            children[index], removed = _remove_operand(children[index], remaining[1:])
+        return replace(predicate, exprs=children), removed
+    assert isinstance(predicate, (_Not, _Implies))
+    child, removed = _remove_operand(getattr(predicate, field), remaining)
+    return replace(predicate, **{field: child}), removed
+
+
+def deletion_trial(action: Action, part: str, index: int, path: str = "") -> Trial:
+    if path:
+        replacement, removed = _remove_operand(action.pre[index], path.split("."))
+        pre = list(action.pre)
+        pre[index] = replacement
+        variant = action.model_copy(update={"pre": pre})
+        return Trial(action, variant, part, index, _describe(removed), path)
     items = getattr(action, part)
     variant = action.model_copy(update={part: items[:index] + items[index + 1 :]})
     rule = _describe(items[index]) if part == "pre" else _effect_str(items[index])
@@ -74,7 +126,7 @@ def review_actions(spec: Spec, ids: list[str]) -> list[Action]:
 
 
 def prepare_example_trials(spec: Spec, ids: list[str]) -> dict:
-    total = sum(len(a.pre) + len(a.effect) for a in review_actions(spec, ids))
+    total = sum(1 for a in review_actions(spec, ids) for _ in _deletion_occurrences(a))
     return {"status": "not_run", "total": total, "pending": total, "rows": []}
 
 
@@ -104,32 +156,33 @@ def replay_example_trials(
     section["status"] = "running"
     for action in review_actions(spec, result.never_fired_scope["actions"]):
         examples = relevant_examples(spec, action)
-        for part in ("pre", "effect"):
-            for index in range(len(getattr(action, part))):
-                if timer is not None:
-                    timer.focus(f"action:{action.id}.{part}.{index}")
-                    timer.poll()
-                trial = deletion_trial(action, part, index)
-                failed = first_failure(spec, examples, trial)
-                row = {
-                    "action_id": action.id,
-                    "component": part,
-                    "index": index,
-                    "rule": trial.rule,
-                    "source": sources.get(action.id),
-                    "status": "detected"
-                    if failed is not None
-                    else "missed"
-                    if examples
-                    else "untested",
+        for part, index, path in _deletion_occurrences(action):
+            if timer is not None:
+                timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
+                timer.poll()
+            trial = deletion_trial(action, part, index, path)
+            failed = first_failure(spec, examples, trial)
+            row = {
+                "action_id": action.id,
+                "component": part,
+                "index": index,
+                "rule": trial.rule,
+                "source": sources.get(action.id),
+                "status": "detected"
+                if failed is not None
+                else "missed"
+                if examples
+                else "untested",
+            }
+            if path:
+                row["path"] = path
+            if failed is not None:
+                row["first_failure"] = {
+                    "kind": "flow" if isinstance(failed, Flow) else "scenario",
+                    "id": failed.id,
                 }
-                if failed is not None:
-                    row["first_failure"] = {
-                        "kind": "flow" if isinstance(failed, Flow) else "scenario",
-                        "id": failed.id,
-                    }
-                if timer is not None:
-                    timer.poll()
-                section["rows"].append(row)
-                section["pending"] -= 1
+            if timer is not None:
+                timer.poll()
+            section["rows"].append(row)
+            section["pending"] -= 1
     section["status"] = "completed"

@@ -1,8 +1,8 @@
 """Join recorded full-review trial evidence by concrete rule occurrence."""
 
 
-def _occurrence(row: dict) -> tuple[str, str, int]:
-    return row["action_id"], row["component"], row["index"]
+def _occurrence(row: dict) -> tuple[str, str, int, str]:
+    return row["action_id"], row["component"], row["index"], row.get("path", "")
 
 
 def report_rule_deletions(review: dict) -> None:
@@ -36,6 +36,8 @@ def report_rule_deletions(review: dict) -> None:
             "example_status": example["status"],
             "property_status": property_status,
         }
+        if "path" in example:
+            row["path"] = example["path"]
         if prop is not None and "reason" in prop:
             row["property_reason"] = prop["reason"]
         if example["status"] in ("missed", "untested") and property_status in (

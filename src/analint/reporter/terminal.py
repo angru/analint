@@ -502,6 +502,11 @@ def _slice_note(piece: dict | None) -> str:
     return f", slice of {piece['actions']} actions"
 
 
+def _deletion_location(row: dict) -> str:
+    location = f"{row['action_id']} {row['component']}[{row['index']}]"
+    return f"{location}.{row['path']}" if "path" in row else location
+
+
 def _print_change_review(review: dict) -> None:
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
     if not review["open_reasons"]:
@@ -572,7 +577,8 @@ def _print_change_review(review: dict) -> None:
     if reason := trials.get("reason"):
         console.print(f"    {reason}", markup=False)
     console.print(
-        "    Trials cover all current preconditions and effects of affected actions individually."
+        "    Trials cover current preconditions, nested And/Or operands and effects "
+        "of affected actions individually."
     )
     for status, label in (
         ("missed", "Missed by relevant examples"),
@@ -583,7 +589,7 @@ def _print_change_review(review: dict) -> None:
             console.print(f"    {label} ({len(rows)})")
             for row in rows[:5]:
                 console.print(
-                    f"      {row['action_id']} {row['component']}[{row['index']}]: {row['rule']}",
+                    f"      {_deletion_location(row)}: {row['rule']}",
                     markup=False,
                 )
             if len(rows) > 5:
@@ -608,7 +614,7 @@ def _print_change_review(review: dict) -> None:
         rows = inventory[key]
         console.print(f"    {label} ({len(rows)})")
         for row in rows:
-            detail = f"{row['action_id']} {row['component']}[{row['index']}]: {row['rule']}"
+            detail = f"{_deletion_location(row)}: {row['rule']}"
             if source := row["source"]:
                 detail += f" ({source['id']}"
                 if source.get("line") is not None:

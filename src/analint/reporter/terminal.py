@@ -539,7 +539,7 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
                 sides[1] = "unmatched"
         source = row["source"]["id"]
         if definition := row.get("definition_key"):
-            source += f", line {row['source']['line']}, guard {definition}"
+            source += f", line {row['source']['line']}, {label.lower()} {definition}"
         detail = f"{row['action_id']} ({source}) {' → '.join(sides)}: {row['status']}"
         if failure := row.get("first_failure"):
             check = (

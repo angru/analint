@@ -3430,9 +3430,17 @@ spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
 
 
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
-def test_restore_previous_effect_value(tmp_path, detected_by):
-    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
-    source = FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7")
+@pytest.mark.parametrize("named", [False, True])
+def test_restore_previous_effect_value(tmp_path, detected_by, named):
+    original = FEE_RESTORATION_MODEL
+    if named:
+        original = original.replace("charge = Action", "FEE = 5\ncharge = Action").replace(
+            "Account.fee, 5", "Account.fee, FEE"
+        )
+    path, _ = baseline(tmp_path, original)
+    source = original.replace(
+        "FEE = 5" if named else "Account.fee, 5", "FEE = 7" if named else "Account.fee, 7"
+    )
     if detected_by == "scenario":
         source = source.replace("Account.fee > 0", "Account.fee == 7")
     elif detected_by == "flow":
@@ -3454,13 +3462,22 @@ def test_restore_previous_effect_value(tmp_path, detected_by):
         "kind": "scenario",
         "id": "example",
     }
-    assert review["open_reasons"]["changed_action_rules"]
+    if named:
+        assert not impact("HEAD", path)["changed_action_rules"]
+        assert review["open_reasons"]["changed"]
+    else:
+        assert review["open_reasons"]["changed_action_rules"]
     inventory = review["effect_restorations"]
     assert inventory["status"] == "completed" and inventory["pending"] == 0
     (row,) = inventory["rows"]
-    assert row["action_id"] == "charge" and row["source"] == {"id": "spec.py:charge", "line": 10}
-    assert row["before"] == {"expression": "Set(Account.fee, 5)", "line": 10, "index": 0}
-    assert row["after"] == {"expression": "Set(Account.fee, 7)", "line": 10, "index": 0}
+    assert row["action_id"] == "charge"
+    assert row["source"] == {"id": "spec.py:charge", "line": 11 if named else 10}
+    before = "5" if named else "Set(Account.fee, 5)"
+    after = "7" if named else "Set(Account.fee, 7)"
+    if named:
+        assert row["definition_key"] == "spec.py:FEE"
+    assert row["before"] == {"expression": before, "line": 10, "index": 0}
+    assert row["after"] == {"expression": after, "line": 10, "index": 0}
     assert row["target_index"] == 0
     if detected_by is None:
         assert row["status"] == "missed"
@@ -3471,8 +3488,10 @@ def test_restore_previous_effect_value(tmp_path, detected_by):
             report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
             assert report["change_review"]["effect_restorations"] == inventory
         terminal = " ".join(check(path, *args, code=4).split()).split("Effect restorations", 1)[1]
-        assert "Set(Account.fee, 5) (line 10, effect[0])" in terminal
-        assert "Set(Account.fee, 7) (line 10, effect[0]): missed" in terminal
+        if named:
+            assert "spec.py:charge, line 11, effect spec.py:FEE" in terminal
+        assert f"{before} (line 10, effect[0])" in terminal
+        assert f"{after} (line 10, effect[0]): missed" in terminal
         assert "change_review" not in json.loads(check(path, "--base", "HEAD", "-f", "json"))
         assert "effect_restorations" not in impact("HEAD", path)
     elif detected_by == "property":
@@ -3490,6 +3509,163 @@ def test_restore_previous_effect_value(tmp_path, detected_by):
             "kind": detected_by,
             "id": "exact" if detected_by == "flow" else "example",
         }
+
+
+@pytest.mark.parametrize("import_form", ["local", "alias", "module"])
+def test_restore_shared_integer_effects_independently(tmp_path, monkeypatch, import_form):
+    from analint import Set, guard_restorations
+    from analint.validator.engine import prepare_model
+
+    use = {"local": "COST", "alias": "fee", "module": "rules.COST"}[import_form]
+    definition = "COST: int = 5"
+    statement = {
+        "local": definition,
+        "alias": "from .constants import COST as fee",
+        "module": "from . import constants as rules",
+    }[import_form]
+    old = (
+        FEE_RESTORATION_MODEL.replace("charge = Action", statement + "\ncharge = Action")
+        .replace(
+            "Set(Account.fee, 5)",
+            f"Set(Account.fee, {use}), "
+            f"Add(Account.saved, amount={use}), Subtract(amount={use}, field=Account.credit), "
+            "Set(Account.previous_fee, 5)",
+        )
+        .replace(
+            "Account.fee > 0",
+            f"Account.fee == {use}, Account.saved == {use}, "
+            f"Account.credit == 10 - {use}, Account.previous_fee == 5",
+        )
+        .replace(
+            "spec = Spec",
+            f"other = Action(effect=Set(field=Account.fee, value={use}))\n"
+            f"other_check = Scenario(action=other, given=[Account()], then=[Account.fee == {use}])\n"
+            "spec = Spec",
+        )
+        .replace(
+            "actions=[charge], scenarios=[example]",
+            "actions=[charge, other], scenarios=[example, other_check]",
+        )
+    )
+    files = (
+        None
+        if import_form == "local"
+        else {
+            "__init__.py": "",
+            "constants.py": definition + '\nraise RuntimeError("Historical source executed")\n',
+        }
+    )
+    path, _ = baseline(tmp_path, old, package_files=files)
+    new = (
+        old.replace("COST: int = 5", "COST: int = 7")
+        .replace("Account.previous_fee, 5", "Account.previous_fee, 7")
+        .replace("Account.previous_fee == 5", "Account.previous_fee == 7")
+        .replace(
+            f"Set(Account.fee, {use}), Add(Account.saved, amount={use})",
+            f"Add(Account.saved, amount={use}), Set(Account.fee, {use})",
+        )
+    )
+    if files:
+        path.with_name("constants.py").write_text("COST: int = 7\n")
+    path.write_text(new)
+    actions = {a.id: a for a in prepare_model(path).spec.actions}
+    originals = {name: action.effect for name, action in actions.items()}
+    replay = guard_restorations.example_outcome
+    seen = []
+
+    def observe(spec, examples, trial):
+        if trial and trial.part == "effect":
+            effects = originals[trial.action.id]
+            assert trial.action is actions[trial.action.id] and trial.action.effect is effects
+            assert trial.variant.effect is not effects
+            position = (
+                {0: 1, 1: 0}.get(trial.index, trial.index) if trial.action.id == "charge" else 0
+            )
+            assert [
+                i
+                for i, (a, b) in enumerate(zip(effects, trial.variant.effect, strict=True))
+                if a is not b
+            ] == [position]
+            restored = trial.variant.effect[position]
+            current = effects[position]
+            operand = "value" if isinstance(restored, Set) else "amount"
+            assert type(restored) is type(current)
+            assert getattr(restored, operand) == 5 and getattr(current, operand) == 7
+            seen.append((trial.action.id, trial.index))
+        return replay(spec, examples, trial)
+
+    monkeypatch.setattr(guard_restorations, "example_outcome", observe)
+    review = validate(path, base="HEAD", full=True).change_review
+    rows = review["effect_restorations"]["rows"]
+    assert seen == [("charge", 3), ("charge", 0), ("charge", 1), ("charge", 2), ("other", 0)]
+    assert [(r["action_id"], r["before"]["index"], r["status"]) for r in rows] == [
+        (name, index, "detected") for name, index in seen
+    ]
+    assert [r["after"]["index"] for r in rows] == [3, 1, 0, 2, 0]
+    assert [r["target_index"] for r in rows] == [3, 1, 0, 2, 0]
+    assert "definition_key" not in rows[0]
+    definition_key = f"{path.parent.name}/constants.py:COST" if files else "spec.py:COST"
+    assert all(r["definition_key"] == definition_key for r in rows[1:])
+    assert all(
+        r["before"]["expression"] == "5" and r["after"]["expression"] == "7" for r in rows[1:]
+    )
+    assert review["open_reasons"]
+
+
+@pytest.mark.parametrize(
+    ("old_value", "new_value", "old_tail", "new_tail", "reason"),
+    [
+        ("True", "7", "", "", "integer"),
+        ("5", "True", "", "", "integer"),
+        ("5.0", "7", "", "", "integer"),
+        ("5", "7.0", "", "", "integer"),
+        ("2 + 3", "7", "", "", "integer"),
+        ("5", "7", "\nFEE += 1\n", "", "binding"),
+        ("5", "7", "", "", "before its use"),
+        ("5", "7", "", "", "loaded integer value"),
+        ("5", "7", "", "\nif True:\n    FEE = 7\n", "binding"),
+        ("5", "7", "", "\nsetattr(charge.effect[0], 'value', 8)\n", "values"),
+    ],
+)
+def test_unavailable_named_effect(tmp_path, old_value, new_value, old_tail, new_tail, reason):
+    source = FEE_RESTORATION_MODEL.replace(
+        "charge = Action", "FEE = {value}\ncharge = Action"
+    ).replace("Account.fee, 5", "Account.fee, FEE")
+    previous = source.format(value=old_value) + old_tail
+    if reason == "before its use":
+        previous = previous.replace("FEE = 5\n", "") + "\nFEE = 5\n"
+    path, _ = baseline(tmp_path, previous)
+    current = source.format(value=new_value) + new_tail
+    if reason == "loaded integer value":
+        current = current.replace("charge = Action", 'globals()["FEE"] = 8\ncharge = Action')
+    path.write_text(current)
+    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert row["definition_key"] == "spec.py:FEE"
+    assert row["status"] == "unavailable" and reason in row["reason"]
+
+
+def test_unavailable_named_effect_with_changed_import_binding(tmp_path):
+    source = FEE_RESTORATION_MODEL.replace(
+        "charge = Action", "from .constants import FEE\ncharge = Action"
+    ).replace("Account.fee, 5", "Account.fee, FEE")
+    path, _ = baseline(
+        tmp_path, source, package_files={"__init__.py": "", "constants.py": "FEE = 5\nOTHER = 7\n"}
+    )
+    path.write_text(source.replace("import FEE", "import OTHER as FEE"))
+    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert row["status"] == "unavailable" and "binding changed" in row["reason"]
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_named_effect_ignores_formatting_and_new_uses(tmp_path, retained):
+    source = FEE_RESTORATION_MODEL.replace("charge = Action", "FEE = 5\ncharge = Action")
+    if retained:
+        source = source.replace("Account.fee, 5", "Account.fee, FEE")
+    path, _ = baseline(tmp_path, source)
+    current = source.replace("FEE = 5", "FEE = (5)  # fee" if retained else "FEE = 7")
+    current = current.replace("])\nexample", ", Add(Account.saved, FEE)])\nexample", 1)
+    path.write_text(current)
+    assert validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"] == []
 
 
 def test_restore_final_effect(tmp_path):

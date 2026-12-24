@@ -344,9 +344,10 @@ OAUTH = Case(
 )
 
 
-def isolated_example(tmp_path, example):
+def isolated_example(tmp_path, example, *, base_edits=()):
     path = tmp_path / example
     shutil.copytree(EXAMPLES / example, path, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    apply_edits(path, base_edits)
     # Hooks may provide Git variables pointing to the caller's repository.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "Pristine example")):
@@ -481,3 +482,45 @@ def test_full_review_examples(tmp_path, case):
 @pytest.mark.benchmark
 def test_full_review_oauth(tmp_path):
     run_case(tmp_path, OAUTH, extended=True)
+
+
+@pytest.mark.parametrize(
+    ("assertion", "restored_status"), [("== 3", "detected"), ("< 5", "missed")]
+)
+def test_named_stock_constant_change(tmp_path, assertion, restored_status):
+    named_base = next(case.edits for case in CASES if case.name == "named-constant")
+    path, env = isolated_example(tmp_path, "ecommerce", base_edits=named_base)
+    apply_edits(
+        path, (("spec.py", "ITEMS_PER_ORDER = 1", "ITEMS_PER_ORDER = 2"), *stock_check(assertion))
+    )
+    ordinary, _ = check(path, env)
+    full, _ = check(path, env, "--base", "HEAD", "--full")
+    assert ordinary["verdict"] == "PASS" and full["verdict"] == "INCONCLUSIVE"
+    assert_failed_scenarios(full, ())
+    review = full["change_review"]
+    deletion = next(
+        row
+        for row in review["example_trials"]["rows"]
+        if row["action_id"] == "checkout" and row["component"] == "effect" and row["index"] == 2
+    )
+    failure = {"kind": "scenario", "id": "checkout/stock"}
+    assert deletion["status"] == "detected" and deletion["first_failure"] == failure
+    restorations = review["effect_restorations"]
+    assert restorations["status"] == "completed" and restorations["pending"] == 0
+    (row,) = restorations["rows"]
+    assert row["action_id"] == "checkout"
+    assert row["definition_key"] == "spec.py:ITEMS_PER_ORDER"
+    line = next(
+        i
+        for i, text in enumerate((path / "spec.py").read_text().splitlines(), 1)
+        if text == "ITEMS_PER_ORDER = 2"
+    )
+    assert row["before"] == {"expression": "1", "line": line, "index": 2}
+    assert row["after"] == {"expression": "2", "line": line, "index": 2}
+    assert row["target_index"] == 2
+    assert row["status"] == row["example_status"] == restored_status
+    if restored_status == "detected":
+        assert row["first_failure"] == failure and row["property_status"] == "not_needed"
+    else:
+        assert "first_failure" not in row and row["property_status"] == "passed"
+    assert review["open_reasons"]["changed"]

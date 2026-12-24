@@ -2,12 +2,13 @@
 
 Run: uv run --frozen python -m scripts.probe_historical_rules
 
-Measured with python -B -m scripts.probe_historical_rules in the provisioned
-Python 3.14 environment (uv unavailable):
+Historical baseline (2026-12-24, before named integer restoration), measured
+with python -B -m scripts.probe_historical_rules in the provisioned Python
+3.14 environment (uv unavailable):
 - Removed move guard: both approaches detect move-card/inactive-user.
 - Stock deduction 1 -> 2: both detect checkout/stock with == 3, both miss < 5.
 - Named deduction constant 1 -> 2: historical replay detects checkout/stock;
-  today's restoration inventory has no row for the edit.
+  the restoration inventory at that time had no row for the edit.
 - Missing local revision: no historical evidence. All four positive loads use
   HEAD^, with the edited model committed at HEAD and loaded separately.
 - Child startup + model preparation + JSON: 0.217-0.218 s per case (one run,
@@ -28,8 +29,8 @@ reversible in general. No general equivalence is established.
 Recommendation: keep the current interpreter and no-historical-execution promise
 for now. Explore a trusted opt-in loader only if matching and rebinding can be
 shared without growing the replacement beyond the interpreter it removes.
-A smaller next step for the new case is to extend the static interpreter to
-resolve changed, unambiguously bound integer constants.
+The follow-up extends the static interpreter to resolve changed, unambiguously
+bound integer constants. The probe now requires parity with historical replay.
 A subprocess isolates modules/classes and has a 10-second wall-time limit; it
 does not sandbox Python side effects. Only run on trusted specs.
 """
@@ -245,14 +246,14 @@ def main() -> None:
             assert outcome == expected, outcome
             report, _ = check(repo, env, "--base", commit, "--full")
             rows = report["change_review"][RESTORATION_SECTIONS[part]]["rows"]
+            (row,) = rows
+            assert row["action_id"] == action_id and row["before"]["index"] == index
+            assert row["target_index"] == index and row["status"] == outcome["status"]
+            assert row["example_status"] == outcome["status"]
+            assert row.get("first_failure") == outcome.get("first_failure")
             if named:
-                assert not rows, rows
-            else:
-                (row,) = rows
-                assert row["action_id"] == action_id and row["before"]["index"] == index
-                assert row["target_index"] == index and row["status"] == outcome["status"]
-                assert row["example_status"] == outcome["status"]
-                assert row.get("first_failure") == outcome.get("first_failure")
+                assert row["definition_key"] == "spec.py:ITEMS_PER_ORDER"
+                assert row["before"]["expression"] == "1" and row["after"]["expression"] == "2"
             print(
                 f"{name}: {action_id}.{part}.{index}, child {seconds:.3f}s, "
                 f"historical {outcome}, current {rows}"

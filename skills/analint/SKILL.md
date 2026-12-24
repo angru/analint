@@ -163,7 +163,10 @@ including changes behind opaque inputs or registrations. Inspect
 `rule_deletions.missed` for trials that passed the current checks and
 `rule_deletions.unresolved` for trials without a decision. Read
 `guard_restorations` and `effect_restorations` to see whether checks distinguish
-the previous rules, and report unavailable trials.
+the previous rules, and report unavailable trials. Retained named guards and
+direct named integer effect operands can have restoration rows even when the
+action expression is unchanged. Check each occurrence's definition and failure
+evidence.
 Use `deletion_comparison` and `restoration_comparison` to prioritize misses.
 Check `action_execution` for accepted and refused examples and exact property
 firings or misses. Identify the branch and inputs exercised by a firing.

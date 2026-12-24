@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from pathlib import Path
 from types import ModuleType
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from analint.impact import (
     SOURCE_LIMITATIONS,
@@ -21,6 +21,9 @@ from analint.loader.python_loader import LoadError, _package_context, resolve_en
 from analint.models.flow import step_action
 from analint.models.param import _binding_owners
 from analint.models.root import Spec
+
+if TYPE_CHECKING:
+    from analint.example_trials import Trial
 
 
 def _chain(definitions: dict[str, _Definition], start: str, end: str) -> list[str]:
@@ -162,8 +165,10 @@ def _affected_actions(
 
 def review_changes(
     base: str, path: Path, spec: Spec, modules: list[ModuleType]
-) -> tuple[str, dict[str, _ActionPath], bool, dict]:
+) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[int, Trial]]:
     """Keep the source inventory and registered-action scope on the same revision pair."""
+    from analint.guard_restorations import prepare_restorations
+
     root, relative, commit, before, after = _source_pair(base, path, track_source=True)
     report = _impact_report(relative, commit, before, after)
     concrete, edited = _affected_actions(root, before, after, spec, modules)
@@ -205,7 +210,11 @@ def review_changes(
         "source_edits": "Source edits may affect behavior outside the static inventory.",
     }
     report["open_reasons"] = {key: reason for key, reason in reasons.items() if report[key]}
-    return commit, concrete, edited or bool(report["open_reasons"]), report
+    restorations, trials = prepare_restorations(
+        root, before, after, spec, modules, report["changed_action_rules"]
+    )
+    report["guard_restorations"] = restorations
+    return commit, concrete, edited or bool(report["open_reasons"]), report, trials
 
 
 def source_refs(

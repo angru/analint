@@ -243,6 +243,7 @@ class _Snapshot:
     statements: dict[str, list[ast.stmt]] = field(default_factory=dict)
     external_imports: dict[str, dict[str, str]] = field(default_factory=dict)
     module_syntax: dict[str, str] = field(default_factory=dict)
+    module_nodes: dict[str, ast.Module] = field(default_factory=dict)
 
 
 def _snapshot(
@@ -328,6 +329,7 @@ def _snapshot(
         compile(tree, filename, "exec", dont_inherit=True)
         if track_source:
             snapshot.module_syntax[str(module)] = ast.dump(tree)
+            snapshot.module_nodes[str(module)] = tree
         imports = {}
         external = snapshot.external_imports[str(module)] = {}
         for node in tree.body:
@@ -1090,10 +1092,7 @@ def _action_items(
     return None
 
 
-def _action_occurrence_changes(
-    old: list[ast.expr], new: list[ast.expr], component: str
-) -> Iterator[tuple[str, dict | None, dict | None]]:
-    old_keys, new_keys = [_syntax(node) for node in old], [_syntax(node) for node in new]
+def _retained_occurrences(old_keys: list[str], new_keys: list[str]) -> dict[int, int]:
     # Prefer order-preserving matches for pure insertions or deletions, even
     # with duplicates. Otherwise match identical occurrences globally.
     if (positions := _subsequence(old_keys, new_keys)) is not None:
@@ -1108,6 +1107,15 @@ def _action_occurrence_changes(
         for i, syntax in enumerate(old_keys):
             if by_syntax[syntax]:
                 retained[i] = by_syntax[syntax].popleft()
+    return retained
+
+
+def _action_occurrence_changes(
+    old: list[ast.expr], new: list[ast.expr], component: str
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    retained = _retained_occurrences(
+        [_syntax(node) for node in old], [_syntax(node) for node in new]
+    )
     if component == "pre":
         # Insertions and deletions alone preserve the order of retained guards.
         for (i, j), expected in zip(retained.items(), sorted(retained.values()), strict=True):

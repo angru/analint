@@ -185,21 +185,39 @@ def prepare_example_trials(spec: Spec, ids: list[str]) -> dict:
     return {"status": "not_run", "total": total, "pending": total, "rows": []}
 
 
+def example_skip_reason(spec: Spec, result: ValidationResult, *, valid: bool) -> str | None:
+    if not valid:
+        return "Invalid model structure."
+    if (
+        len(result.scenario_results) != len(spec.scenarios)
+        or len(result.flow_results) != len(spec.flows)
+        or any(not item.passed for item in (*result.scenario_results, *result.flow_results))
+    ):
+        return "Original examples failed or did not complete."
+    return None
+
+
+def example_outcome(spec: Spec, examples: list[Scenario | Flow], trial: Trial) -> dict:
+    failed = first_failure(spec, examples, trial)
+    if failed is None:
+        return {"status": "missed" if examples else "untested"}
+    return {
+        "status": "detected",
+        "first_failure": {
+            "kind": "flow" if isinstance(failed, Flow) else "scenario",
+            "id": failed.id,
+        },
+    }
+
+
 def replay_example_trials(
     spec: Spec, result: ValidationResult, sources: dict[str, dict], *, valid: bool
 ) -> None:
     """Reuse the completed baseline and record each trial only after replay finishes."""
     assert result.change_review is not None and result.never_fired_scope is not None
     section = result.change_review["example_trials"]
-    if not valid:
-        section.update(status="skipped", reason="Invalid model structure.")
-        return
-    if (
-        len(result.scenario_results) != len(spec.scenarios)
-        or len(result.flow_results) != len(spec.flows)
-        or any(not item.passed for item in (*result.scenario_results, *result.flow_results))
-    ):
-        section.update(status="skipped", reason="Original examples failed or did not complete.")
+    if reason := example_skip_reason(spec, result, valid=valid):
+        section.update(status="skipped", reason=reason)
         return
 
     timer = current_budget.get()
@@ -216,26 +234,16 @@ def replay_example_trials(
                 timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
                 timer.poll()
             trial = deletion_trial(action, part, index, path)
-            failed = first_failure(spec, examples, trial)
             row = {
                 "action_id": action.id,
                 "component": part,
                 "index": index,
                 "rule": trial.rule,
                 "source": sources.get(action.id),
-                "status": "detected"
-                if failed is not None
-                else "missed"
-                if examples
-                else "untested",
+                **example_outcome(spec, examples, trial),
             }
             if path:
                 row["path"] = path
-            if failed is not None:
-                row["first_failure"] = {
-                    "kind": "flow" if isinstance(failed, Flow) else "scenario",
-                    "id": failed.id,
-                }
             if timer is not None:
                 timer.poll()
             section["rows"].append(row)

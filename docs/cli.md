@@ -501,7 +501,9 @@ The `change_review` section in full and compact JSON contains the [impact](#impa
 inventory, changed source modules and `open_reasons`. Both firing-note groups
 are retained. Full review also focuses newly explicit current action registrations
 by their loaded declaration identity, including their concrete parameter bindings.
-The terminal reports affected rules, checks and registrations. When a restoration
+The terminal reports affected rules, checks and registrations. Identical Action
+declaration rows in the business rule and check inventories appear once under
+the check warning. Distinct business rule evidence remains visible. When a restoration
 matches a source occurrence exactly, its row includes the source change, replay
 outcome and comparison together. Other source evidence remains visible, including
 field edits alongside action rule changes, declarations without detailed evidence

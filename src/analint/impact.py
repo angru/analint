@@ -841,28 +841,10 @@ def _component_changes(
 def _predicate_changes(
     old: Sequence[ast.expr], new: Sequence[ast.expr], component: str
 ) -> Iterator[tuple[str, dict | None, dict | None]]:
-    # Match identical occurrences first, regardless of order. Remaining items
-    # are paired in source order as review candidates for replacements.
-    by_syntax = defaultdict(deque)
-    for j, node in enumerate(new):
-        by_syntax[_syntax(node)].append(j)
-    removed = []
-    retained = set()
-    for i, node in enumerate(old):
-        matches = by_syntax[_syntax(node)]
-        if matches:
-            retained.add(matches.popleft())
-        else:
-            removed.append(i)
-    added = (j for j in range(len(new)) if j not in retained)
-    for i, j in zip_longest(removed, added):
-        if i is None and component not in _LIMIT_PREDICATES:
-            continue
-        yield (
-            "removed" if j is None else "review",
-            _evidence(old[i], i) if i is not None else None,
-            _evidence(new[j], j) if j is not None else None,
-        )
+    retained = _exact_occurrences([_syntax(node) for node in old], [_syntax(node) for node in new])
+    for classification, before, after in _unmatched_occurrences(old, new, retained):
+        if classification != "added" or component in _LIMIT_PREDICATES:
+            yield "review" if classification == "added" else classification, before, after
 
 
 def _check_defaults(kind: str) -> dict[str, ast.expr | None]:
@@ -937,6 +919,18 @@ def _check_identity(
     return {"kind": kind.lower(), "key": key, "id": check_id}
 
 
+def _change_row(
+    identity: dict, component: str, classification: str, before: dict | None, after: dict | None
+) -> dict:
+    return {
+        **identity,
+        "component": component,
+        "classification": classification,
+        "before": before,
+        "after": after,
+    }
+
+
 def _check_component_rows(
     identity: dict,
     defaults: dict[str, ast.expr | None],
@@ -944,123 +938,34 @@ def _check_component_rows(
     current: dict[str, ast.expr],
 ) -> Iterator[dict]:
     for component, default in defaults.items():
-        for classification, old_evidence, new_evidence in _component_changes(
+        for change in _component_changes(
             previous.get(component, default), current.get(component, default), component
         ):
-            yield {
-                **identity,
-                "component": component,
-                "classification": classification,
-                "before": old_evidence,
-                "after": new_evidence,
-            }
+            yield _change_row(identity, component, *change)
 
 
-def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    """Inventory edits to declared checks and new exploration restrictions."""
-    rows = []
-    for key in sorted(before.definitions.keys() | after.definitions.keys()):
-        definition = before.definitions.get(key)
-        replacement = after.definitions.get(key)
-        old = _check_call(before, key)
-        new = _check_call(after, key)
-        new_kind = new.kind if new is not None else ""
-        if (
-            new is not None
-            and new_kind in _MODEL_OTHER_FIELDS
-            and (old is None or old.kind != new_kind)
-        ):
-            # Report explicitly supplied exploration inputs on new declarations.
-            defaults = {
-                name: default
-                for name, default in _check_defaults(new_kind).items()
-                if name not in ("post", "ensures")
-            }
-            explicit = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
-            rows.extend(
-                _check_component_rows(_check_identity(key, new, {}), defaults, {}, explicit)
-            )
-        if old is None:
-            continue
-        kind = old.kind
-        previous = _check_arguments(old)
-        identity = _check_identity(key, old, previous)
-        current = _check_arguments(new) if new is not None else None
-        defaults = _check_defaults(kind)
-        if replacement is None or new is None or new_kind != kind:
-            if kind in _MODEL_OTHER_FIELDS and not _has_model_checks(kind, previous):
-                continue
-            classification = "removed" if replacement is None else "review"
-            if (
-                new is not None
-                and {kind, new_kind} == {"Reachable", "Unreachable"}
-                and previous is not None
-                and current is not None
-                and "predicate" in previous
-                and all(
-                    _syntax(previous.get(component, default))
-                    == _syntax(current.get(component, default))
-                    for component, default in defaults.items()
-                )
-            ):
-                classification = "reversed"
-            old_evidence = _evidence(definition.node if definition else None)
-            new_evidence = _evidence(replacement.node if replacement else None)
-            # The declaration spelling alone may hide an import-only switch.
-            if new is not None and (
-                _dsl_name(old.call.func) != kind or _dsl_name(new.call.func) != new_kind
-            ):
-                assert old_evidence is not None and new_evidence is not None
-                old_evidence["constructor"] = kind
-                new_evidence["constructor"] = new_kind
-            elif (
-                new is None
-                and replacement is not None
-                and definition is not None
-                and (_syntax(definition.node) == _syntax(replacement.node))
-            ):
-                assert old_evidence is not None and new_evidence is not None
-                old_evidence["constructor"] = kind
-                resolved = _named_call(after, key)
-                new_evidence["constructor"] = resolved.kind if resolved is not None else None
-            rows.append(
-                {
-                    **identity,
-                    "component": "declaration",
-                    "classification": classification,
-                    "before": old_evidence,
-                    "after": new_evidence,
-                }
-            )
-            continue
-        elif previous is None or current is None:
-            # Unknown argument expansion may supply any checked component.
-            # Ignore edits confined to fields outside the inventory.
-            compared = []
-            if kind in _MODEL_OTHER_FIELDS:
-                # When unpacking is unchanged, explicitly supplied components
-                # on both sides can still be compared independently.
-                previous = {kw.arg: kw.value for kw in old.call.keywords if kw.arg in defaults}
-                current = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
-                compared = [name for name in defaults if name in previous and name in current]
-            if _opaque_signature(old, compared=compared) != _opaque_signature(
-                new, compared=compared
-            ):
-                rows.append(
-                    {
-                        **identity,
-                        "component": "declaration",
-                        "classification": "review",
-                        "before": _evidence(old.call),
-                        "after": _evidence(new.call),
-                    }
-                )
-                continue
-            if previous is None or current is None:
-                continue
-            defaults = {name: defaults[name] for name in compared}
-        rows.extend(_check_component_rows(identity, defaults, previous, current))
-    return rows
+def _retained_check_rows(
+    identity: dict,
+    old: _Constructor,
+    new: _Constructor,
+    previous: dict[str, ast.expr] | None,
+    current: dict[str, ast.expr] | None,
+) -> Iterator[dict]:
+    defaults = _check_defaults(old.kind)
+    if previous is None or current is None:
+        # With unchanged unpacking, compare independently supplied components.
+        compared = []
+        if old.kind in _MODEL_OTHER_FIELDS:
+            previous = {kw.arg: kw.value for kw in old.call.keywords if kw.arg in defaults}
+            current = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
+            compared = [name for name in defaults if name in previous and name in current]
+        if _opaque_signature(old, compared=compared) != _opaque_signature(new, compared=compared):
+            yield _declaration_row(identity, "review", old.call, new.call)
+            return
+        if previous is None or current is None:
+            return
+        defaults = {name: defaults[name] for name in compared}
+    yield from _check_component_rows(identity, defaults, previous, current)
 
 
 _ACTION_COMPONENTS = ("pre", "effect", "emits", "params", "where")
@@ -1115,22 +1020,39 @@ def _action_items(
     return None
 
 
-def _retained_occurrences(old_keys: list[str], new_keys: list[str]) -> dict[int, int]:
-    # Prefer order-preserving matches for pure insertions or deletions, even
-    # with duplicates. Otherwise match identical occurrences globally.
-    if (positions := _subsequence(old_keys, new_keys)) is not None:
-        retained = dict(enumerate(positions))
-    elif (positions := _subsequence(new_keys, old_keys)) is not None:
-        retained = {i: j for j, i in enumerate(positions)}
-    else:
-        by_syntax = defaultdict(deque)
-        for j, syntax in enumerate(new_keys):
-            by_syntax[syntax].append(j)
-        retained = {}
-        for i, syntax in enumerate(old_keys):
-            if by_syntax[syntax]:
-                retained[i] = by_syntax[syntax].popleft()
+def _exact_occurrences(old_keys: list[str], new_keys: list[str]) -> dict[int, int]:
+    by_syntax = defaultdict(deque)
+    for j, syntax in enumerate(new_keys):
+        by_syntax[syntax].append(j)
+    retained = {}
+    for i, syntax in enumerate(old_keys):
+        if by_syntax[syntax]:
+            retained[i] = by_syntax[syntax].popleft()
     return retained
+
+
+def _retained_occurrences(old_keys: list[str], new_keys: list[str]) -> dict[int, int]:
+    # Business rules prefer order-preserving matches for pure insertions or
+    # deletions, even with duplicates. Model predicates use first occurrences.
+    if (positions := _subsequence(old_keys, new_keys)) is not None:
+        return dict(enumerate(positions))
+    if (positions := _subsequence(new_keys, old_keys)) is not None:
+        return {i: j for j, i in enumerate(positions)}
+    return _exact_occurrences(old_keys, new_keys)
+
+
+def _unmatched_occurrences(
+    old: Sequence[ast.expr], new: Sequence[ast.expr], retained: dict[int, int]
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    matched = set(retained.values())
+    removed = (i for i in range(len(old)) if i not in retained)
+    added = (j for j in range(len(new)) if j not in matched)
+    for i, j in zip_longest(removed, added):
+        yield (
+            "added" if i is None else "removed" if j is None else "review",
+            _evidence(old[i], i) if i is not None else None,
+            _evidence(new[j], j) if j is not None else None,
+        )
 
 
 def _action_occurrence_changes(
@@ -1144,15 +1066,7 @@ def _action_occurrence_changes(
         for (i, j), expected in zip(retained.items(), sorted(retained.values()), strict=True):
             if j != expected:
                 yield "review", _evidence(old[i], i), _evidence(new[j], j)
-    matched = set(retained.values())
-    removed = (i for i in range(len(old)) if i not in retained)
-    added = (j for j in range(len(new)) if j not in matched)
-    for i, j in zip_longest(removed, added):
-        yield (
-            "added" if i is None else "removed" if j is None else "review",
-            _evidence(old[i], i) if i is not None else None,
-            _evidence(new[j], j) if j is not None else None,
-        )
+    yield from _unmatched_occurrences(old, new, retained)
 
 
 def _opaque_action_arguments(call: ast.Call) -> bool:
@@ -1203,72 +1117,104 @@ def _action_component_changes(
     yield "review", _evidence(previous), _evidence(current)
 
 
-def changed_action_rules(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    """Inventory directly written business rules, independently of check loss."""
-    rows = []
+def _declaration_row(
+    identity: dict,
+    classification: str,
+    before: ast.AST | None,
+    after: ast.AST | None,
+    *,
+    constructors: tuple[str | None, str | None] | None = None,
+) -> dict:
+    a, b = _evidence(before), _evidence(after)
+    if constructors is not None:
+        assert a is not None and b is not None
+        a["constructor"], b["constructor"] = constructors
+    return _change_row(identity, "declaration", classification, a, b)
+
+
+def _changed_declarations(before: _Snapshot, after: _Snapshot) -> tuple[list[dict], list[dict]]:
+    """Compare named declarations once for the check and business rule inventories."""
+    checks, rules = [], []
     for key in sorted(before.definitions.keys() | after.definitions.keys()):
         old, new = _named_call(before, key), _named_call(after, key)
-        old_action = old is not None and old.kind == "Action"
-        new_action = new is not None and new.kind == "Action"
-        if not (old_action or new_action):
+        kind, new_kind = old.kind if old else "", new.kind if new else ""
+        old_check, new_check = kind in _CHECK_POSITIONAL, new_kind in _CHECK_POSITIONAL
+        if not (old_check or new_check):
             continue
-        action = old if old_action else new
-        assert action is not None
-        identity = _check_identity(key, action, _check_arguments(action))
-        if not (old_action and new_action):
-            previous, current = before.definitions.get(key), after.definitions.get(key)
-            a = _evidence(previous.node if previous else None)
-            b = _evidence(current.node if current else None)
-            if (
-                previous is not None
-                and current is not None
-                and _syntax(previous.node) == _syntax(current.node)
-            ):
-                # Import-only changes can leave the rendered declaration identical.
-                assert a is not None and b is not None
-                a["constructor"] = old.kind if old else None
-                b["constructor"] = new.kind if new else None
-            rows.append(
-                {
-                    **identity,
-                    "component": "declaration",
-                    "classification": "added"
-                    if previous is None
-                    else "removed"
-                    if current is None
-                    else "review",
-                    "before": a,
-                    "after": b,
-                }
-            )
+        previous = _check_arguments(old) if old is not None and old_check else None
+        current = _check_arguments(new) if new is not None and new_check else None
+        identity = _check_identity(key, old, previous) if old is not None and old_check else {}
+        if old is not None and new is not None and kind == new_kind:
+            checks.extend(_retained_check_rows(identity, old, new, previous, current))
+            if kind == "Action":
+                if _opaque_signature(old, compared=_MODEL_PREDICATES) != _opaque_signature(
+                    new, compared=_MODEL_PREDICATES
+                ):
+                    rules.append(_declaration_row(identity, "review", old.call, new.call))
+                for component in _ACTION_COMPONENTS:
+                    for change in _action_component_changes(
+                        before, after, key, old, new, component
+                    ):
+                        rules.append(_change_row(identity, component, *change))
             continue
-        assert old is not None and new is not None
-        if _opaque_signature(old, compared=_MODEL_PREDICATES) != _opaque_signature(
-            new, compared=_MODEL_PREDICATES
-        ):
-            rows.append(
-                {
-                    **identity,
-                    "component": "declaration",
-                    "classification": "review",
-                    "before": _evidence(old.call),
-                    "after": _evidence(new.call),
-                }
-            )
-        for component in _ACTION_COMPONENTS:
-            for classification, a, b in _action_component_changes(
-                before, after, key, old, new, component
-            ):
-                rows.append(
-                    {
-                        **identity,
-                        "component": component,
-                        "classification": classification,
-                        "before": a,
-                        "after": b,
-                    }
+
+        # Added, removed or replaced constructors. Preserve the old identity
+        # for removals and reversals. New exploration inputs use the new one.
+        new_identity = _check_identity(key, new, current) if new is not None and new_check else {}
+        if new is not None and new_kind in _MODEL_OTHER_FIELDS:
+            defaults = {
+                name: default
+                for name, default in _check_defaults(new_kind).items()
+                if name not in ("post", "ensures")
+            }
+            explicit = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
+            checks.extend(_check_component_rows(new_identity, defaults, {}, explicit))
+
+        definition, replacement = before.definitions.get(key), after.definitions.get(key)
+        a = definition.node if definition else None
+        b = replacement.node if replacement else None
+        classification = "added" if a is None else "removed" if b is None else "review"
+        constructors = (
+            (kind or None, new_kind or None)
+            if a is not None and b is not None and _syntax(a) == _syntax(b)
+            else None
+        )
+        if kind == "Action" or new_kind == "Action":
+            rules.append(
+                _declaration_row(
+                    identity if kind == "Action" else new_identity,
+                    classification,
+                    a,
+                    b,
+                    constructors=constructors,
                 )
-    return rows
+            )
+        if old is None or not old_check:
+            continue
+        if kind in _MODEL_OTHER_FIELDS and not _has_model_checks(kind, previous):
+            continue
+        if (
+            {kind, new_kind} == {"Reachable", "Unreachable"}
+            and previous is not None
+            and current is not None
+            and "predicate" in previous
+            and all(
+                _syntax(previous.get(component, default))
+                == _syntax(current.get(component, default))
+                for component, default in _check_defaults(kind).items()
+            )
+        ):
+            classification = "reversed"
+        # Check rows also annotate switches between aliased constructors when
+        # the written declarations differ.
+        if new is not None and new_check:
+            constructors = (
+                (kind, new_kind)
+                if _dsl_name(old.call.func) != kind or _dsl_name(new.call.func) != new_kind
+                else None
+            )
+        checks.append(_declaration_row(identity, classification, a, b, constructors=constructors))
+    return checks, rules
 
 
 _MEMBERSHIP_KINDS = {
@@ -2432,6 +2378,7 @@ def impact(base: str, path: Path) -> dict:
 
 
 def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snapshot) -> dict:
+    checks, rules = _changed_declarations(before, after)
     return {
         "schema": IMPACT_SCHEMA,
         "scope": "python_source",
@@ -2457,8 +2404,8 @@ def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snaps
         ],
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
-        "changed_checks": changed_checks(before, after),
-        "changed_action_rules": changed_action_rules(before, after),
+        "changed_checks": checks,
+        "changed_action_rules": rules,
         "changed_field_rules": _changed_field_rules(before, after),
         "check_dependency_review": _check_dependency_review(before, after),
         "membership_review": _membership_review(before, after),

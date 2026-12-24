@@ -645,7 +645,16 @@ def _print_change_review(review: dict) -> None:
     for section, reason in review["open_reasons"].items():
         rows = review[section]
         if section == "changed_action_rules":
-            rows = [row for row in rows if not _has_restoration(row, review)]
+            rows = [
+                row
+                for row in rows
+                if not _has_restoration(row, review)
+                and not (
+                    row["component"] == "declaration"
+                    and "changed_checks" in review["open_reasons"]
+                    and row in review["changed_checks"]
+                )
+            ]
         elif section in ("added", "removed", "changed"):
             rows = [row for row in rows if row not in inventoried]
         elif section == "source_edits":

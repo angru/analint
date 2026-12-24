@@ -907,6 +907,56 @@ def test_field_edit_has_independent_review_evidence(tmp_path, source):
         assert "Approval.eligible (line 8, pre[0]) → absent: unavailable" in terminal
 
 
+def test_full_review_prints_duplicate_action_declaration_once(tmp_path):
+    source = MODEL.replace(
+        'approve = Action(id="approve",',
+        'old_options = {"description": "old"}\n'
+        'new_options = {"description": "new"}\n'
+        'approve = Action(id="approve", **old_options,',
+    )
+    current = source.replace("**old_options", "**new_options").replace(
+        "pre=[Approval.eligible]", "pre=[Approval.eligible, Approval.eligible == True]"
+    )
+    path = changed_spec(tmp_path, source, current)
+    declaration = {
+        "kind": "action",
+        "key": "spec.py:approve",
+        "id": "approve",
+        "component": "declaration",
+        "classification": "review",
+        "before": {
+            "expression": "Action(id='approve', **old_options, pre=[Approval.eligible], "
+            "effect=[Set(Approval.approved, True)])",
+            "line": 10,
+        },
+        "after": {
+            "expression": "Action(id='approve', **new_options, "
+            "pre=[Approval.eligible, Approval.eligible == True], effect=[Set(Approval.approved, True)])",
+            "line": 10,
+        },
+    }
+    guard = {
+        **declaration,
+        "component": "pre",
+        "classification": "added",
+        "before": None,
+        "after": {"expression": "Approval.eligible == True", "line": 10, "index": 1},
+    }
+    static = impact("HEAD", path)
+    assert static["changed_checks"] == [declaration]
+    assert static["changed_action_rules"] == [declaration, guard]
+    for report in review_json_formats(path):
+        review = report["change_review"]
+        assert review["changed_checks"] == [declaration]
+        assert review["changed_action_rules"] == [declaration, guard]
+        assert {"changed_checks", "changed_action_rules"} <= review["open_reasons"].keys()
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert terminal.count("approve declaration: review") == 1
+    assert "Changed checks or exploration inputs need review. (1)" in terminal
+    assert "Business rule changes need coverage review. (1)" in terminal
+    assert "approve pre: added after: Approval.eligible == True" in terminal
+
+
 def test_full_review_keeps_bound_and_terminal_changes_open(tmp_path):
     source = """\
 from analint import Action, Entity, Field, Lifecycle, Reachable, Scenario, Set, Spec

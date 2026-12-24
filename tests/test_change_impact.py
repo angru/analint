@@ -22,6 +22,15 @@ def _git(repo: Path, *args: str) -> str:
     ).strip()
 
 
+def _execution_marker(revision):
+    return f"from pathlib import Path\nPath(__file__).with_name('{revision}-executed').touch()\n"
+
+
+def _assert_not_executed(spec):
+    for marker in ("before-executed", "after-executed", "executed"):
+        assert not (spec / marker).exists()
+
+
 @pytest.fixture
 def spec(tmp_path):
     _git(tmp_path, "init", "-b", "main")
@@ -475,6 +484,10 @@ def _check_row(name, kind, component, classification, before, after, *, check_id
     }
 
 
+def _check_rows(name, kind, *components, check_id=None):
+    return [_check_row(name, kind, *row, check_id=check_id) for row in components]
+
+
 def _at(expression, line, index=None):
     evidence = {"expression": expression, "line": line}
     if index is not None:
@@ -488,9 +501,7 @@ def _chain(*keys):
 
 def test_direct_check_dependency_review_shared_values(spec):
     source = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "p = Box.n > 0\n"
+        _execution_marker("before") + "p = Box.n > 0\n"
         "LIMIT: int = 5\n"
         "act = Action()\n"
         "case = Scenario(id='case/id', action=act, "
@@ -525,9 +536,7 @@ def test_direct_check_dependency_review_shared_values(spec):
         _check_row("safe", "invariant", "expression", "review", *predicate),
     ]
     assert report == impact("HEAD", spec)
-    assert not (spec / "before-executed").exists()
-    assert not (spec / "after-executed").exists()
-    assert not (spec / "executed").exists()
+    _assert_not_executed(spec)
 
 
 def test_direct_check_dependency_imports_and_rebinding(spec):
@@ -550,24 +559,12 @@ def test_direct_check_dependency_imports_and_rebinding(spec):
     report = _cli(spec)
     old = {"key": "book/domain.py:LIMIT", **_at("5", 1)}
     assert report["changed_checks"] == []
-    assert report["check_dependency_review"] == [
-        _check_row(
-            "case",
-            "scenario",
-            "then",
-            "review",
-            old,
-            {"key": "book/domain.py:LIMIT", **_at("6", 1)},
-        ),
-        _check_row(
-            "case",
-            "scenario",
-            "then",
-            "review",
-            old,
-            {"key": "book/other.py:LIMIT", **_at("5", 1)},
-        ),
-    ]
+    assert report["check_dependency_review"] == _check_rows(
+        "case",
+        "scenario",
+        ("then", "review", old, {"key": "book/domain.py:LIMIT", **_at("6", 1)}),
+        ("then", "review", old, {"key": "book/other.py:LIMIT", **_at("5", 1)}),
+    )
 
 
 @pytest.mark.parametrize("edit_predicate", [False, True])
@@ -575,10 +572,7 @@ def test_dependency_review_follows_cross_module_values(spec, edit_predicate):
     (spec / "domain.py").write_text("LIMIT: int = 5\n")
     predicates = spec / "predicates.py"
     predicates.write_text(
-        "from .domain import LIMIT as cap\n"
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "p = Box.n >= cap\n"
+        "from .domain import LIMIT as cap\n" + _execution_marker("before") + "p = Box.n >= cap\n"
     )
     (spec / "checks.py").write_text(
         "from . import predicates as rules\n"
@@ -643,8 +637,7 @@ def test_dependency_review_follows_cross_module_values(spec, edit_predicate):
     assert report["check_dependency_review"] == expected
     assert report["changed_checks"] == []
     assert report == impact("HEAD", spec)
-    for marker in ("before-executed", "after-executed", "executed"):
-        assert not (spec / marker).exists()
+    _assert_not_executed(spec)
 
 
 def test_dependency_review_resolves_deep_rebinding_in_each_module(spec):
@@ -886,9 +879,8 @@ def test_direct_check_dependency_review_ignores_out_of_scope_edits(spec):
 
 def test_changed_checks_with_rule_edit_and_no_source_execution(spec):
     source = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "stop = Action(pre=Box.n >= 1, emits=[Signal(code=1, region='x')])\n"
+        _execution_marker("before")
+        + "stop = Action(pre=Box.n >= 1, emits=[Signal(code=1, region='x')])\n"
         "close = Action()\n"
         "case = Scenario(id='case/denied', action=stop, given=[Box(n=0)], expected=Expect.FAIL, "
         "then=[Box.n == 0, Box.n >= 0, Emitted(Signal, code=1, region='x')])\n"
@@ -907,65 +899,35 @@ def test_changed_checks_with_rule_edit_and_no_source_execution(spec):
     report = _guards(spec, source, updated)
     assert "book/actions.py:stop" in report["changed"]
     assert report["changed_checks"] == [
-        _check_row(
+        *_check_rows(
             "case",
             "scenario",
-            "expected",
-            "reversed",
-            _at("Expect.FAIL", 5),
-            {"expression": "Expect.PASS"},
+            ("expected", "reversed", _at("Expect.FAIL", 5), {"expression": "Expect.PASS"}),
+            (
+                "then",
+                "removed",
+                _at("Emitted(Signal, code=1, region='x')", 5, 2),
+                _at("Emitted(Signal, code=1)", 5, 1),
+            ),
+            ("then", "removed", _at("Box.n >= 0", 5, 1), None),
             check_id="case/denied",
         ),
-        _check_row(
-            "case",
-            "scenario",
-            "then",
-            "removed",
-            _at("Emitted(Signal, code=1, region='x')", 5, 2),
-            _at("Emitted(Signal, code=1)", 5, 1),
-            check_id="case/denied",
-        ),
-        _check_row(
-            "case",
-            "scenario",
-            "then",
-            "removed",
-            _at("Box.n >= 0", 5, 1),
-            None,
-            check_id="case/denied",
-        ),
-        _check_row(
+        *_check_rows(
             "journey",
             "flow",
-            "steps",
-            "reversed",
-            _at("Refused(close)", 6, 2),
-            _at("close", 6, 1),
-            check_id="journey/id",
-        ),
-        _check_row(
-            "journey",
-            "flow",
-            "steps",
-            "review",
-            _at("Emitted(Signal, code=1)", 6, 3),
-            _at("Emitted(Signal, code=2)", 6, 2),
-            check_id="journey/id",
-        ),
-        _check_row(
-            "journey",
-            "flow",
-            "steps",
-            "removed",
-            _at("Assert(Box.n == 1)", 6, 1),
-            None,
+            ("steps", "reversed", _at("Refused(close)", 6, 2), _at("close", 6, 1)),
+            (
+                "steps",
+                "review",
+                _at("Emitted(Signal, code=1)", 6, 3),
+                _at("Emitted(Signal, code=2)", 6, 2),
+            ),
+            ("steps", "removed", _at("Assert(Box.n == 1)", 6, 1), None),
             check_id="journey/id",
         ),
     ]
     assert report == impact("HEAD", spec)
-    assert not (spec / "before-executed").exists()
-    assert not (spec / "after-executed").exists()
-    assert not (spec / "executed").exists()
+    _assert_not_executed(spec)
 
 
 def test_changed_check_inputs_predicates_and_reverse_direction(spec):
@@ -980,20 +942,13 @@ def test_changed_check_inputs_predicates_and_reverse_direction(spec):
         "journey = Flow(given=fixtures(2), steps=[stop, Assert(Box.n == 0), Refused(close)])\n"
     )
     assert _guards(spec, before, after)["changed_checks"] == [
-        _check_row(
+        *_check_rows(
             "case",
             "scenario",
-            "expected",
-            "reversed",
-            {"expression": "Expect.PASS"},
-            _at("Expect.FAIL", 2),
-        ),
-        _check_row(
-            "case", "scenario", "then", "review", _at("Box.n == 1", 1, 0), _at("Box.n == 2", 2, 0)
-        ),
-        _check_row("case", "scenario", "action", "review", _at("stop", 1), _at("close", 2)),
-        _check_row(
-            "case", "scenario", "given", "review", _at("[Box(n=0)]", 1), _at("[Box(n=1)]", 2)
+            ("expected", "reversed", {"expression": "Expect.PASS"}, _at("Expect.FAIL", 2)),
+            ("then", "review", _at("Box.n == 1", 1, 0), _at("Box.n == 2", 2, 0)),
+            ("action", "review", _at("stop", 1), _at("close", 2)),
+            ("given", "review", _at("[Box(n=0)]", 1), _at("[Box(n=1)]", 2)),
         ),
         _check_row(
             "journey", "flow", "given", "review", _at("fixtures(1)", 2), _at("fixtures(2)", 3)
@@ -1039,24 +994,22 @@ def test_changed_repeated_payloads_and_actions(spec):
     )
     assert _guards(spec, before, after)["changed_checks"] == [
         _check_row("extended", "flow", "steps", "review", None, _at("inspect", 2, 1)),
-        _check_row(
+        *_check_rows(
             "journey",
             "flow",
-            "steps",
-            "review",
-            _at("Emitted(Signal, code=1)", 1, 2),
-            _at("Emitted(Signal, code=2)", 1, 3),
-        ),
-        _check_row(
-            "journey",
-            "flow",
-            "steps",
-            "review",
-            _at("Emitted(Signal, region='x')", 1, 3),
-            _at("Emitted(Signal, region='y')", 1, 2),
-        ),
-        _check_row(
-            "journey", "flow", "steps", "review", _at("Assert(p)", 1, 1), _at("Assert(q)", 1, 1)
+            (
+                "steps",
+                "review",
+                _at("Emitted(Signal, code=1)", 1, 2),
+                _at("Emitted(Signal, code=2)", 1, 3),
+            ),
+            (
+                "steps",
+                "review",
+                _at("Emitted(Signal, region='x')", 1, 3),
+                _at("Emitted(Signal, region='y')", 1, 2),
+            ),
+            ("steps", "review", _at("Assert(p)", 1, 1), _at("Assert(q)", 1, 1)),
         ),
         _check_row("single", "scenario", "then", "removed", _at("q", 3, 1), None),
     ]
@@ -1159,9 +1112,8 @@ def test_changed_checks_ignore_benign_edits(spec):
 
 def test_changed_property_checks_and_no_source_execution(spec):
     before = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "safe: Invariant = analint.Invariant(Box.n >= 0, 'Safety', 'safe/id')\n"
+        _execution_marker("before")
+        + "safe: Invariant = analint.Invariant(Box.n >= 0, 'Safety', 'safe/id')\n"
         "reachable = Reachable(Box.n == 1, [Box(n=0)], [], 'reach/id')\n"
         "unreachable = Unreachable(Box.n < 0, id='unreach/id')\n"
         "holds = AlwaysHolds(predicate=Box.n >= 0)\n"
@@ -1169,9 +1121,7 @@ def test_changed_property_checks_and_no_source_execution(spec):
         "coverage = DeadActions([], [[Box(n=0)], [Box(n=1)]], 'coverage/id')\n"
     )
     after = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('after-executed').touch()\n"
-        "safe: Invariant = Invariant(expression=True, id='new-id')\n"
+        _execution_marker("after") + "safe: Invariant = Invariant(expression=True, id='new-id')\n"
         "reachable = Reachable(predicate=Box.n == 2, given=[Box(n=1)])\n"
         "holds = analint.AlwaysHolds(True)\n"
         "recover = NoDeadEnd(Box.n == 1, where=Box.n > 0)\n"
@@ -1191,22 +1141,11 @@ def test_changed_property_checks_and_no_source_execution(spec):
         _check_row(
             "holds", "alwaysholds", "predicate", "review", _at("Box.n >= 0", 6), _at("True", 5)
         ),
-        _check_row(
+        *_check_rows(
             "reachable",
             "reachable",
-            "predicate",
-            "review",
-            _at("Box.n == 1", 4),
-            _at("Box.n == 2", 4),
-            check_id="reach/id",
-        ),
-        _check_row(
-            "reachable",
-            "reachable",
-            "given",
-            "review",
-            _at("[Box(n=0)]", 4),
-            _at("[Box(n=1)]", 4),
+            ("predicate", "review", _at("Box.n == 1", 4), _at("Box.n == 2", 4)),
+            ("given", "review", _at("[Box(n=0)]", 4), _at("[Box(n=1)]", 4)),
             check_id="reach/id",
         ),
         _check_row(
@@ -1235,9 +1174,7 @@ def test_changed_property_checks_and_no_source_execution(spec):
         ),
     ]
     assert report == impact("HEAD", spec)
-    assert not (spec / "before-executed").exists()
-    assert not (spec / "after-executed").exists()
-    assert not (spec / "executed").exists()
+    _assert_not_executed(spec)
 
 
 @pytest.mark.parametrize(
@@ -1272,9 +1209,8 @@ def test_imported_query_constructor_switch(
     replacement = declaration.replace("== True", "== False") if changed_predicate else declaration
     before = (
         f"from {module} import {old_kind} as {alias}\n"
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        f"{declaration}\n"
+        + _execution_marker("before")
+        + f"{declaration}\n"
     )
     after = (
         before.replace(f"import {old_kind} as", f"import {new_kind} as")
@@ -1296,8 +1232,7 @@ def test_imported_query_constructor_switch(
     assert report["check_dependency_review"] == report["unresolved_check_review"] == []
     assert report == impact("HEAD", spec)
     assert (spec / "actions.py").read_text() == after
-    for marker in ("before-executed", "after-executed", "executed"):
-        assert not (spec / marker).exists()
+    _assert_not_executed(spec)
 
 
 @pytest.mark.parametrize(
@@ -1484,51 +1419,38 @@ def test_changed_query_defaults_and_search_inputs(spec):
         "unreach = Unreachable(p, given=[Box(n=1)])\n"
     )
     assert _guards(spec, before, after)["changed_checks"] == [
-        _check_row(
+        *_check_rows(
             "coverage",
             "deadactions",
-            "given_any",
-            "review",
-            _at("[[Box(n=1)]]", 1),
-            {"expression": "[]"},
+            ("given_any", "review", _at("[[Box(n=1)]]", 1), {"expression": "[]"}),
+            ("max_states", "review", _at("100", 1), {"expression": "None"}),
         ),
-        _check_row(
-            "coverage", "deadactions", "max_states", "review", _at("100", 1), {"expression": "None"}
-        ),
-        _check_row(
+        *_check_rows(
             "holds",
             "alwaysholds",
-            "given_any",
-            "review",
-            {"expression": "[]"},
-            _at("[[Box(n=1)]]", 2),
+            ("given_any", "review", {"expression": "[]"}, _at("[[Box(n=1)]]", 2)),
+            ("max_states", "review", {"expression": "None"}, _at("50", 2)),
         ),
-        _check_row(
-            "holds", "alwaysholds", "max_states", "review", {"expression": "None"}, _at("50", 2)
-        ),
-        _check_row(
+        *_check_rows(
             "reach",
             "reachable",
-            "initial",
-            "review",
-            _at("Initial(vary=[Box.n])", 3),
-            _at("Initial(vary=[Box.n], where=[q])", 3),
+            (
+                "initial",
+                "review",
+                _at("Initial(vary=[Box.n])", 3),
+                _at("Initial(vary=[Box.n], where=[q])", 3),
+            ),
+            ("max_states", "review", _at("100", 3), _at("10", 3)),
         ),
-        _check_row("reach", "reachable", "max_states", "review", _at("100", 3), _at("10", 3)),
         _check_row("recover", "nodeadend", "where", "review", _at("q", 4), {"expression": "None"}),
         _check_row(
             "recover", "nodeadend", "given", "review", _at("[Box(n=1)]", 4), {"expression": "[]"}
         ),
-        _check_row(
-            "unreach", "unreachable", "given", "review", {"expression": "[]"}, _at("[Box(n=1)]", 5)
-        ),
-        _check_row(
+        *_check_rows(
             "unreach",
             "unreachable",
-            "initial",
-            "review",
-            _at("Initial()", 5),
-            {"expression": "None"},
+            ("given", "review", {"expression": "[]"}, _at("[Box(n=1)]", 5)),
+            ("initial", "review", _at("Initial()", 5), {"expression": "None"}),
         ),
     ]
 
@@ -1625,91 +1547,51 @@ def test_changed_properties_ignore_benign_edits(spec):
 
 def test_changed_action_and_spec_checks_without_source_execution(spec):
     before = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "pay = Action(id='pay/id', pre=[p], effect=[Set(Box.n, 1)], emits=[Signal],\n"
+        _execution_marker("before")
+        + "pay = Action(id='pay/id', pre=[p], effect=[Set(Box.n, 1)], emits=[Signal],\n"
         "    post=[Box.n > 0, Box.n <= 9], ensures=[Box.n > Old(Box.n)], explore_pre=[p])\n"
         "root = Spec(id='orders', name='Orders', actions=[pay], explore_states=[p],\n"
         "    initial=Initial(vary=[Box.n]), max_states=50)\n"
     )
     after = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('after-executed').touch()\n"
-        "pay: Action = analint.Action(id='new-id', pre=[q], effect=[Set(Box.n, 2)], emits=[],\n"
+        _execution_marker("after")
+        + "pay: Action = analint.Action(id='new-id', pre=[q], effect=[Set(Box.n, 2)], emits=[],\n"
         "    post=[Box.n <= 9], ensures=[Box.n > Old(Box.n + 1)], explore_pre=[q, r])\n"
         "root: Spec = analint.Spec(id='new-orders', name='Orders', actions=[pay],\n"
         "    initial=Initial(vary=[Box.n], where=[q]))\n"
     )
     report = _guards(spec, before, after)
     assert report["changed_checks"] == [
-        _check_row(
+        *_check_rows(
             "pay",
             "action",
-            "post",
-            "removed",
-            _at("Box.n > 0", 4, 0),
-            None,
+            ("post", "removed", _at("Box.n > 0", 4, 0), None),
+            (
+                "ensures",
+                "review",
+                _at("Box.n > Old(Box.n)", 4, 0),
+                _at("Box.n > Old(Box.n + 1)", 4, 0),
+            ),
+            ("explore_pre", "review", _at("p", 4, 0), _at("q", 4, 0)),
+            ("explore_pre", "review", None, _at("r", 4, 1)),
             check_id="pay/id",
         ),
-        _check_row(
-            "pay",
-            "action",
-            "ensures",
-            "review",
-            _at("Box.n > Old(Box.n)", 4, 0),
-            _at("Box.n > Old(Box.n + 1)", 4, 0),
-            check_id="pay/id",
-        ),
-        _check_row(
-            "pay",
-            "action",
-            "explore_pre",
-            "review",
-            _at("p", 4, 0),
-            _at("q", 4, 0),
-            check_id="pay/id",
-        ),
-        _check_row(
-            "pay",
-            "action",
-            "explore_pre",
-            "review",
-            None,
-            _at("r", 4, 1),
-            check_id="pay/id",
-        ),
-        _check_row(
+        *_check_rows(
             "root",
             "spec",
-            "explore_states",
-            "removed",
-            _at("p", 5, 0),
-            None,
-            check_id="orders",
-        ),
-        _check_row(
-            "root",
-            "spec",
-            "initial",
-            "review",
-            _at("Initial(vary=[Box.n])", 6),
-            _at("Initial(vary=[Box.n], where=[q])", 6),
-            check_id="orders",
-        ),
-        _check_row(
-            "root",
-            "spec",
-            "max_states",
-            "review",
-            _at("50", 6),
-            {"expression": "10000"},
+            ("explore_states", "removed", _at("p", 5, 0), None),
+            (
+                "initial",
+                "review",
+                _at("Initial(vary=[Box.n])", 6),
+                _at("Initial(vary=[Box.n], where=[q])", 6),
+            ),
+            ("max_states", "review", _at("50", 6), {"expression": "10000"}),
             check_id="orders",
         ),
     ]
     assert report == impact("HEAD", spec)
-    assert not (spec / "before-executed").exists()
-    assert not (spec / "after-executed").exists()
-    assert not (spec / "executed").exists()
+    _assert_not_executed(spec)
 
 
 def test_order_exploration_limit_is_reported_without_action_edits(spec):
@@ -1760,11 +1642,13 @@ def test_action_and_spec_predicate_occurrences(spec, kind, component):
         f"changed = {kind}({component}=[p, p, q, r, s])\n"
         f"extended = {kind}({component}=[p, p, q])\n"
         f"reordered = {kind}({component}=[p, q, p])\n"
+        f"shrunk = {kind}({component}=[p, q, p])\n"
     )
     after = (
         f"changed = {kind}({component}=[s, q, p, r])\n"
         f"extended = {kind}({component}=[q, p, p, r])\n"
         f"reordered = {kind}({component}=[p, p, q])\n"
+        f"shrunk = {kind}({component}=[q, p])\n"
     )
     expected = [
         _check_row("changed", kind.lower(), component, "removed", _at("p", 1, 1), None),
@@ -1773,6 +1657,7 @@ def test_action_and_spec_predicate_occurrences(spec, kind, component):
         expected.append(
             _check_row("extended", kind.lower(), component, "review", None, _at("r", 2, 3))
         )
+    expected.append(_check_row("shrunk", kind.lower(), component, "removed", _at("p", 4, 2), None))
     assert _guards(spec, before, after)["changed_checks"] == expected
 
 
@@ -2265,9 +2150,8 @@ def test_membership_drops_unchanged_checks_without_executing_either_revision(mem
         "from .checks import act, case as example, safe\n"
         "from . import checks as c\n"
         "import book.checks\n"
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "root: analint.Spec = analint.Spec(id='book', name='Book', actions=[act],\n"
+        + _execution_marker("before")
+        + "root: analint.Spec = analint.Spec(id='book', name='Book', actions=[act],\n"
         "    scenarios=[example, example], flows=(c.journey,),\n"
         "    invariants=[safe], queries=[book.checks.goal])\n"
     )
@@ -2288,8 +2172,7 @@ def test_membership_drops_unchanged_checks_without_executing_either_revision(mem
         _membership_row("queries", "goal", "goal-id", "spec.py:root", 9, "book.checks.goal"),
         _membership_row("scenarios", "case", "example", "spec.py:root", 8, "example"),
     ]
-    assert not (spec / "before-executed").exists()
-    assert not (spec / "after-executed").exists()
+    _assert_not_executed(spec)
 
 
 _CONTRACT_ROOT = (
@@ -2759,9 +2642,7 @@ def test_action_membership_addition_with_unchanged_opaque_list(membership_spec):
 )
 def test_unresolved_check_helper_body(spec, expression, chain):
     source = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "def make_rule():\n"
+        _execution_marker("before") + "def make_rule():\n"
         "    return Box.n > 0\n"
         "p = make_rule()\n"
         "forwarded = p\n"
@@ -2793,8 +2674,7 @@ def test_unresolved_check_helper_body(spec, expression, chain):
         }
     ]
     assert report == impact("HEAD", spec)
-    for marker in ("before-executed", "after-executed", "executed"):
-        assert not (spec / marker).exists()
+    _assert_not_executed(spec)
 
 
 @pytest.mark.parametrize("contract", [False, True])
@@ -3054,73 +2934,34 @@ def test_unresolved_review_ignores_static_additions_and_unrelated_edits(spec):
 
 def test_action_rules_record_last_guard_and_effect_without_execution(spec):
     before = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('before-executed').touch()\n"
-        "stop = Action(id='payment/capture',\n"
+        _execution_marker("before") + "stop = Action(id='payment/capture',\n"
         "    pre=Payment.reviewed == True,\n"
         "    effect=Set(Payment.paid, True),\n"
         "    post=[Payment.paid == True], ensures=[Old(Payment.reviewed)],\n"
         "    explore_pre=[Payment.open == True])\n"
     )
     after = (
-        "from pathlib import Path\n"
-        "Path(__file__).with_name('after-executed').touch()\n"
-        "stop = Action(id='payment/capture', effect=None, post=[])\n"
+        _execution_marker("after") + "stop = Action(id='payment/capture', effect=None, post=[])\n"
     )
     report = _guards(spec, before, after)
-    assert report["changed_action_rules"] == [
-        _check_row(
-            "stop",
-            "action",
-            "pre",
-            "removed",
-            _at("Payment.reviewed == True", 4, 0),
-            None,
-            check_id="payment/capture",
-        ),
-        _check_row(
-            "stop",
-            "action",
-            "effect",
-            "removed",
-            _at("Set(Payment.paid, True)", 5, 0),
-            None,
-            check_id="payment/capture",
-        ),
-    ]
-    assert report["changed_checks"] == [
-        _check_row(
-            "stop",
-            "action",
-            "post",
-            "removed",
-            _at("Payment.paid == True", 6, 0),
-            None,
-            check_id="payment/capture",
-        ),
-        _check_row(
-            "stop",
-            "action",
-            "ensures",
-            "removed",
-            _at("Old(Payment.reviewed)", 6, 0),
-            None,
-            check_id="payment/capture",
-        ),
-        _check_row(
-            "stop",
-            "action",
-            "explore_pre",
-            "removed",
-            _at("Payment.open == True", 7, 0),
-            None,
-            check_id="payment/capture",
-        ),
-    ]
+    assert report["changed_action_rules"] == _check_rows(
+        "stop",
+        "action",
+        ("pre", "removed", _at("Payment.reviewed == True", 4, 0), None),
+        ("effect", "removed", _at("Set(Payment.paid, True)", 5, 0), None),
+        check_id="payment/capture",
+    )
+    assert report["changed_checks"] == _check_rows(
+        "stop",
+        "action",
+        ("post", "removed", _at("Payment.paid == True", 6, 0), None),
+        ("ensures", "removed", _at("Old(Payment.reviewed)", 6, 0), None),
+        ("explore_pre", "removed", _at("Payment.open == True", 7, 0), None),
+        check_id="payment/capture",
+    )
     assert report["changed"] == ["book/actions.py:stop"]
     assert report == impact("HEAD", spec)
-    for marker in ("before-executed", "after-executed", "executed"):
-        assert not (spec / marker).exists()
+    _assert_not_executed(spec)
 
 
 def test_action_rule_occurrences_and_replacements(spec):
@@ -3220,18 +3061,13 @@ def test_action_rule_declaration_changes(spec):
 def test_action_rule_emissions_parameters_and_binding_filters(spec):
     before = "stop = Action(emits=[Signal(code=1)], params=[src], where=src != dst)\n"
     after = "stop = Action(emits=[Signal(code=2)], params=[src, dst], where=src == dst)\n"
-    assert _guards(spec, before, after)["changed_action_rules"] == [
-        _check_row(
-            "stop",
-            "action",
-            "emits",
-            "review",
-            _at("[Signal(code=1)]", 1),
-            _at("[Signal(code=2)]", 1),
-        ),
-        _check_row("stop", "action", "params", "review", _at("[src]", 1), _at("[src, dst]", 1)),
-        _check_row("stop", "action", "where", "review", _at("src != dst", 1), _at("src == dst", 1)),
-    ]
+    assert _guards(spec, before, after)["changed_action_rules"] == _check_rows(
+        "stop",
+        "action",
+        ("emits", "review", _at("[Signal(code=1)]", 1), _at("[Signal(code=2)]", 1)),
+        ("params", "review", _at("[src]", 1), _at("[src, dst]", 1)),
+        ("where", "review", _at("src != dst", 1), _at("src == dst", 1)),
+    )
 
 
 def test_action_rule_opaque_inputs_and_independent_components(spec):
@@ -3250,6 +3086,14 @@ def test_action_rule_opaque_inputs_and_independent_components(spec):
         "wrapped = Action(pre=[make_rule()])\n"
     )
     report = _guards(spec, before, after)
+    declaration = _check_row(
+        "unpacked",
+        "action",
+        "declaration",
+        "review",
+        _at(before.splitlines()[3].partition(" = ")[2], 4),
+        _at(after.splitlines()[3].partition(" = ")[2], 4),
+    )
     assert report["changed_action_rules"] == [
         _check_row("close", "action", "pre", "review", _at("[p]", 2), None),
         _check_row("close", "action", "effect", "review", _at("e", 2, 0), _at("f", 2, 0)),
@@ -3260,30 +3104,18 @@ def test_action_rule_opaque_inputs_and_independent_components(spec):
             "unknown", "action", "pre", "review", _at("make_rule(1)", 3), _at("make_rule(2)", 3)
         ),
         _check_row("unknown", "action", "effect", "review", None, _at("[e]", 3)),
-        _check_row(
+        declaration,
+        *_check_rows(
             "unpacked",
             "action",
-            "declaration",
-            "review",
-            _at(before.splitlines()[3].partition(" = ")[2], 4),
-            _at(after.splitlines()[3].partition(" = ")[2], 4),
+            ("pre", "review", _at("p", 4, 0), _at("q", 4, 0)),
+            ("effect", "removed", _at("e", 4, 0), None),
         ),
-        _check_row("unpacked", "action", "pre", "review", _at("p", 4, 0), _at("q", 4, 0)),
-        _check_row("unpacked", "action", "effect", "removed", _at("e", 4, 0), None),
         _check_row(
             "wrapped", "action", "pre", "review", _at("make_rule()", 5), _at("[make_rule()]", 5)
         ),
     ]
-    assert report["changed_checks"] == [
-        _check_row(
-            "unpacked",
-            "action",
-            "declaration",
-            "review",
-            _at(before.splitlines()[3].partition(" = ")[2], 4),
-            _at(after.splitlines()[3].partition(" = ")[2], 4),
-        ),
-    ]
+    assert report["changed_checks"] == [declaration]
 
 
 def test_action_rule_constructor_aliases_resolve_per_revision(spec):

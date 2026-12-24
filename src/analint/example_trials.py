@@ -1,13 +1,18 @@
-"""Single-rule deletions and example replay shared by mutation and change review."""
+"""Single-rule variants and example replay shared by mutation and change review."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
+from typing import Any
 
 from analint.models.action import Action
+from analint.models.conditional import _If
+from analint.models.effect import Add, Create, Set, Subtract
+from analint.models.expr import _BinaryExpr
 from analint.models.flow import Flow, Refused, step_action
 from analint.models.predicate import Predicate, _And, _Implies, _Not, _Or
+from analint.models.quantifier import _Max, _Min, _Sum
 from analint.models.root import Spec
 from analint.models.scenario import Scenario
 from analint.query import _effect_str
@@ -15,7 +20,7 @@ from analint.reporter.base import ValidationResult
 from analint.validator.flow_runner import run_flow
 from analint.validator.run_budget import current_budget
 from analint.validator.scenario_runner import run_scenario
-from analint.validator.structural import _describe
+from analint.validator.structural import _describe, _describe_operand
 
 
 @dataclass
@@ -57,13 +62,37 @@ def _nested_paths(predicate: Predicate, prefix: str = "") -> Iterator[str]:
         yield from _nested_paths(predicate.right, prefix + "right.")
 
 
-def _deletion_occurrences(action: Action) -> Iterator[tuple[str, int, str]]:
+def _conditional_paths(operand: Any, prefix: str) -> Iterator[str]:
+    if isinstance(operand, _If):
+        yield f"{prefix}.then_value"
+        yield f"{prefix}.else_value"
+        yield from _conditional_paths(operand.then_value, f"{prefix}.then_value")
+        yield from _conditional_paths(operand.else_value, f"{prefix}.else_value")
+    elif isinstance(operand, _BinaryExpr):
+        yield from _conditional_paths(operand.left, f"{prefix}.left")
+        yield from _conditional_paths(operand.right, f"{prefix}.right")
+    elif isinstance(operand, (_Sum, _Min, _Max)):
+        yield from _conditional_paths(operand.operand, f"{prefix}.operand")
+
+
+def _trial_occurrences(action: Action) -> Iterator[tuple[str, int, str]]:
     for index, predicate in enumerate(action.pre):
         yield "pre", index, ""
         for path in _nested_paths(predicate):
             yield "pre", index, path
-    for index in range(len(action.effect)):
+    for index, effect in enumerate(action.effect):
         yield "effect", index, ""
+        if isinstance(effect, Set):
+            operands = [("value", effect.value)]
+        elif isinstance(effect, (Add, Subtract)):
+            operands = [("amount", effect.amount)]
+        elif isinstance(effect, Create):
+            operands = [(f"fields.{name}", value) for name, value in effect.fields.items()]
+        else:
+            continue
+        for prefix, operand in operands:
+            for path in _conditional_paths(operand, prefix):
+                yield "effect", index, path
 
 
 def _remove_operand(predicate: Predicate, path: list[str]) -> tuple[Predicate, Predicate]:
@@ -82,13 +111,39 @@ def _remove_operand(predicate: Predicate, path: list[str]) -> tuple[Predicate, P
     return replace(predicate, **{field: child}), removed
 
 
+def _replace_branch(operand: Any, path: list[str]) -> tuple[Any, str]:
+    field, *remaining = path
+    original = getattr(operand, field)
+    if remaining:
+        replacement, rule = _replace_branch(original, remaining)
+    else:
+        assert isinstance(operand, _If)
+        replacement = operand.else_value if field == "then_value" else operand.then_value
+        rule = f"Replace {_describe_operand(original)} with {_describe_operand(replacement)}"
+    return replace(operand, **{field: replacement}), rule
+
+
 def deletion_trial(action: Action, part: str, index: int, path: str = "") -> Trial:
-    if path:
+    if path and part == "pre":
         replacement, removed = _remove_operand(action.pre[index], path.split("."))
         pre = list(action.pre)
         pre[index] = replacement
         variant = action.model_copy(update={"pre": pre})
         return Trial(action, variant, part, index, _describe(removed), path)
+    if path:
+        effects = list(action.effect)
+        effect = effects[index]
+        field, *remaining = path.split(".")
+        if isinstance(effect, Create):
+            name, *remaining = remaining
+            value, rule = _replace_branch(effect.fields[name], remaining)
+            effects[index] = Create(effect.target, **(effect.fields | {name: value}))
+        else:
+            assert isinstance(effect, (Set, Add, Subtract))
+            value, rule = _replace_branch(getattr(effect, field), remaining)
+            effects[index] = replace(effect, **{field: value})
+        variant = action.model_copy(update={"effect": effects})
+        return Trial(action, variant, part, index, rule, path)
     items = getattr(action, part)
     variant = action.model_copy(update={part: items[:index] + items[index + 1 :]})
     rule = _describe(items[index]) if part == "pre" else _effect_str(items[index])
@@ -126,7 +181,7 @@ def review_actions(spec: Spec, ids: list[str]) -> list[Action]:
 
 
 def prepare_example_trials(spec: Spec, ids: list[str]) -> dict:
-    total = sum(1 for a in review_actions(spec, ids) for _ in _deletion_occurrences(a))
+    total = sum(1 for a in review_actions(spec, ids) for _ in _trial_occurrences(a))
     return {"status": "not_run", "total": total, "pending": total, "rows": []}
 
 
@@ -156,7 +211,7 @@ def replay_example_trials(
     section["status"] = "running"
     for action in review_actions(spec, result.never_fired_scope["actions"]):
         examples = relevant_examples(spec, action)
-        for part, index, path in _deletion_occurrences(action):
+        for part, index, path in _trial_occurrences(action):
             if timer is not None:
                 timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
                 timer.poll()

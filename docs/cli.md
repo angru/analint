@@ -516,7 +516,7 @@ The terminal previews affected actions with neither an accepted example
 nor an observed property firing, indicating refusal-only examples, exact
 misses and unavailable property evidence. The inventory is informational.
 
-`change_review.example_trials` reports individual rule-deletion experiments on
+`change_review.example_trials` reports individual rule trials on
 the same concrete affected actions. After every original scenario and flow has
 completed and passed, each current top-level `pre` and `effect` occurrence is
 removed from a copy of its action in turn, including unchanged and duplicate
@@ -527,27 +527,43 @@ with at least two operands in `Action.pre`. It descends through `And`, `Or`,
 the original guard and keeps the remaining operands in order and the enclosing
 operators intact. Operand trials run independently of the whole-guard result.
 
+Full review also tries two replacements for each `If` in an effect value.
+One trial replaces its then value with its original else value. The other
+replaces its else value with its original then value. Each starts from the
+original action, keeps the `If` and its selector, and evaluates only the
+selected branch. The traversal starts in `Set.value`, `Add.amount`,
+`Subtract.amount` and every explicitly supplied `Create` field value. It
+follows nested value branches, both operands of binary arithmetic, and the
+value operands of `Sum`, `Min` and `Max`. It stops at other nodes and leaves
+predicates, selectors, event payloads and `Enabled` references outside these
+trials. Shared expressions are tried at each occurrence, independently of
+whole-effect deletion. For example, `fields.fee.else_value.then_value`
+identifies the then value of an inner conditional in the fee's else value.
+Review runs both trials even when the branches appear equivalent. Detection
+establishes only that a check caught the specific replacement.
+
 Only examples directly using that concrete action are replayed, including
 all its appearances in a flow and `Refused` steps. All other declarations and
 checks retain their original meaning. An empty example set is valid.
 
 The section contains `status` (`not_run`, `skipped`, `completed` or
 `interrupted`), `total`, `pending` and completed `rows`. Each row identifies
-the `action_id`, `component`, zero-based `index`, readable removed `rule` and
+the `action_id`, `component`, zero-based `index`, readable `rule` (the removed
+expression or the original branch value and its replacement) and
 current declaration/group `source` (its key as `id`, and `line`). Nested rows
 also have a `path` relative to the top-level item. For example, `expr.right.exprs.1`
 identifies the second operand of a group on the right of an implication
-inside a negation. A `detected` removal has `first_failure` with the kind and ID
-of the first failing example. A `missed`
-removal passed all relevant examples, and `untested` means there were none.
-The terminal previews missed and untested removals. A missed removal may be
-redundant. Invalid structure or failed original examples skip the stage with
-a reason. Original property verdicts do not gate replay. The trials are
-informational and run without new property exploration, solver or witness
-search.
+inside a negation. A `detected` trial has `first_failure` with the kind and ID
+of the first failing example. A `missed` trial passed all relevant examples,
+and `untested` means there were none.
+The terminal previews missed and untested trials. A missed removal may be
+redundant and a missed replacement may be equivalent. Invalid structure or
+failed original examples skip the stage with a reason. Original property
+verdicts do not gate replay. The trials are informational and run without
+new property exploration, solver or witness search.
 
 `change_review.property_trials` follows a completed example stage and checks
-only its `missed` and `untested` deletions against the current model's invariants,
+only its `missed` and `untested` trials against the current model's invariants,
 queries and action change rules (`ensures`). The original validation must
 have passed, disregarding the review's own open reasons. Incomplete examples,
 a failed or inconclusive baseline, or no property obligations skip this stage
@@ -578,16 +594,17 @@ reason when checks could not decide the variant or it failed without such
 evidence. Warnings, missing checks, exhausted budgets and structural errors
 alone never establish detection. A passing variant does not prove equivalence.
 If the deadline interrupts a trial, completed rows remain visible and the
-interruption identifies the active deletion. The terminal summarizes the
+interruption identifies the active trial. The terminal summarizes the
 outcomes.
 
 `change_review.rule_deletions` is the combined inventory in the library result,
-both JSON formats and terminal output. It joins the recorded example and
-property trials by concrete `action_id`, `component`, zero-based `index` and
-optional nested `path`, preserving the order of occurrences in the example
-stage. It performs no additional validation or exploration.
+both JSON formats and terminal output, including branch replacements. It joins
+the recorded example and property trials by concrete `action_id`, `component`,
+zero-based `index` and optional nested `path`, preserving the order of
+occurrences in the example stage. It performs no additional validation or
+exploration.
 
-- `missed` lists deletions that survived every applicable check. An example
+- `missed` lists trials that survived every applicable check. An example
   survivor qualifies when its property trial passed, or when the original
   validation passed and the model has no property obligations, even if later
   example trials were interrupted. Any detection

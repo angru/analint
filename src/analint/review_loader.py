@@ -209,7 +209,7 @@ class Observation:
             if isinstance(target, MethodType) and target.__func__ is Thread.start:
                 self.reasons.add("Cannot track all file reads in project threads")
             if arg is object.__getattribute__:
-                self.observed_display.update(("name", "description", "label"))
+                self.observed_display.update(*DISPLAY.values())
             elif type(arg) in DISPLAY and not isinstance(target, (FunctionType, MethodType, type)):
                 self.observed_display.update(DISPLAY[type(arg)])
             site = tuple(list(code.co_positions())[offset // 2])
@@ -229,10 +229,10 @@ class Observation:
             plumbing.add(setter.__code__)
 
         def watch(fields: set[str]) -> Callable:
+            inspected = fields | {"__dict__", "__pydantic_serializer__", "__pydantic_fields_set__"}
+
             def read(obj: Any, name: str) -> Any:
-                if self.active and (
-                    name in fields or name in {"__dict__", "__pydantic_serializer__"}
-                ):
+                if self.active and name in inspected:
                     caller = sys._getframe(1)
                     copying = (
                         caller.f_code is bind_action.__code__

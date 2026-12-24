@@ -2015,3 +2015,16 @@ def test_project_exec_remains_unverified(tmp_path):
         "Unverified executed code" in reason
         for reason in full(path)["change_review"]["unsupported"]
     )
+
+
+@pytest.mark.parametrize("attribute", ["model_fields_set", "__pydantic_fields_set__"])
+def test_display_keyword_presence_observed_through_supplied_fields(tmp_path, attribute):
+    source = MODEL.replace(
+        "accept = Scenario",
+        f"same = 'description' in approve.{attribute} and False\naccept = Scenario",
+    ).replace("Applicant(age=18)", "Applicant(age=18, approved=same)")
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("approve = Action(", 'approve = Action(description="First", '))
+    review = full(path)["change_review"]
+    assert review["changes"] == []
+    assert review["source_locations"]

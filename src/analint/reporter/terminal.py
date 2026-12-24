@@ -589,7 +589,18 @@ def _print_change_review(review: dict) -> None:
                 )
             if len(rows) > 5:
                 console.print(f"      … {len(rows) - 5} more in JSON.")
-    console.print("  See change_review in -f json for all source, execution and example evidence.")
+    properties = review["property_trials"]
+    counts = ", ".join(
+        f"{sum(row['status'] == status for row in properties['rows'])} {status}"
+        for status in ("detected", "passed", "inconclusive", "invalid")
+    )
+    console.print(
+        f"  Property trials: {properties['status']} ({counts}, {properties['pending']} pending)",
+        markup=False,
+    )
+    if reason := properties.get("reason"):
+        console.print(f"    {reason}", markup=False)
+    console.print("  See change_review in -f json for all review evidence.")
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:

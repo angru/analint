@@ -247,6 +247,12 @@ def validate(
                 prepared.change_review["example_trials"] = prepare_example_trials(
                     prepared.spec, ids
                 )
+                prepared.change_review["property_trials"] = {
+                    "status": "not_run",
+                    "total": 0,
+                    "pending": 0,
+                    "rows": [],
+                }
             else:
                 commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
@@ -487,7 +493,13 @@ def _validate_prepared(
             replay_example_trials(
                 spec, result, prepared.review_sources, valid=selection is not None
             )
-        return result
+    # Leave baseline memo, work, firing collection and the exploration store
+    # before preparing any synthetic model.
+    if prepared.change_review is not None and spec is not None:
+        from analint.property_trials import replay_property_trials
+
+        replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
+    return result
 
 
 def _run_checks(

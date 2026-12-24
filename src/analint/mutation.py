@@ -23,6 +23,7 @@ from analint.models.root import Spec
 from analint.models.scenario import Scenario
 from analint.models.scope import field_context_key
 from analint.mutation_selection import Changes, Selection
+from analint.property_trials import property_model
 from analint.reporter.base import Verdict
 from analint.source_refs import _action_paths
 from analint.validator.engine import PreparedModel, validate_spec
@@ -208,14 +209,7 @@ def _search(
 
 
 def _properties(spec: Spec, trial: Trial | None, seconds: float) -> tuple[Verdict, bool]:
-    # Examples have already run. Keep the original declarations for predicates
-    # such as Enabled, and substitute just the executable transition.
-    actions = (
-        spec.actions
-        if trial is None
-        else [trial.variant if a is trial.action else a for a in spec.actions]
-    )
-    model = spec.model_copy(update={"actions": actions, "flows": [], "scenarios": []})
+    model = property_model(spec, trial)
     result = run_bounded(lambda: validate_spec(model, fast=True), seconds, None)
     if result.interruption is not None:
         return Verdict.INCONCLUSIVE, True

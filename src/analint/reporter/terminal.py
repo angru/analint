@@ -572,6 +572,8 @@ def _print_change_review(review: dict) -> None:
                     or row.get("key")
                     or ((row.get("before") or row.get("after") or {}).get("owner", ""))
                 )
+                if field_name := row.get("field"):
+                    identity += f".{field_name}"
                 component = row.get("component", row.get("category", ""))
                 detail = f"{identity} {component}: {row['classification']}"
                 for side in ("before", "after"):
@@ -580,6 +582,8 @@ def _print_change_review(review: dict) -> None:
                         detail += f"  {side}: {expression}"
                         if constructor := evidence.get("constructor"):
                             detail += f" ({constructor})"
+                    if definition := row.get(f"{side}_definition"):
+                        detail += f"  {side} definition: {definition['expression']}"
             elif "path" in row:
                 detail = f"{row['path']}  before lines {row['before']}, after lines {row['after']}"
             else:

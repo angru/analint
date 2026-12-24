@@ -42,6 +42,7 @@ from analint.impact import (
     _evidence,
     _named_call,
     _reads,
+    _Registration,
     _registration_target,
     _retained_occurrences,
     _Snapshot,
@@ -855,15 +856,22 @@ def _literal_guard(node: ast.expr) -> bool:
     return False
 
 
-def _registered_once(snapshot: _Snapshot, key: str, *, all_members: bool = False) -> bool:
+def _explicit_membership(
+    snapshot: _Snapshot, *, all_members: bool
+) -> dict[tuple[str, str], _Registration] | None:
     categories = {"actions": {"Action"}}
     if all_members:
         categories.update(_MEMBERSHIP_KINDS)
     registrations = _composed_membership(snapshot, categories)
+    if registrations is None or any(reg.opaque for reg in registrations.values()):
+        return None
+    return registrations
+
+
+def _registered_once(snapshot: _Snapshot, key: str, *, all_members: bool = False) -> bool:
+    registrations = _explicit_membership(snapshot, all_members=all_members)
     return (
-        registrations is not None
-        and not any(reg.opaque for reg in registrations.values())
-        and sum(key in reg.targets for reg in registrations.values()) == 1
+        registrations is not None and sum(key in reg.targets for reg in registrations.values()) == 1
     )
 
 
@@ -911,16 +919,28 @@ def _literal_description(call: ast.Call) -> ast.Constant:
     return values[0]
 
 
-def _declarative_registration_uses(source: _SourceRestorations) -> bool:
-    """Admit a small declarative subset with no way to inspect registered objects."""
-    # Checking only direct reads of an edited object would miss reads through
-    # registrations, aliases and reflective access to module globals.
+def _safe_source(
+    source: _SourceRestorations, *, registration_uses: bool, namespace_independence: bool
+) -> bool:
+    """Inspect every compared module under the restrictions required by the proof.
+
+    Description changes require declarative registration uses; extraction requires
+    namespace independence. Additions and integer edits require both. The registration
+    subset admits fewer constructs, but namespace independence checks more bindings.
+    """
     snapshot = source.after
+    local = snapshot.definitions
+    scalars = {"bool", "int", "float", "str"}
+    bases = {"analint.Entity", "analint.Event", "enum.Enum", "enum.StrEnum"}
+    registrations = {
+        "analint.Action",
+        "analint.models.action.Action",
+        "analint.Scenario",
+        "analint.Spec",
+        "analint.Contract",
+    }
+    membership = {"actions": "Action", "scenarios": "Scenario", "imports": "Contract"}
     factories = {factory.__name__ for factory in (*_FACTORIES, *_EFFECTS)} | {
-        "Action",
-        "Scenario",
-        "Spec",
-        "Contract",
         "Field",
         "Lifecycle",
         "Emitted",
@@ -932,140 +952,227 @@ def _declarative_registration_uses(source: _SourceRestorations) -> bool:
         "Invariant",
         "Initial",
     }
-    registrations = {
-        "analint.Action",
-        "analint.models.action.Action",
-        "analint.Scenario",
-        "analint.Spec",
-        "analint.Contract",
-    }
-    bases = {"analint.Entity", "analint.Event", "enum.Enum", "enum.StrEnum"}
-    membership = {
-        "actions": "Action",
-        "scenarios": "Scenario",
-        "imports": "Contract",
-    }
-    for file, tree in snapshot.module_nodes.items():
-        imports = snapshot.external_imports[file]
-
-        def origin(node: ast.expr, imports: dict[str, str] = imports) -> str:
-            spelling = _dotted_name(node)
-            name, dot, suffix = spelling.partition(".")
-            return imports[name] + dot + suffix if name in imports else name if not dot else ""
-
-        classes = {
-            stmt.name
-            for stmt in tree.body
-            if isinstance(stmt, ast.ClassDef)
-            and len(stmt.bases) == 1
-            and origin(stmt.bases[0]) in bases
-            and not stmt.decorator_list
-            and not stmt.keywords
+    registration_calls = {f"analint.{name}" for name in factories} | registrations
+    external = {f"analint.{name}" for name in analint.__all__ if not name.startswith("_")}
+    external.update({"analint.models.action.Action", "enum.Enum", "enum.StrEnum"})
+    modules = {"analint", "enum", *snapshot.module_nodes}
+    imports_allowed = external | modules | local.keys() | {"__future__.annotations"}
+    namespace_calls = (
+        external
+        | scalars
+        | {
+            key
+            for key, decl in local.items()
+            if isinstance(decl.node, (ast.ClassDef, ast.FunctionDef))
         }
-        calls = {f"analint.{name}" for name in factories} | classes | registrations
-        scalar_types = {"bool", "int", "float", "str"}
-        if scalar_types & source.writes[1][file].keys():
+    )
+    fields = {
+        key: {name for stmt in decl.node.body for name in _declared_names(stmt)}
+        for key, decl in local.items()
+        if isinstance(decl.node, ast.ClassDef)
+    }
+    fields["analint.Expect"] = {"PASS", "FAIL"}
+    imports_by_file = {key.rpartition(":")[0]: decl.imports for key, decl in local.items()}
+    for file, tree in snapshot.module_nodes.items():
+        direct_imports = snapshot.external_imports[file]
+        imports = direct_imports | imports_by_file.get(file, {})
+        counts = source.writes[1][file]
+        names = set(counts) | scalars
+        shadowed = vars(builtins).keys() if namespace_independence else scalars
+        if any(count != 1 for count in counts.values()) or counts.keys() & shadowed:
             return False
-        annotations = scalar_types | classes | registrations
+
+        def origin(
+            node: ast.expr,
+            *,
+            namespace: bool = False,
+            file: str = file,
+            imports: dict[str, str] = imports,
+            direct_imports: dict[str, str] = direct_imports,
+        ) -> str:
+            name, dot, member = _dotted_name(node).partition(".")
+            if not namespace:
+                # Registration uses recognize direct external imports and bare class names.
+                if name in direct_imports:
+                    return direct_imports[name] + dot + member
+                return name if not dot else ""
+            target = imports.get(name, name if name in scalars else f"{file}:{name}")
+            if not dot:
+                return target
+            if target in modules:
+                separator = ":" if target in snapshot.module_nodes else "."
+                return target + separator + member
+            return ""
+
+        classes = {stmt.name for stmt in tree.body if isinstance(stmt, ast.ClassDef)}
+        annotations = scalars | classes | registrations
         protected = {}
         allowed = set()
-        for stmt in tree.body:
-            value = _direct_value(stmt)
-            if not isinstance(value, ast.Call):
-                continue
-            constructor = origin(value.func)
-            kind = constructor.rpartition(".")[2]
-            if constructor not in registrations:
-                continue
-            if _opaque_action_arguments(value):
-                return False
-            if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                return False
-            target = stmt.targets[0] if isinstance(stmt, ast.Assign) else stmt.target
-            assert isinstance(target, ast.Name)
-            protected[target.id] = kind
-            for kw in value.keywords:
-                if kind == "Scenario" and kw.arg == "action" and isinstance(kw.value, ast.Name):
-                    allowed.add((kw.value, "Action"))
-                if (
-                    kind in ("Spec", "Contract")
-                    and kw.arg in membership
-                    and isinstance(kw.value, (ast.List, ast.Tuple))
-                ):
-                    allowed.update((item, membership[kw.arg]) for item in kw.value.elts)
+        if registration_uses:
+            for stmt in tree.body:
+                value = _direct_value(stmt)
+                if not isinstance(value, ast.Call) or origin(value.func) not in registrations:
+                    continue
+                if _opaque_action_arguments(value):
+                    return False
+                kind = origin(value.func).rpartition(".")[2]
+                (name,) = _declared_names(stmt)
+                protected[name] = kind
+                for kw in value.keywords:
+                    if kind == "Scenario" and kw.arg == "action" and isinstance(kw.value, ast.Name):
+                        allowed.add((kw.value, "Action"))
+                    if (
+                        kind in ("Spec", "Contract")
+                        and kw.arg in membership
+                        and isinstance(kw.value, (ast.List, ast.Tuple))
+                    ):
+                        allowed.update((item, membership[kw.arg]) for item in kw.value.elts)
 
-        if any(count != 1 for count in source.writes[1][file].values()):
-            return False
-        for node in ast.walk(tree):
-            match node:
-                case ast.ImportFrom(module=str() as module, level=0, names=aliases) if module in (
-                    "analint",
-                    "analint.models.action",
-                    "enum",
-                    "__future__",
-                ) and all(a.name != "*" for a in aliases):
-                    pass
-                case ast.Import(names=aliases) if all(
-                    a.name in ("analint", "enum") for a in aliases
-                ):
-                    pass
-                case ast.ClassDef(name=name) if name in classes:
-                    if not all(
-                        isinstance(s, (ast.Assign, ast.AnnAssign, ast.Pass)) for s in node.body
+        for stmt in tree.body:
+            locals_ = set()
+            match stmt:
+                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
+                    if registration_uses:
+                        if isinstance(stmt, ast.Import):
+                            if any(a.name not in ("analint", "enum") for a in aliases):
+                                return False
+                        elif (
+                            stmt.level
+                            or stmt.module
+                            not in ("analint", "analint.models.action", "enum", "__future__")
+                            or any(a.name == "*" for a in aliases)
+                        ):
+                            return False
+                    if namespace_independence and any(
+                        a.name.startswith("__")
+                        or (a.asname or a.name).startswith("__")
+                        or imports.get(a.asname or a.name) not in imports_allowed
+                        for a in aliases
                     ):
                         return False
+                    continue
+                case ast.ClassDef(name=name, bases=[base]):
+                    if (
+                        stmt.decorator_list
+                        or stmt.keywords
+                        or stmt.type_params
+                        or not all(
+                            isinstance(s, (ast.Assign, ast.AnnAssign, ast.Pass)) for s in stmt.body
+                        )
+                    ):
+                        return False
+                    locals_ = fields[f"{file}:{name}"]
+                    if registration_uses and (
+                        origin(base) not in bases or locals_ & (annotations | direct_imports.keys())
+                    ):
+                        return False
+                    if namespace_independence and (
+                        origin(base, namespace=True) not in bases
+                        or name.startswith("__")
+                        or any(n.startswith("_") for n in locals_)
+                    ):
+                        return False
+                case ast.FunctionDef(name=name, body=[ast.Return()]) if not registration_uses:
+                    if stmt.decorator_list or stmt.type_params or name.startswith("__"):
+                        return False
+                    locals_ = {n.arg for n in ast.walk(stmt.args) if isinstance(n, ast.arg)}
+                    # Defaults and annotations are evaluated outside the helper's parameters.
                     if any(
-                        isinstance(n, ast.Name)
-                        and isinstance(n.ctx, ast.Store)
-                        and n.id in (annotations | imports.keys())
-                        for n in ast.walk(node)
+                        isinstance(n, ast.Name) and n.id not in names
+                        for expr in (stmt.args, stmt.returns)
+                        if expr is not None
+                        for n in ast.walk(expr)
                     ):
                         return False
-                case ast.Assign(targets=[ast.Name()]):
-                    pass
-                case ast.AnnAssign(target=ast.Name(), annotation=annotation) if (
-                    origin(annotation) in annotations
-                ):
-                    pass
-                case ast.Call(func=func) if origin(func) in calls:
-                    pass
-                case ast.Name(id=name):
-                    if name.startswith("__") or (
-                        isinstance(node.ctx, ast.Load)
-                        and name in protected
-                        and (node, protected[name]) not in allowed
-                    ):
-                        return False
-                case ast.Attribute(value=ast.Name(id=owner), attr=attr) if not attr.startswith(
-                    "_"
-                ) and (
-                    owner in classes or imports.get(owner) in {"analint", "enum", "analint.Expect"}
-                ):
-                    pass
-                case ast.Expr(value=ast.Constant()):
-                    pass
-                case (
-                    ast.Module()
-                    | ast.Constant()
-                    | ast.List()
-                    | ast.Tuple()
-                    | ast.Dict()
-                    | ast.Set()
-                    | ast.Compare()
-                    | ast.BinOp()
-                    | ast.UnaryOp()
-                    | ast.IfExp()
-                    | ast.cmpop()
-                    | ast.operator()
-                    | ast.unaryop()
-                    | ast.expr_context()
-                    | ast.keyword()
-                    | ast.alias()
-                    | ast.Pass()
-                ):
+                case ast.Assign() | ast.AnnAssign() | ast.Expr(value=ast.Constant()) | ast.Pass():
                     pass
                 case _:
                     return False
+            if namespace_independence and (
+                locals_ & names or any(n.startswith("__") for n in locals_)
+            ):
+                return False
+            visible = names | locals_ if isinstance(stmt, ast.FunctionDef) else names
+            for node in ast.walk(stmt):
+                match node:
+                    case ast.Name(id=name, ctx=ctx):
+                        if name.startswith("__") or (
+                            namespace_independence
+                            and name not in visible
+                            and not (isinstance(ctx, ast.Store) and name in locals_)
+                        ):
+                            return False
+                        if (
+                            registration_uses
+                            and isinstance(ctx, ast.Load)
+                            and name in protected
+                            and (node, protected[name]) not in allowed
+                        ):
+                            return False
+                    case ast.Attribute(value=value, attr=attr):
+                        if attr.startswith("_"):
+                            return False
+                        if registration_uses and not (
+                            isinstance(value, ast.Name)
+                            and (
+                                value.id in classes
+                                or direct_imports.get(value.id)
+                                in {"analint", "enum", "analint.Expect"}
+                            )
+                        ):
+                            return False
+                        if namespace_independence and not (
+                            origin(node, namespace=True) in external | local.keys()
+                            or attr in fields.get(origin(value, namespace=True), ())
+                        ):
+                            return False
+                    case ast.Call(func=func):
+                        if registration_uses and origin(func) not in registration_calls | classes:
+                            return False
+                        if (
+                            namespace_independence
+                            and origin(func, namespace=True) not in namespace_calls
+                        ):
+                            return False
+                    case ast.AnnAssign(
+                        target=ast.Name(), annotation=ast.Name() | ast.Attribute() as annotation
+                    ):
+                        if registration_uses and origin(annotation) not in annotations:
+                            return False
+                    case (
+                        ast.Assign(targets=[ast.Name()])
+                        | ast.ClassDef()
+                        | ast.Expr()
+                        | ast.Pass()
+                        | ast.Constant()
+                        | ast.List()
+                        | ast.Tuple()
+                        | ast.Dict()
+                        | ast.Set()
+                        | ast.Compare()
+                        | ast.BinOp()
+                        | ast.UnaryOp()
+                        | ast.IfExp()
+                        | ast.operator()
+                        | ast.cmpop()
+                        | ast.unaryop()
+                        | ast.expr_context()
+                        | ast.keyword()
+                    ):
+                        pass
+                    case (
+                        ast.FunctionDef()
+                        | ast.Return()
+                        | ast.arguments()
+                        | ast.arg()
+                        | ast.BoolOp()
+                        | ast.JoinedStr()
+                        | ast.FormattedValue()
+                        | ast.boolop()
+                    ) if not registration_uses:
+                        pass
+                    case _:
+                        return False
     return True
 
 
@@ -1091,7 +1198,7 @@ def exact_description_edit(
     if (
         not _same_value(new.value, action.description)
         or not _identical_substitution(before, after, module, new, old)
-        or not _declarative_registration_uses(source)
+        or not _safe_source(source, registration_uses=True, namespace_independence=False)
     ):
         return None
     return {
@@ -1143,152 +1250,6 @@ def _single_use(
                     return None
                 uses.append(node)
     return uses[0] if len(uses) == 1 else None
-
-
-def _namespace_independent(source: _SourceRestorations) -> bool:
-    """Admit a closed subset without dynamic namespace access in any compared file."""
-    # Exact substitution establishes the same syntax in the base, apart from
-    # the fresh binding. Only admit capabilities from inspected local sources
-    # or the declarative API, and never arbitrary attribute/call expressions.
-    snapshot = source.after
-    external = {f"analint.{name}" for name in analint.__all__ if not name.startswith("_")}
-    external.update({"analint.models.action.Action", "enum.Enum", "enum.StrEnum"})
-    bases = {"analint.Entity", "analint.Event", "enum.Enum", "enum.StrEnum"}
-    scalars = {"bool", "int", "float", "str"}
-    modules = {"analint", "enum", *snapshot.module_nodes}
-    local = snapshot.definitions
-    imports_allowed = external | modules | local.keys() | {"__future__.annotations"}
-    calls = (
-        external
-        | scalars
-        | {
-            key
-            for key, decl in local.items()
-            if isinstance(decl.node, (ast.ClassDef, ast.FunctionDef))
-        }
-    )
-    fields = {
-        key: {name for stmt in decl.node.body for name in _declared_names(stmt)}
-        for key, decl in local.items()
-        if isinstance(decl.node, ast.ClassDef)
-    }
-    fields["analint.Expect"] = {"PASS", "FAIL"}
-    imports_by_file = {key.rpartition(":")[0]: decl.imports for key, decl in local.items()}
-    for file, tree in snapshot.module_nodes.items():
-        imports = snapshot.external_imports[file] | imports_by_file.get(file, {})
-        counts = source.writes[1][file]
-        names = set(counts) | scalars
-        # A read before a local definition could otherwise fall through to a builtin.
-        if any(count != 1 for count in counts.values()) or counts.keys() & vars(builtins).keys():
-            return False
-
-        def origin(node: ast.expr, file: str = file, imports: dict[str, str] = imports) -> str:
-            name, dot, member = _dotted_name(node).partition(".")
-            target = imports.get(name, name if name in scalars else f"{file}:{name}")
-            if not dot:
-                return target
-            if target in modules:
-                return (
-                    f"{target}:{member}"
-                    if target in snapshot.module_nodes
-                    else f"{target}.{member}"
-                )
-            return ""
-
-        for stmt in tree.body:
-            locals_ = set()
-            match stmt:
-                case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
-                    if any(
-                        a.name.startswith("__")
-                        or (a.asname or a.name).startswith("__")
-                        or imports.get(a.asname or a.name) not in imports_allowed
-                        for a in aliases
-                    ):
-                        return False
-                    continue
-                case ast.ClassDef(name=name, bases=[base]) if (
-                    origin(base) in bases
-                    and not stmt.decorator_list
-                    and not stmt.keywords
-                    and not stmt.type_params
-                    and not name.startswith("__")
-                ):
-                    locals_ = fields[f"{file}:{name}"]
-                    if not all(
-                        isinstance(s, (ast.Assign, ast.AnnAssign, ast.Pass)) for s in stmt.body
-                    ):
-                        return False
-                    if any(n.startswith("_") for n in locals_):
-                        return False
-                case ast.FunctionDef(name=name, body=[ast.Return()]) if (
-                    not stmt.decorator_list and not stmt.type_params and not name.startswith("__")
-                ):
-                    locals_ = {n.arg for n in ast.walk(stmt.args) if isinstance(n, ast.arg)}
-                    # Defaults and annotations are evaluated outside the helper's parameters.
-                    if any(
-                        isinstance(n, ast.Name) and n.id not in names
-                        for expr in (stmt.args, stmt.returns)
-                        if expr is not None
-                        for n in ast.walk(expr)
-                    ):
-                        return False
-                case ast.Assign() | ast.AnnAssign() | ast.Expr(value=ast.Constant()) | ast.Pass():
-                    pass
-                case _:
-                    return False
-            if locals_ & names or any(n.startswith("__") for n in locals_):
-                return False
-            visible = names | locals_ if isinstance(stmt, ast.FunctionDef) else names
-            for node in ast.walk(stmt):
-                match node:
-                    case ast.Name(id=name, ctx=ctx) if not name.startswith("__") and (
-                        name in visible or (isinstance(ctx, ast.Store) and name in locals_)
-                    ):
-                        pass
-                    case ast.Attribute(value=value, attr=attr) if not attr.startswith("_") and (
-                        origin(node) in external | local.keys()
-                        or attr in fields.get(origin(value), ())
-                    ):
-                        pass
-                    case ast.Call(func=func) if origin(func) in calls:
-                        pass
-                    case (
-                        ast.Assign(targets=[ast.Name()])
-                        | ast.AnnAssign(target=ast.Name(), annotation=ast.Name() | ast.Attribute())
-                    ):
-                        pass
-                    case (
-                        ast.ClassDef()
-                        | ast.FunctionDef()
-                        | ast.Return()
-                        | ast.arguments()
-                        | ast.arg()
-                        | ast.Expr()
-                        | ast.Pass()
-                        | ast.Constant()
-                        | ast.List()
-                        | ast.Tuple()
-                        | ast.Dict()
-                        | ast.Set()
-                        | ast.Compare()
-                        | ast.BinOp()
-                        | ast.UnaryOp()
-                        | ast.IfExp()
-                        | ast.BoolOp()
-                        | ast.JoinedStr()
-                        | ast.FormattedValue()
-                        | ast.operator()
-                        | ast.cmpop()
-                        | ast.unaryop()
-                        | ast.boolop()
-                        | ast.expr_context()
-                        | ast.keyword()
-                    ):
-                        pass
-                    case _:
-                        return False
-    return True
 
 
 def _explicit_members(call: ast.Call, field: str) -> list[ast.Name]:
@@ -1382,11 +1343,10 @@ def _scenario_addition_proof(
         copies[id(current)] = previous
     if any(k.rpartition(":")[0] != module for k in (*review["added"], *changed)):
         return None
-    if not _declarative_registration_uses(source) or not _namespace_independent(source):
+    if not _safe_source(source, registration_uses=True, namespace_independence=True):
         return None
     for snapshot in (before, after):
-        registrations = _composed_membership(snapshot, {**_MEMBERSHIP_KINDS, "actions": {"Action"}})
-        if registrations is None or any(reg.opaque for reg in registrations.values()):
+        if _explicit_membership(snapshot, all_members=True) is None:
             return None
     roots = [
         key
@@ -1629,7 +1589,7 @@ def exact_name_extraction(
         or not _identical_substitution(
             before, after, module, use, assignment.value, assignment=assignment
         )
-        or not _namespace_independent(source)
+        or not _safe_source(source, registration_uses=False, namespace_independence=True)
     ):
         return None
     try:

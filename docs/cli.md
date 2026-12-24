@@ -792,6 +792,18 @@ This proof can close the review with or without Z3. The library and both JSON
 formats report the action, occurrence and reason in `resolved_guard_rewrite`
 and retain the original evidence.
 
+Review can also close when one fresh module-level name extracts a simple
+singleton-field guard from an explicit `Action.pre` list or an integer literal
+from a direct `Set`, `Add` or `Subtract` operand. The assignment must appear
+immediately before the registered action and have exactly one use. Substituting
+its expression back and removing the assignment must reproduce the complete
+base module syntax, and all other compared sources must agree. Bindings and
+the loaded occurrence must match, with explicit registration and no supplemental
+source uncertainty. The current validation must pass and complete. This identity
+proof needs no solver or deletion coverage, and existing missed deletions remain
+visible. Terminal and both JSON formats report the extraction, with the original
+source evidence retained in `resolved_name_extraction`.
+
 Other business rule changes, changes to checks or registration, and additional
 syntax edits keep the review open even when current checks pass.
 

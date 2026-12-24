@@ -167,7 +167,12 @@ def review_changes(
     base: str, path: Path, spec: Spec, modules: list[ModuleType]
 ) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[str, dict[int, Trial]], dict | None]:
     """Keep the source inventory and registered-action scope on the same revision pair."""
-    from analint.guard_restorations import equivalent_guard_rewrite, prepare_restorations
+    from analint.guard_restorations import (
+        _SourceRestorations,
+        equivalent_guard_rewrite,
+        exact_name_extraction,
+        prepare_restorations,
+    )
 
     loaded_files = [
         Path(filename).absolute()
@@ -218,23 +223,21 @@ def review_changes(
         "source_edits": "Source edits may affect behavior outside the static inventory.",
     }
     report["open_reasons"] = {key: reason for key, reason in reasons.items() if report[key]}
-    restorations, trials = prepare_restorations(
-        root, before, after, spec, modules, report["changed_action_rules"]
-    )
+    source = _SourceRestorations(root, before, after, spec, modules)
+    restorations, trials = prepare_restorations(source, report["changed_action_rules"])
     report.update(restorations)
     rewrite = None
     compared_files = {root / name for name in after.module_syntax}
     # Review extra loaded sources without widening the static rewrite proof.
-    if (
-        trials["pre"]
-        and not (before.supplemented or after.supplemented)
-        and all(
-            (filename := vars(module).get("__file__"))
-            and Path(filename).resolve() in compared_files
-            for module in modules
-        )
+    if not (before.supplemented or after.supplemented) and all(
+        (filename := vars(module).get("__file__")) and Path(filename).resolve() in compared_files
+        for module in modules
     ):
-        rewrite = equivalent_guard_rewrite(before, after, report, sorted(concrete), trials["pre"])
+        rewrite = exact_name_extraction(source, report, sorted(concrete))
+        if rewrite is None and trials["pre"]:
+            rewrite = equivalent_guard_rewrite(
+                before, after, report, sorted(concrete), trials["pre"]
+            )
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite
 
 

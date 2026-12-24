@@ -587,7 +587,15 @@ def _print_restoration_comparison(review: dict) -> None:
 
 def _print_change_review(review: dict) -> None:
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
-    if rewrite := review.get("resolved_guard_rewrite"):
+    if extraction := review.get("resolved_name_extraction"):
+        console.print(
+            f"  Exact name extraction for {extraction['action_id']} "
+            f"{extraction['component']}[{extraction['index']}]. "
+            f"{extraction['before']['expression']} → {extraction['after']['expression']}. "
+            f"{extraction['reason']}",
+            markup=False,
+        )
+    elif rewrite := review.get("resolved_guard_rewrite"):
         row = review["guard_restorations"]["rows"][rewrite["restoration_row_index"]]
         console.print(
             f"  Equivalent guard rewrite for {rewrite['action_id']} pre[{rewrite['index']}]. "

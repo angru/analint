@@ -106,11 +106,26 @@ def finish_restoration_comparison(review: dict) -> None:
     }
 
 
-def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
-    """Discharge only the reasons covered by the prepared identity proof and completed review."""
+def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
+    if "definition" in rewrite:
+        if review["example_trials"]["status"] != "completed":
+            return None
+        return {
+            **review,
+            "open_reasons": {},
+            "resolved_name_extraction": {
+                **rewrite,
+                "reason": "Expanding the fresh name reproduces the previous module exactly.",
+            },
+        }
+    return resolve_guard_rewrite(review, rewrite)
+
+
+def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
+    """Discharge only the reasons covered by the prepared identity proof and completed review."""
     action_id = rewrite["action_id"]
     occurrence = _occurrence(rewrite)
     if not any(

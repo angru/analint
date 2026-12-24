@@ -128,6 +128,7 @@ class RunBudget:
             from analint.deletion_comparison import finish_deletion_comparison
             from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
             from analint.reporter.rule_deletions import report_rule_deletions
+            from analint.restoration_comparison import finish_restoration_comparison
 
             for name in ("example_trials", "property_trials"):
                 trials = result.change_review[name]
@@ -154,6 +155,7 @@ class RunBudget:
             for section in RESTORATION_SECTIONS.values():
                 finish_restorations(result.change_review[section])
             finish_deletion_comparison(result.change_review)
+            finish_restoration_comparison(result.change_review)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

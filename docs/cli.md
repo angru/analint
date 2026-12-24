@@ -741,6 +741,28 @@ equalities and unfinished work. Completed evidence survives deadline
 interruption. The raw inventory, review verdict and open reasons remain
 independent of the comparison. Standalone `mutate` retains its existing behavior.
 
+After deletion comparison, `change_review.restoration_comparison` classifies
+each guard or effect restoration marked `missed`. In the library and both JSON
+formats, each row's `component` (`pre` or `effect`) and zero-based `row_index`
+identify its evidence in `guard_restorations.rows` or `effect_restorations.rows`.
+Terminal output shows the action, rule location and decision.
+
+The optional Z3 solver compares the current action with one restored rule at a
+time, using the fields needed by either version and the same legal pre-state
+assumptions as deletion comparison. A decision describes legal input/output
+pairs. `current_only` or `restored_only` means only that version has an exclusive
+pair, `both_directions` means each version has an exclusive pair, and
+`same_transition` means the sets of pairs are equal. `never_accepted: true`
+identifies an impossible current action, including when both sets are empty.
+`unknown` gives a reason when the solver cannot decide. `pending` marks
+comparisons unfinished at the global deadline, and completed decisions remain
+visible. Comparisons share a time limit per concrete action.
+
+These comparisons cover individual accepted transitions. Reachability, joint
+changes, diagnostic differences, partial fixtures and revision-wide equivalence
+are outside their scope. The restoration evidence, open reasons and verdict
+are unchanged.
+
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when
 current checks pass. The static inventory has limited coverage of Python source

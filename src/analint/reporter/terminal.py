@@ -547,6 +547,36 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
         console.print(f"    {detail}", markup=False)
 
 
+def _print_restoration_comparison(review: dict) -> None:
+    from analint.guard_restorations import RESTORATION_SECTIONS
+
+    comparison = review["restoration_comparison"]
+    rows = comparison["rows"]
+    if not rows:
+        return
+    console.print(
+        f"  Missed restoration comparisons ({len(rows)}, {comparison['pending']} pending)"
+    )
+    for row in rows:
+        component = row["component"]
+        rule = review[RESTORATION_SECTIONS[component]]["rows"][row["row_index"]]
+        before = rule["before"]
+        location = f"{row['action_id']} {component}[{before['index']}]"
+        if path := before.get("path"):
+            location += f".{path}"
+        status = row["status"].replace("_", " ")
+        if row.get("never_accepted"):
+            status += ", current action never accepted"
+        if reason := row.get("reason"):
+            status += f" ({reason})"
+        source = rule.get("definition_key", rule["source"]["id"])
+        console.print(
+            f"    {location} ({source}, base line {before['line']}) — {status}",
+            markup=False,
+        )
+    console.print("    Directions refer to legal input/output pairs for one restoration at a time.")
+
+
 def _print_change_review(review: dict) -> None:
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
     if not review["open_reasons"]:
@@ -715,6 +745,7 @@ def _print_change_review(review: dict) -> None:
     )
     _print_restorations(review["guard_restorations"], "Guard", "pre")
     _print_restorations(review["effect_restorations"], "Effect", "effect")
+    _print_restoration_comparison(review)
     console.print("  See change_review in -f json for all review evidence.")
 
 

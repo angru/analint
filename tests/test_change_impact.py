@@ -90,6 +90,188 @@ def test_shared_change_flows_through_relative_aliases(spec):
     ]
 
 
+def test_field_rule_source_evidence(spec):
+    domain = spec / "domain.py"
+    source = """\
+import analint as model
+from analint import Entity as Record, Field as Rule, Lifecycle as Cycle
+from .limits import LIMIT as CAP
+from . import limits as settings
+
+class Ticket(Record):
+    count: int = Rule(0, gt=-1, le=CAP, values=settings.VALUES)
+    rate: int = Rule(0, ge=0, lt=6, saturate="low")
+    optional: int
+    phase: str = Cycle("open", {"open": ["hold", "done"]}, ["done"])
+    opaque: int = Rule(**options(1))
+    waiting: str = Cycle("open", transitions={**make_edges(1)})
+    obsolete: str = ""
+    forwarded: int = Rule(le=ALIAS)
+
+ALIAS = CAP
+class Notice(model.Event):
+    code: int = 0
+
+class Derived(Ticket):
+    inherited: int = 1
+
+START: int = 1
+OPTIONS = {"le": 2}
+class Local(Record):
+    amount: int = Rule(START, **OPTIONS)
+"""
+    domain.write_text(source)
+    # Keep the existing spec import closure, but avoid relying on runnable sources.
+    (spec / "actions.py").write_text("from .domain import Ticket\nstop = close = Ticket\n")
+    limits = spec / "limits.py"
+    limits.write_text("LIMIT = 2\nVALUES = [0, 1, 2]\n")
+    _git(spec, "add", ".")
+    _git(spec, "commit", "-m", "field rules", "--no-gpg-sign")
+    limits.write_text("LIMIT = 3\nVALUES = [0, 1, 2, 3]\n")
+    domain.write_text(
+        source.replace("gt=-1, ", "")
+        .replace('Rule(0, ge=0, lt=6, saturate="low")', "Rule(default=1, ge=-1, lt=7)")
+        .replace("optional: int", "optional: int | None = None")
+        .replace(
+            'Cycle("open", {"open": ["hold", "done"]}, ["done"])',
+            'Cycle("hold", {"open": ["done"], "hold": ["done"]}, [])',
+        )
+        .replace("options(1)", "options(2)")
+        .replace("make_edges(1)", "make_edges(2)")
+        .replace('obsolete: str = ""', 'replacement: str = "new"')
+        .replace("code: int = 0", "code: int = 1")
+        .replace("inherited: int = 1", "inherited: int = 2")
+        .replace("START: int = 1", "START: int = 2")
+        .replace('OPTIONS = {"le": 2}', 'OPTIONS = {"le": 3}')
+    )
+
+    def evidence(expression, line):
+        return {"expression": expression, "line": line}
+
+    def row(field, component, classification, before, after, *, cls="Ticket", **definitions):
+        return {
+            "key": f"book/domain.py:{cls}",
+            "field": field,
+            "component": component,
+            "classification": classification,
+            "before": before,
+            "after": after,
+            **definitions,
+        }
+
+    def definition(name, expression, line):
+        return {"key": f"book/limits.py:{name}", **evidence(expression, line)}
+
+    report = _cli(spec)
+    assert report["changed_field_rules"] == [
+        row(
+            "amount",
+            "unpacking",
+            "review",
+            evidence("OPTIONS", 26),
+            evidence("OPTIONS", 26),
+            cls="Local",
+            before_definition={"key": "book/domain.py:OPTIONS", **evidence("{'le': 2}", 24)},
+            after_definition={"key": "book/domain.py:OPTIONS", **evidence("{'le': 3}", 24)},
+        ),
+        row(
+            "amount",
+            "default",
+            "changed",
+            evidence("START", 26),
+            evidence("START", 26),
+            cls="Local",
+            before_definition={"key": "book/domain.py:START", **evidence("1", 23)},
+            after_definition={"key": "book/domain.py:START", **evidence("2", 23)},
+        ),
+        row("code", "default", "changed", evidence("0", 18), evidence("1", 18), cls="Notice"),
+        row("count", "gt", "removed", evidence("-1", 7), None),
+        row(
+            "count",
+            "le",
+            "changed",
+            evidence("CAP", 7),
+            evidence("CAP", 7),
+            before_definition=definition("LIMIT", "2", 1),
+            after_definition=definition("LIMIT", "3", 1),
+        ),
+        row(
+            "count",
+            "values",
+            "changed",
+            evidence("settings.VALUES", 7),
+            evidence("settings.VALUES", 7),
+            before_definition=definition("VALUES", "[0, 1, 2]", 2),
+            after_definition=definition("VALUES", "[0, 1, 2, 3]", 2),
+        ),
+        row("obsolete", "field", "removed", evidence("obsolete: str = ''", 13), None),
+        row(
+            "opaque",
+            "default",
+            "review",
+            evidence("Rule(**options(1))", 11),
+            evidence("Rule(**options(2))", 11),
+        ),
+        row("optional", "annotation", "changed", evidence("int", 9), evidence("int | None", 9)),
+        row("optional", "default", "added", None, evidence("None", 9)),
+        row("phase", "initial", "changed", evidence("'open'", 10), evidence("'hold'", 10)),
+        row("phase", "terminal", "removed", evidence("'done'", 10), None),
+        row("phase", "transitions", "added", None, evidence("'hold' -> 'done'", 10)),
+        row("phase", "transitions", "removed", evidence("'open' -> 'hold'", 10), None),
+        row("rate", "default", "changed", evidence("0", 8), evidence("1", 8)),
+        row("rate", "ge", "changed", evidence("0", 8), evidence("-1", 8)),
+        row("rate", "lt", "changed", evidence("6", 8), evidence("7", 8)),
+        row("rate", "saturate", "removed", evidence("'low'", 8), None),
+        row("replacement", "field", "added", None, evidence("replacement: str = 'new'", 13)),
+        row(
+            "waiting",
+            "transitions",
+            "review",
+            evidence("{**make_edges(1)}", 12),
+            evidence("{**make_edges(2)}", 12),
+        ),
+    ]
+    assert "book/domain.py:Ticket" in report["changed"]
+    assert not (spec / "executed").exists()
+
+
+def test_field_inventory_ignores_equivalent_written_rules(spec):
+    domain = spec / "domain.py"
+    source = """\
+from analint import Entity, Field, Lifecycle
+
+EDGES = {"open": ["on hold", "done"], "on hold": ["cancelled"]}
+class Ticket(Entity):
+    count: int = Field(0, ge=0, le=3, description="old")
+    status: str = Lifecycle("open", EDGES, ["cancelled", "done"], "phase", "old")
+    unbound: int = Field(**options, description="old")
+"""
+    domain.write_text(source)
+    (spec / "actions.py").write_text("from .domain import Ticket\nstop = close = Ticket\n")
+    _git(spec, "commit", "-am", "field metadata", "--no-gpg-sign")
+    domain.write_text(
+        "# Formatting, metadata and collection order\n"
+        + source.replace(
+            '{"open": ["on hold", "done"], "on hold": ["cancelled"]}',
+            '{"on hold": ["cancelled"], "open": ["done", "on hold"]}',
+        )
+        .replace(
+            'Field(0, ge=0, le=3, description="old")',
+            'Field(le=3, default=0, ge=0, description="new")',
+        )
+        .replace(
+            'Lifecycle("open", EDGES, ["cancelled", "done"], "phase", "old")',
+            'Lifecycle(terminal=["done", "cancelled"], initial="open", '
+            'transitions=EDGES, id="phase", description="new")',
+        )
+        .replace('Field(**options, description="old")', 'Field(description="new", **options)')
+    )
+    report = _cli(spec)
+    assert report["changed_field_rules"] == []
+    assert report["changed"] == ["book/domain.py:EDGES", "book/domain.py:Ticket"]
+    assert not (spec / "executed").exists()
+
+
 def test_unpacked_records_propagate_changes_to_both_consumers(spec):
     domain = spec / "domain.py"
     domain.write_text(

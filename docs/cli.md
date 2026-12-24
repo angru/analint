@@ -484,7 +484,9 @@ The `change_review` section in full and compact JSON contains the [impact](#impa
 inventory, changed source modules and `open_reasons`. Both firing-note groups
 are retained. Full review also focuses newly explicit current action registrations
 by their loaded declaration identity, including their concrete parameter bindings.
-The terminal previews the affected rules, checks, registrations and declarations.
+The terminal previews the affected action and field rules, checks, registrations
+and declarations. Field edits keep their own review reason even when action
+rules change in the same comparison.
 
 `change_review.action_execution` lists one row per concrete
 `never_fired_scope.actions` ID, including individual parameter bindings,
@@ -1480,6 +1482,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
 | `changed_action_rules` | Added, removed or edited action declarations, business guards, effects, emissions, parameters and binding filters. |
+| `changed_field_rules` | Field additions and removals, annotation and default edits, constraints, and inline lifecycle edits. |
 | `action_membership_review` | Actions added to or removed from explicit Spec and imported Contract membership, and opaque registrations needing review. |
 | `check_dependency_review` | Review candidates for edits to named values retained in the checked components of matched declarations, including chains of value definitions. |
 | `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
@@ -1604,6 +1607,29 @@ constructor spellings are ignored. Changes confined to shared definitions or
 registration are outside this inventory, as are actions produced by tuple
 unpacking, loops or factories in both revisions. The rows provide source
 evidence and cannot prove registration, reachability or semantic weakening.
+
+`changed_field_rules` compares directly annotated fields of top-level classes
+that directly inherit from an explicitly imported Analint `Entity` or `Event`.
+It resolves explicit import aliases for these bases and for inline `Field`
+and `Lifecycle` calls. Each row gives the owning declaration `key`, `field`,
+`component`, `classification`, and rendered `before` and `after` evidence
+with source lines. A missing side has null evidence, distinct from an explicit
+`None` expression.
+
+The inventory covers annotations, inline defaults, the `Field` bounds
+(`ge`, `gt`, `le`, `lt`), `values` and `saturate`, and lifecycle
+`initial`, `transitions` and `terminal`. Literal lifecycle collections yield
+individual added or removed edges and terminal members. Reordering those
+members or edges, changing descriptions, and switching between equivalent
+positional and keyword forms produce no field rows. Changes to opaque
+expressions or unpacked calls receive `review` with their source expressions.
+If a retained argument refers directly to a changed module-level literal
+assignment, in the same module or through an explicit local import,
+`before_definition` and `after_definition` show its key, value and line.
+The comparison follows one hop and uses names and enum member spellings as
+written. It does not evaluate helpers, generated fields, inheritance chains,
+runtime mutations or arbitrary Python. Generic declaration and source notices
+still apply, and these rows alone cannot establish that behavior changed.
 
 `check_dependency_review` supplements this inventory for named declarations
 of the same constructor kind present in both revisions, using the same

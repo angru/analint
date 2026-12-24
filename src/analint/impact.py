@@ -537,8 +537,9 @@ def _check_call(snapshot: _Snapshot, key: str) -> _Constructor | None:
     )
 
 
-def _positional_prefix(call: ast.Call, kind: str) -> tuple[dict[str, ast.expr], list[ast.expr]]:
-    positional = _CHECK_POSITIONAL[kind]
+def _positional_prefix(
+    call: ast.Call, positional: Sequence[str]
+) -> tuple[dict[str, ast.expr], list[ast.expr]]:
     bound = {}
     for index, arg in enumerate(call.args):
         if index >= len(positional) or isinstance(arg, ast.Starred):
@@ -550,7 +551,7 @@ def _positional_prefix(call: ast.Call, kind: str) -> tuple[dict[str, ast.expr], 
 def _check_arguments(constructor: _Constructor) -> dict[str, ast.expr] | None:
     """Bind the directly written arguments, leaving dynamic unpacking opaque."""
     kind, call = constructor.kind, constructor.call
-    result, remaining = _positional_prefix(call, kind)
+    result, remaining = _positional_prefix(call, _CHECK_POSITIONAL[kind])
     if remaining:
         return None
     for kw in call.keywords:
@@ -596,10 +597,16 @@ def _opaque_signature(
             ],
         )
     # Compare known arguments by name, but keep the order of opaque unpackings.
-    bound, remaining = _positional_prefix(call, kind)
     metadata = _MODEL_OTHER_FIELDS.get(kind, {"id", "label"}).union(compared)
     if kind == "Invariant":
         metadata.update(("description", "tags"))
+    return _call_signature(call, _CHECK_POSITIONAL[kind], metadata)
+
+
+def _call_signature(
+    call: ast.Call, parameters: Sequence[str], metadata: set[str]
+) -> tuple[list[str], list[str]]:
+    bound, remaining = _positional_prefix(call, parameters)
     # Moving a positional argument across *args can change the unpacked binding.
     if remaining:
         positional = ["" if name in metadata else _syntax(value) for name, value in bound.items()]
@@ -899,7 +906,7 @@ def _check_identity(
     # A leading positional ID is still known when a later argument is opaque.
     id_arguments = arguments or {}
     if arguments is None and kind not in ("Scenario", "Flow"):
-        id_arguments, _ = _positional_prefix(call, kind)
+        id_arguments, _ = _positional_prefix(call, _CHECK_POSITIONAL[kind])
     literal_id = next(
         (kw.value for kw in call.keywords if kw.arg == "id"),
         id_arguments.get("id"),
@@ -1305,14 +1312,16 @@ _VALUE_CALLS = {
 _DYNAMIC_EXPRESSIONS = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
-def _imported_dsl_name(snapshot: _Snapshot, owner: str, func: ast.expr) -> str:
+def _imported_dsl_name(
+    snapshot: _Snapshot, owner: str, func: ast.expr, *, explicit: bool = False
+) -> str:
     spelling = ast.unparse(func)
     external = snapshot.external_imports[owner.rpartition(":")[0]]
     for alias, source in external.items():
         if spelling == alias or spelling.startswith(alias + "."):
             qualified = source + spelling[len(alias) :]
             return qualified.rpartition(".")[2] if qualified.startswith("analint.") else ""
-    return _dsl_name(func)
+    return "" if explicit else _dsl_name(func)
 
 
 def _value_call(snapshot: _Snapshot, owner: str, func: ast.expr) -> bool:
@@ -1342,6 +1351,275 @@ def _dependency_value(snapshot: _Snapshot, key: str) -> ast.expr | None:
     if any(isinstance(child, _DYNAMIC_EXPRESSIONS) for child in ast.walk(value)):
         return None
     return value
+
+
+_FIELD_PARAMETERS = {
+    "Field": ("default",),
+    "Lifecycle": (
+        "initial",
+        "transitions",
+        "terminal",
+        "id",
+        "description",
+        "_entity_cls",
+        "_field_name",
+    ),
+}
+_FIELD_COMPONENTS = {
+    "Field": {"default", "ge", "gt", "le", "lt", "values", "saturate"},
+    "Lifecycle": {"initial", "transitions", "terminal"},
+}
+
+
+def _declared_fields(snapshot: _Snapshot, key: str) -> dict[str, ast.AnnAssign]:
+    definition = snapshot.definitions.get(key)
+    if definition is None or not isinstance(definition.node, ast.ClassDef):
+        return {}
+    cls = definition.node
+    if not any(
+        _imported_dsl_name(snapshot, key, base, explicit=True) in {"Entity", "Event"}
+        for base in cls.bases
+    ):
+        return {}
+    return {
+        stmt.target.id: stmt
+        for stmt in cls.body
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.simple
+    }
+
+
+def _field_components(
+    snapshot: _Snapshot, key: str, value: ast.expr | None
+) -> tuple[dict[str, ast.expr], tuple | None]:
+    if value is None:
+        return {}, None
+    if isinstance(value, ast.Call):
+        kind = _imported_dsl_name(snapshot, key, value.func, explicit=True)
+        if kind in _FIELD_PARAMETERS:
+            positional = _FIELD_PARAMETERS[kind]
+            components = _FIELD_COMPONENTS[kind]
+            bound, remaining = _positional_prefix(value, positional)
+            allowed = components | set(positional) | {"description"}
+            opaque = bool(remaining)
+            for kw in value.keywords:
+                if kw.arg is None or kw.arg in bound or kw.arg not in allowed:
+                    opaque = True
+                else:
+                    bound[kw.arg] = kw.value
+            known = {name: expr for name, expr in bound.items() if name in components}
+            # Unpacking can supply any component. Keep the whole call as evidence.
+            signature = _call_signature(value, positional, allowed - components) if opaque else None
+            return known, (kind, signature) if signature is not None else None
+    return {"default": value}, None
+
+
+def _field_literal(node: ast.expr, *, symbols: bool = False) -> bool:
+    match node:
+        case ast.Constant():
+            return True
+        case ast.UnaryOp(op=ast.UAdd() | ast.USub(), operand=ast.Constant(value=value)):
+            return type(value) in (int, float, complex)
+        case ast.List(elts=items) | ast.Tuple(elts=items) | ast.Set(elts=items):
+            return all(_field_literal(item, symbols=symbols) for item in items)
+        case ast.Dict(keys=keys, values=values):
+            return all(
+                key is not None and _field_literal(key, symbols=symbols) for key in keys
+            ) and all(_field_literal(value, symbols=symbols) for value in values)
+        case _:
+            return symbols and _simple_read(node)
+
+
+def _field_definition(
+    snapshot: _Snapshot, owner: str, node: ast.expr
+) -> tuple[str, ast.expr] | None:
+    target = _registration_target(snapshot, owner, node)
+    if target is None or target not in snapshot.definitions:
+        return None
+    if (value := _dependency_value(snapshot, target)) is not None and _field_literal(
+        value, symbols=isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict))
+    ):
+        return target, value
+    return None
+
+
+def _lifecycle_members(node: ast.expr | None, component: str) -> dict[str, dict] | None:
+    if node is None:
+        return {}
+    groups: list[tuple[ast.expr | None, ast.expr]]
+    if component == "terminal":
+        groups = [(None, node)]
+    elif isinstance(node, ast.Dict):
+        groups = list(zip(node.keys, node.values, strict=True))
+    else:
+        return None
+    members = {}
+    sources = set()
+    for source, targets in groups:
+        prefix = ""
+        if component == "transitions":
+            if source is None or (key := _lifecycle_atom_key(source)) is None:
+                return None
+            # Duplicate mapping keys make an edge comparison ambiguous.
+            if key in sources:
+                return None
+            sources.add(key)
+            prefix = f"{ast.unparse(source)} -> "
+        if not isinstance(targets, (ast.List, ast.Tuple, ast.Set)):
+            return None
+        for target in targets.elts:
+            if _lifecycle_atom_key(target) is None:
+                return None
+            expression = prefix + ast.unparse(target)
+            members.setdefault(expression, {"expression": expression, "line": target.lineno})
+    return members
+
+
+def _lifecycle_atom_key(node: ast.expr) -> tuple | None:
+    if _simple_read(node):
+        return "symbol", ast.unparse(node)
+    if isinstance(node, ast.Tuple):
+        items = tuple(_lifecycle_atom_key(item) for item in node.elts)
+        return ("tuple", items) if None not in items else None
+    if isinstance(node, (ast.Constant, ast.UnaryOp)) and _field_literal(node):
+        return "literal", ast.literal_eval(node)
+    return None
+
+
+def _field_unpackings(node: ast.expr | None) -> list[ast.Starred | ast.keyword]:
+    if not isinstance(node, ast.Call):
+        return []
+    return [
+        *(arg for arg in node.args if isinstance(arg, ast.Starred)),
+        *(kw for kw in node.keywords if kw.arg is None),
+    ]
+
+
+def _field_value_changes(
+    before: _Snapshot,
+    after: _Snapshot,
+    owner: str,
+    component: str,
+    old: ast.expr | None,
+    new: ast.expr | None,
+) -> Iterator[dict]:
+    definitions = {}
+    previous, current = old, new
+    if _syntax(old) == _syntax(new):
+        if old is None or new is None:
+            return
+        old_def = _field_definition(before, owner, old)
+        new_def = _field_definition(after, owner, new)
+        if old_def is None or new_def is None:
+            return
+        old_key, previous = old_def
+        new_key, current = new_def
+        if _syntax(previous) == _syntax(current):
+            return
+        definitions = {
+            "before_definition": {"key": old_key, **(_evidence(previous) or {})},
+            "after_definition": {"key": new_key, **(_evidence(current) or {})},
+        }
+
+    if component in {"transitions", "terminal"}:
+        old_members = _lifecycle_members(previous, component)
+        new_members = _lifecycle_members(current, component)
+        if old_members is not None and new_members is not None:
+            for item in sorted(old_members.keys() ^ new_members.keys()):
+                yield {
+                    "classification": "added" if item in new_members else "removed",
+                    "before": old_members.get(item),
+                    "after": new_members.get(item),
+                    **definitions,
+                }
+            return
+        classification = "review"
+    elif component != "unpacking" and all(
+        node is None or _field_literal(node) for node in (previous, current)
+    ):
+        classification = "added" if old is None else "removed" if new is None else "changed"
+    else:
+        classification = "review"
+    yield {
+        "classification": classification,
+        "before": _evidence(old),
+        "after": _evidence(new),
+        **definitions,
+    }
+
+
+def _changed_field_rules(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    rows = []
+    for key in sorted(before.definitions.keys() | after.definitions.keys()):
+        previous, current = _declared_fields(before, key), _declared_fields(after, key)
+        for name in sorted(previous.keys() | current.keys()):
+            old, new = previous.get(name), current.get(name)
+            identity = {"key": key, "field": name}
+            if old is None or new is None:
+                rows.append(
+                    {
+                        **identity,
+                        "component": "field",
+                        "classification": "added" if old is None else "removed",
+                        "before": _evidence(old),
+                        "after": _evidence(new),
+                    }
+                )
+                continue
+            if _syntax(old.annotation) != _syntax(new.annotation):
+                rows.append(
+                    {
+                        **identity,
+                        "component": "annotation",
+                        "classification": "changed",
+                        "before": _evidence(old.annotation),
+                        "after": _evidence(new.annotation),
+                    }
+                )
+            old_args, old_opaque = _field_components(before, key, old.value)
+            new_args, new_opaque = _field_components(after, key, new.value)
+            components = old_args.keys() | new_args.keys()
+            if old_opaque is not None or new_opaque is not None:
+                if old_opaque != new_opaque:
+                    rows.append(
+                        {
+                            **identity,
+                            "component": "default",
+                            "classification": "review",
+                            "before": _evidence(old.value),
+                            "after": _evidence(new.value),
+                        }
+                    )
+                # The whole-call row accounts for written edits. Retained
+                # argument references can also acquire new definitions.
+                components = {
+                    component
+                    for component in old_args.keys() & new_args.keys()
+                    if _syntax(old_args[component]) == _syntax(new_args[component])
+                }
+                if old_opaque is not None and new_opaque is not None:
+                    for a, b in zip(
+                        _field_unpackings(old.value), _field_unpackings(new.value), strict=False
+                    ):
+                        if _syntax(a) == _syntax(b):
+                            rows.extend(
+                                {**identity, "component": "unpacking", **change}
+                                for change in _field_value_changes(
+                                    before, after, key, "unpacking", a.value, b.value
+                                )
+                            )
+            for component in sorted(components):
+                rows.extend(
+                    {**identity, "component": component, **change}
+                    for change in _field_value_changes(
+                        before,
+                        after,
+                        key,
+                        component,
+                        old_args.get(component),
+                        new_args.get(component),
+                    )
+                )
+    return rows
 
 
 def _direct_check_reads(
@@ -1617,7 +1895,7 @@ def _registered_members(registrations: dict[tuple[str, str], _Registration]) -> 
 
 def _membership_id(key: str, constructor: _Constructor) -> str | None:
     call = constructor.call
-    arguments, remaining = _positional_prefix(call, constructor.kind)
+    arguments, remaining = _positional_prefix(call, _CHECK_POSITIONAL[constructor.kind])
     value = next((kw.value for kw in call.keywords if kw.arg == "id"), arguments.get("id"))
     if value is None and (remaining or any(kw.arg is None for kw in call.keywords)):
         return None
@@ -2124,6 +2402,8 @@ def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snaps
             " including unregistered declarations. Shared-definition-only and registration changes"
             " are outside this inventory, as are actions generated by unpacking, loops or factories"
             " in both revisions. The evidence cannot prove registration, reachability or weakening.",
+            "Field rule changes cover direct fields of top-level Entity and Event subclasses."
+            " They follow retained references to literal definitions for one hop only.",
             "Membership review covers one explicit Spec and its directly imported Contracts.",
             "Check dependency review follows retained chains of simple module-level values."
             " Generated expressions, model declarations and opaque unpackings remain outside its scope.",
@@ -2135,6 +2415,7 @@ def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snaps
         "statement_review": _statement_changes(before.statements, after.statements),
         "changed_checks": changed_checks(before, after),
         "changed_action_rules": changed_action_rules(before, after),
+        "changed_field_rules": _changed_field_rules(before, after),
         "check_dependency_review": _check_dependency_review(before, after),
         "membership_review": _membership_review(before, after),
         "action_membership_review": _membership_review(before, after, actions=True),

@@ -367,8 +367,78 @@ def test_field_edit_has_independent_review_evidence(tmp_path, source):
     assert "spec.py:Approval" in review["changed"]
     assert bool(review["changed_action_rules"]) == (source == NO_GUARD)
     assert review["open_reasons"]["changed"]
+    assert review["open_reasons"]["changed_field_rules"]
+    assert review["changed_field_rules"] == [
+        {
+            "key": "spec.py:Approval",
+            "field": "eligible",
+            "component": "default",
+            "classification": "changed",
+            "before": {"expression": "False", "line": 5},
+            "after": {"expression": "True", "line": 5},
+        }
+    ]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "spec.py:Approval (no direct rule or check inventory row)" in terminal
+    assert "spec.py:Approval.eligible default: changed before: False after: True" in terminal
+
+
+def test_full_review_keeps_bound_and_terminal_changes_open(tmp_path):
+    source = """\
+from analint import Action, Entity, Field, Lifecycle, Reachable, Scenario, Set, Spec
+
+class Ticket(Entity):
+    status: str = Lifecycle("open", {"open": ["closed"]}, ["closed"])
+    attempts: int = Field(0, ge=0, le=1)
+    approved: bool = False
+
+close = Action(pre=[Ticket.status == "open"], effect=[Set(Ticket.status, "closed")])
+approve = Action(pre=[Ticket.approved == False], effect=[Set(Ticket.approved, True)])
+example = Scenario(action=approve, given=[Ticket()], then=[Ticket.approved == True])
+goal = Reachable(Ticket.approved == True)
+spec = Spec(id="ticket", name="Ticket", actions=[close, approve], scenarios=[example], queries=[goal])
+"""
+    path, _ = baseline(tmp_path, source)
+    # The existing open-ticket example still passes. Approval can now also
+    # follow close, a sequence that the example does not exercise.
+    path.write_text(
+        source.replace('}, ["closed"])', "}, [])")
+        .replace("le=1", "le=2")
+        .replace("pre=[Ticket.approved == False], ", "")
+    )
+    plain = json.loads(check(path, "-f", "json"))
+    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert plain["verdict"] == focused["verdict"] == "PASS"
+    args = ("--base", "HEAD", "--full", "-f", "json")
+    report = json.loads(check(path, *args, code=4))
+    compact = json.loads(check(path, *args, "--compact", code=4))
+    assert report["verdict"] == compact["verdict"] == "INCONCLUSIVE"
+    review = report["change_review"]
+    assert review["open_reasons"]["changed_field_rules"]
+    assert review["changed_action_rules"]
+    assert review["changed_field_rules"] == [
+        {
+            "key": "spec.py:Ticket",
+            "field": "attempts",
+            "component": "le",
+            "classification": "changed",
+            "before": {"expression": "1", "line": 5},
+            "after": {"expression": "2", "line": 5},
+        },
+        {
+            "key": "spec.py:Ticket",
+            "field": "status",
+            "component": "terminal",
+            "classification": "removed",
+            "before": {"expression": "'closed'", "line": 4},
+            "after": None,
+        },
+    ]
+    assert (
+        compact["change_review"]["changed_field_rules"]
+        == impact("HEAD", path)["changed_field_rules"]
+        == review["changed_field_rules"]
+    )
 
 
 @pytest.mark.parametrize("source", [MODEL, "# Comment\n\n" + MODEL.replace("pre=[", "pre = [")])

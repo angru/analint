@@ -194,6 +194,7 @@ def review_changes(
     )
     reasons = {
         "changed_action_rules": "Business rule changes need coverage review.",
+        "changed_field_rules": "Field rule changes need coverage review.",
         "action_membership_review": "Action registration changes need review.",
         "changed_checks": "Changed checks or exploration inputs need review.",
         "check_dependency_review": "Changes to check dependencies need review.",

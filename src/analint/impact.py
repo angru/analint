@@ -244,12 +244,18 @@ class _Snapshot:
     external_imports: dict[str, dict[str, str]] = field(default_factory=dict)
     module_syntax: dict[str, str] = field(default_factory=dict)
     module_nodes: dict[str, ast.Module] = field(default_factory=dict)
+    supplemented: bool = False
 
 
 def _snapshot(
-    root: Path, entry: Path, commit: str | None, *, track_source: bool = False
+    root: Path,
+    entry: Path,
+    commit: str | None,
+    *,
+    track_source: bool = False,
+    additional_entries: Sequence[Path] = (),
 ) -> _Snapshot:
-    """Follow local source imports and their package initializers below the spec entry."""
+    """Follow local source imports and package initializers from each entry."""
     directory = entry.parent
     blobs = {}
     if commit:
@@ -299,12 +305,22 @@ def _snapshot(
         return target
 
     pending = [entry]
+    supplemental = []
+    for module in additional_entries:
+        if exists(module):
+            supplemental.append(module)
+        elif commit is None:
+            raise ValueError(f"Missing loaded source {module} in working tree")
     seen = set()
     snapshot = _Snapshot()
     definitions = snapshot.definitions
     # Resolve after following imports, including uses in a different module.
     escaped: set[str] = set()
-    while pending:
+    while pending or supplemental:
+        if not pending:
+            # Keep the ordinary traversal independent in each revision.
+            pending, supplemental = supplemental, []
+            snapshot.supplemented = any(module not in seen for module in pending)
         module = pending.pop()
         if module in seen:
             continue
@@ -2361,7 +2377,11 @@ def _changes(before: dict[str, _Definition], after: dict[str, _Definition]) -> d
 
 
 def _source_pair(
-    base: str, path: Path, *, track_source: bool = False
+    base: str,
+    path: Path,
+    *,
+    track_source: bool = False,
+    additional_entries: Sequence[Path] = (),
 ) -> tuple[Path, Path, str, _Snapshot, _Snapshot]:
     entry = resolve_entry(path)
     root = Path(os.fsdecode(_git(entry.parent, "rev-parse", "--show-toplevel").rstrip(b"\n")))
@@ -2373,8 +2393,30 @@ def _source_pair(
         .decode()
         .strip()
     )
-    before = _snapshot(root, relative, commit, track_source=track_source)
-    after = _snapshot(root, relative, None, track_source=track_source)
+    local_entries = set()
+    environment_dirs = {".venv", "site-packages", "dist-packages"}
+    for file in additional_entries:
+        resolved = file.resolve()
+        if not (file.is_relative_to(entry.parent) or resolved.is_relative_to(entry.parent)):
+            continue
+        # A project-local environment can appear in the loader's module list.
+        if resolved.is_relative_to(root) and environment_dirs.intersection(
+            resolved.relative_to(root).parts
+        ):
+            continue
+        if file != resolved:
+            raise ValueError(f"Cannot inspect symbolic link {file}")
+        local = file.relative_to(root)
+        if local.suffix != ".py":
+            raise ValueError(f"Cannot compare loaded source {local}: expected a .py file")
+        local_entries.add(local)
+    supplemental = sorted(local_entries)
+    before = _snapshot(
+        root, relative, commit, track_source=track_source, additional_entries=supplemental
+    )
+    after = _snapshot(
+        root, relative, None, track_source=track_source, additional_entries=supplemental
+    )
     return root, relative, commit, before, after
 
 

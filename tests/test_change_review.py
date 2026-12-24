@@ -1,6 +1,7 @@
 """Full change checks combine the current verdict with source-only review."""
 
 import json
+import py_compile
 import signal
 import subprocess
 from uuid import uuid4
@@ -54,6 +55,165 @@ def check(path, *args, code=0):
     result = CliRunner().invoke(app, ["check", str(path), *args])
     assert result.exit_code == code, (result.output, result.exception)
     return result.output
+
+
+@pytest.mark.parametrize(
+    "historical_tripwire", ["", '\nraise RuntimeError("Historical source executed")\n']
+)
+def test_removed_guard_in_conditionally_loaded_module(tmp_path, historical_tripwire):
+    path, commit = baseline(
+        tmp_path,
+        "if True:\n    from .rules import spec\n",
+        package_files={
+            "__init__.py": "",
+            "rules.py": MODEL + historical_tripwire,
+        },
+    )
+    rules = path.with_name("rules.py")
+    rules.write_text(NO_GUARD)
+    key = f"{rules.relative_to(tmp_path)}:approve"
+    plain = json.loads(check(path, "-f", "json"))
+    assert plain["verdict"] == "PASS" and plain["passed"] is True
+    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert focused["never_fired_scope"] == {"base": commit, "actions": []}
+    assert impact("HEAD", path)["changed_action_rules"] == []
+
+    args = ("--base", "HEAD", "--full")
+    for compact in ((), ("--compact",)):
+        report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+        assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+        assert report["never_fired_scope"] == {"base": commit, "actions": ["approve"]}
+        review = report["change_review"]
+        (rule,) = review["changed_action_rules"]
+        assert (rule["key"], rule["id"], rule["component"], rule["classification"]) == (
+            key,
+            "approve",
+            "pre",
+            "removed",
+        )
+        assert rule["before"] == {"expression": "Approval.eligible", "line": 8, "index": 0}
+        assert rule["after"] is None
+        (restoration,) = review["guard_restorations"]["rows"]
+        assert restoration["action_id"] == "approve"
+        assert restoration["source"] == {"id": key, "line": 8}
+        assert restoration["before"] == rule["before"]
+        assert restoration["after"] is None and restoration["status"] == "missed"
+    terminal = " ".join(check(path, *args, code=4).split())
+    assert "approve pre: removed" in terminal and "INCONCLUSIVE" in terminal
+    restoration = terminal.split("Guard restorations", 1)[1]
+    assert key in restoration and "Approval.eligible" in restoration and "missed" in restoration
+
+
+def test_weakened_check_in_module_imported_by_function(tmp_path):
+    path, _ = baseline(
+        tmp_path,
+        "def load():\n    from .rules import spec\n    return spec\n\nspec = load()\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    rules = path.with_name("rules.py")
+    rules.write_text(MODEL.replace(", then=[Approval.approved == True]", ""))
+    plain = json.loads(check(path, "--strict", "-f", "json"))
+    assert plain["verdict"] == "PASS" and plain["scenarios"][0]["passed"]
+    args = ("--base", "HEAD", "--full", "--strict")
+    report = json.loads(check(path, *args, "-f", "json", code=4))
+    assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+    review = report["change_review"]
+    assert review["open_reasons"]["changed_checks"] and not review["changed_action_rules"]
+    (example,) = review["changed_checks"]
+    assert example["key"] == f"{rules.relative_to(tmp_path)}:example"
+    assert (example["id"], example["component"], example["classification"]) == (
+        "example",
+        "then",
+        "removed",
+    )
+    assert example["before"]["expression"] == "Approval.approved == True"
+    assert example["after"] is None
+    terminal = " ".join(check(path, *args, code=4).split())
+    assert "example then: removed" in terminal
+
+
+@pytest.mark.parametrize("edit", ["unchanged", "formatting", "unrelated"])
+def test_conditionally_loaded_module_keeps_review_closed_without_semantic_edits(tmp_path, edit):
+    path, _ = baseline(
+        tmp_path,
+        "try:\n    from .rules import spec\nexcept ImportError:\n    raise\n",
+        package_files={"__init__.py": "", "rules.py": MODEL, "unrelated.py": "unused = True\n"},
+    )
+    if edit == "formatting":
+        path.with_name("rules.py").write_text("# Comment\n" + MODEL.replace(" = ", "="))
+    elif edit == "unrelated":
+        path.with_name("unrelated.py").write_text("unused = False\n")
+
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json"))
+    assert report["verdict"] == "PASS" and report["passed"] is True
+    assert not report["change_review"]["open_reasons"]
+    assert not report["change_review"]["source_edits"]
+
+
+def test_missing_loaded_source_is_a_comparison_error(tmp_path):
+    path, _ = baseline(
+        tmp_path,
+        "if True:\n    from .rules import spec\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    check(path)  # Keep the already loaded modules in the in-process loader cache.
+    rules = path.with_name("rules.py")
+    rules.unlink()
+    error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
+    assert error["kind"] == "usage"
+    assert f"Missing loaded source {rules.relative_to(tmp_path)}" in error["error"]
+
+
+@pytest.mark.parametrize(
+    "install_dir", [".venv/lib/python3.14/site-packages", ".venv/lib", "site-packages", "dist-packages"]
+)
+def test_full_review_ignores_loaded_environment_modules(tmp_path, monkeypatch, install_dir):
+    package_name = f"installed_{uuid4().hex}"
+    path, _ = baseline(tmp_path, f"import {package_name}\n" + MODEL)
+    install = tmp_path / install_dir
+    package = install / package_name
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("from .constants import *\n")
+    (package / "constants.py").write_text("limit = 1\n")
+    monkeypatch.syspath_prepend(str(install))
+
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json"))
+    assert report["verdict"] == "PASS" and report["passed"] is True
+    assert not report["change_review"]["open_reasons"]
+    assert not report["change_review"]["source_edits"]
+
+
+def test_loaded_bytecode_without_python_source_is_a_comparison_error(tmp_path):
+    path, _ = baseline(
+        tmp_path,
+        "if True:\n    from .rules import spec\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    rules = path.with_name("rules.py")
+    bytecode = rules.with_suffix(".pyc")
+    py_compile.compile(str(rules), cfile=str(bytecode), doraise=True)
+    rules.unlink()
+
+    check(path)
+    error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
+    assert error["kind"] == "usage"
+    assert f"Cannot compare loaded source {bytecode.relative_to(tmp_path)}" in error["error"]
+
+
+def test_loaded_source_through_external_alias_is_a_comparison_error(tmp_path):
+    alias = f"linked_{uuid4().hex}"
+    path, _ = baseline(
+        tmp_path,
+        f"if True:\n    from {alias} import spec\n",
+        package_files={"__init__.py": "", "rules.py": MODEL},
+    )
+    (tmp_path / f"{alias}.py").symlink_to(path.with_name("rules.py"))
+
+    check(path)
+    error = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=2))
+    assert error["kind"] == "usage"
+    assert "Cannot inspect symbolic link" in error["error"]
+    assert error["error"].endswith(f"/{alias}.py")
 
 
 @pytest.mark.parametrize("rule_file", ["__init__.py", "rules.py"])
@@ -1942,6 +2102,7 @@ def test_identical_guard_rewrite_uses_exact_firing_and_preserves_strict(tmp_path
         "effect",
         "impossible",
         "import",
+        "conditional_import",
         "check",
         "named",
         "opaque",
@@ -1953,6 +2114,7 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
     monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
     monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
     source = COVERED_AGE_MODEL
+    files = None
     if gap == "refusal":
         source = source.replace("scenarios=[adult, child]", "scenarios=[adult]").replace(
             "child = Scenario(action=approve, given=[Person(age=15)], expected=Expect.FAIL)", ""
@@ -1982,7 +2144,10 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
         source = source.replace("spec = Spec", "actions = [approve]\nspec = Spec").replace(
             "actions=[approve]", "actions=actions"
         )
-    path, _ = baseline(tmp_path, source)
+    elif gap == "conditional_import":
+        source = "if True:\n    from . import settings\n" + source
+        files = {"__init__.py": "", "settings.py": "limit = 1\n"}
+    path, _ = baseline(tmp_path, source, package_files=files)
     current = source.replace(
         "Person.age >= 18", "Person.age >= 16" if gap == "threshold" else "18 <= Person.age"
     )

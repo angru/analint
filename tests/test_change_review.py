@@ -281,6 +281,70 @@ def test_removed_check_and_membership_are_retained(tmp_path):
     )
 
 
+@pytest.mark.parametrize("adding", [True, False])
+def test_action_registration_review_uses_declaration_identity(tmp_path, adding):
+    source = """
+from analint import Action, AlwaysHolds, Entity, Not, Param, Set, Spec
+class Gate(Entity):
+    locked: bool = True
+    open: bool = False
+first = Action(id="fire", params=[Param("n", 1, 2)], pre=[Not(Gate.locked)], effect=[Set(Gate.open, True)])
+second = Action(id="fire", params=[Param("n", 3, 4)], pre=[Not(Gate.locked)], effect=[Set(Gate.open, True)])
+q = AlwaysHolds(Not(Gate.open))
+spec = Spec(id="s", name="S", actions=[first, second], queries=[q])
+"""
+    unregistered = source.replace("actions=[first, second]", "actions=[first]")
+    marker = tmp_path / "historical-executed"
+    path, _ = baseline(
+        tmp_path,
+        (unregistered if adding else source)
+        + f"\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\n",
+    )
+    path.write_text(source if adding else unregistered)
+    static = impact("HEAD", path)
+    (row,) = static["action_membership_review"]
+    assert (row["key"], row["id"], row["classification"]) == (
+        "spec.py:second",
+        "fire",
+        "added" if adding else "removed",
+    )
+    focused = json.loads(check(path, "--base", "HEAD", "-f", "json"))
+    assert focused["never_fired_scope"]["actions"] == []
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    expected = ["fire(n=3)", "fire(n=4)"] if adding else []
+    assert report["never_fired_scope"]["actions"] == expected
+    assert report["queries"][0].get("never_fired", {}) == (
+        {"canonical": expected} if adding else {}
+    )
+    assert report["queries"][0]["never_fired_outside_scope"] == {
+        "canonical": ["fire(n=1)", "fire(n=2)"]
+    }
+    for key, value in static.items():
+        assert report["change_review"][key] == value
+    assert report["change_review"]["open_reasons"]["action_membership_review"]
+    assert not marker.exists()
+    result = CliRunner().invoke(
+        app, ["mutate", "-p", str(path), "--base", "HEAD", "--full", "-f", "json"]
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.output)["actions"] == []
+
+
+def test_new_action_that_fires_keeps_registration_review_open(tmp_path):
+    source = MODEL.replace(
+        "spec = Spec", "permit = Action(effect=[Set(Approval.eligible, True)])\nspec = Spec"
+    )
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("actions=[approve]", "actions=[approve, permit]"))
+    plain = json.loads(check(path, "-f", "json"))
+    assert plain["verdict"] == "PASS"
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["never_fired_scope"]["actions"] == ["permit"]
+    assert "never_fired" not in report["queries"][0]
+    assert report["change_review"]["open_reasons"]["action_membership_review"]
+
+
 @pytest.mark.parametrize("source", [MODEL, NO_GUARD])
 def test_field_edit_has_independent_review_evidence(tmp_path, source):
     path, _ = baseline(tmp_path)

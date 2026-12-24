@@ -482,10 +482,12 @@ Python. It requires `--base` and is incompatible with `--only`/`--check`,
 
 The `change_review` section in full and compact JSON contains the [impact](#impact)
 inventory, changed source modules and `open_reasons`. Both firing-note groups
-are retained. The terminal previews the affected rules, checks and declarations.
-For now, business rule changes, changes to checks or their registration, and
-other detected syntax edits all keep the review open, even when current checks
-pass. The static inventory has limited coverage of Python source and cannot
+are retained. Full review also focuses newly explicit current action registrations
+by their loaded declaration identity, including their concrete parameter bindings.
+The terminal previews the affected rules, checks, registrations and declarations.
+For now, business rule changes, changes to checks, action or check registration
+changes, and other detected syntax edits all keep the review open, even when
+current checks pass. The static inventory has limited coverage of Python source and cannot
 establish whether an edit actually weakens a rule. No mutation or additional
 reachability analysis is performed. Identical source and changes limited to
 formatting, comments or line shifts leave review closed.
@@ -1240,6 +1242,7 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
 | `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
 | `changed_action_rules` | Added, removed or edited action declarations, business guards, effects, emissions, parameters and binding filters. |
+| `action_membership_review` | Actions added to or removed from explicit Spec and imported Contract membership, and opaque registrations needing review. |
 | `check_dependency_review` | Review candidates for edits to named values retained in the checked components of matched declarations, including chains of value definitions. |
 | `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
 | `unresolved_check_review` | Changed local source dependencies behind opaque check inputs or registrations, including helper bodies and generated values. |
@@ -1469,6 +1472,25 @@ only their own category. An unchanged opaque expression alone produces no
 row. The comparison does not evaluate helpers, generated checks, mutations
 of lists after construction, or runtime membership. It does not gate
 validation verdicts.
+
+`action_membership_review` uses the same explicit registration scope and evidence
+as `membership_review`, comparing `actions` on the single Spec and its directly
+imported contracts in both directions. The inventory compares the union of named
+action declarations by declaration key, including families with the same display
+ID. Duplicate entries, reorderings, moves between participating owners and unused
+contracts do not change this union. A known addition has classification `added`
+with current registration evidence in `after` and null `before`. A removal has
+classification `removed` with base registration evidence in `before` and null
+`after`. Action declaration and rule edits remain in their own inventories.
+
+Changed opaque action lists or imports produce `review` rows. An opaque list or
+import on the opposite side of an apparent addition or removal also changes that
+row to `review`, with evidence of the uncertain registration. Unchanged opaque
+lists alone produce no row. The comparison does not evaluate generated actions,
+helper results or runtime list mutations. Full change review uses the resolved
+current named registrations to focus firing notes, and keeps registration
+changes open even when those actions have fired. Ordinary `check --base` and
+`mutate --base` keep their existing selection.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry, its explicit local imports and the implicit package initializers

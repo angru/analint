@@ -56,6 +56,8 @@ def _action_paths(
     keys: list[str],
     spec: Spec,
     modules: list[ModuleType],
+    *,
+    direct_only: bool = False,
 ) -> tuple[list[_ActionPath], dict[str, _ActionPath]]:
     """One path per declaration, also indexed by concrete registered action ID."""
     declared = {id(action): action for action in spec._declared_actions}
@@ -74,7 +76,7 @@ def _action_paths(
                 continue
             if id(value) in declared:
                 bindings[binding] = [declared[id(value)]]
-            elif type(value) in (dict, list, tuple):
+            elif not direct_only and type(value) in (dict, list, tuple):
                 members = value.values() if type(value) is dict else value
                 groups[binding] = [a for a in members if id(a) in declared]
 
@@ -86,9 +88,10 @@ def _action_paths(
 
     # Reverse the read graph once. An alias cannot register a second action.
     users = defaultdict(list)
-    for name in sorted(definitions):
-        for dependency in definitions[name].reads:
-            users[dependency].append(name)
+    if not direct_only:
+        for name in sorted(definitions):
+            for dependency in definitions[name].reads:
+                users[dependency].append(name)
     pending = deque(keys)
     via = {key: key for key in keys}
     found: dict[int, _ActionPath] = {}
@@ -164,6 +167,18 @@ def review_changes(
     root, relative, commit, before, after = _source_pair(base, path, track_source=True)
     report = _impact_report(relative, commit, before, after)
     ids, edited = _affected_actions(root, before, after, spec, modules)
+    # A newly explicit registration has a named current member as evidence,
+    # even if an opaque base registration prevents proving its absence there.
+    registered = [
+        row["key"]
+        for row in report["action_membership_review"]
+        if "key" in row and row["after"] is not None and "unresolved" not in row["after"]
+    ]
+    if registered:
+        _, concrete = _action_paths(
+            root, after.definitions, registered, spec, modules, direct_only=True
+        )
+        ids = sorted(set(ids) | concrete.keys())
     # Keep a syntax-level fallback for changes outside the inventories, including
     # imports and declaration order. Line numbers and comments are absent.
     report["source_edits"] = sorted(
@@ -173,6 +188,7 @@ def review_changes(
     )
     reasons = {
         "changed_action_rules": "Business rule changes need coverage review.",
+        "action_membership_review": "Action registration changes need review.",
         "changed_checks": "Changed checks or exploration inputs need review.",
         "check_dependency_review": "Changes to check dependencies need review.",
         "membership_review": "Check registration changes need review.",

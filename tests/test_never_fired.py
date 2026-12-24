@@ -362,6 +362,44 @@ def test_base_preserves_downstream_and_dynamically_registered_gaps(tmp_path, eng
         assert "Never fired outside scope: approve, pay" in terminal
 
 
+@pytest.mark.parametrize("engine", ["--no-fast", "--fast"])
+@pytest.mark.parametrize("compact", [(), ("--compact",)])
+def test_full_review_focuses_new_action_registration(tmp_path, engine, compact):
+    from analint.impact import impact
+
+    source = LIMITED_ORDER.replace("actions=[start, approve, pay]", "actions=[start, pay]")
+    source = source.replace(
+        "start_example, approve_example, pay_example", "start_example, pay_example"
+    )
+    path, commit = baseline(tmp_path, source)
+    path.write_text(LIMITED_ORDER)
+    args = (engine, *compact, "-f", "json", "--strict")
+    plain = json.loads(check(path, *args))
+    focused = json.loads(check(path, *args, "--base", "HEAD"))
+    assert focused["never_fired_scope"]["actions"] == []
+    assert plain["verdict"] == focused["verdict"] == "PASS"
+    report = json.loads(check(path, *args, "--base", "HEAD", "--full", code=4))
+    assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+    assert report["never_fired_scope"] == {"base": commit, "actions": ["approve"]}
+    assert "never_fired_scope_note" not in report
+    review = report["change_review"]
+    assert review["open_reasons"]["action_membership_review"]
+    assert review["changed_action_rules"] == []
+    assert review["action_membership_review"] == impact("HEAD", path)["action_membership_review"]
+    (row,) = review["action_membership_review"]
+    assert (row["key"], row["classification"]) == ("spec.py:approve", "added")
+    assert row["before"] is None and row["after"]["expression"] == "approve"
+    for kind in ("queries", "invariants"):
+        assert report[kind][0]["status"] == "PASS"
+        assert report[kind][0]["never_fired"] == {"canonical": ["approve"]}
+        assert report[kind][0]["never_fired_outside_scope"] == {"canonical": ["pay"]}
+    assert_partition(plain, {**report, "verdict": "PASS", "passed": True})
+    terminal = " ".join(check(path, engine, "--base", "HEAD", "--full", code=4).split())
+    assert "approve actions: added" in terminal
+    assert "never fired (canonical): approve" in terminal
+    assert "Never fired outside scope: pay" in terminal
+
+
 @pytest.mark.parametrize("change", ["added", "removed", "statement"])
 def test_base_discloses_unlinked_edits_even_without_gaps(tmp_path, change):
     source = ORDER_MODEL

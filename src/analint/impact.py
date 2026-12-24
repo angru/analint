@@ -1539,7 +1539,9 @@ def _opaque_registration(snapshot: _Snapshot, owner: str, node: ast.AST) -> tupl
     return (_syntax(node), tuple(sorted(signature.items()))), evidence
 
 
-def _registration(snapshot: _Snapshot, owner: str, call: ast.Call, category: str) -> _Registration:
+def _registration(
+    snapshot: _Snapshot, owner: str, call: ast.Call, category: str, kinds: set[str]
+) -> _Registration:
     registration = _Registration()
     value = next((kw.value for kw in call.keywords if kw.arg == category), None)
     if value is None:
@@ -1557,7 +1559,7 @@ def _registration(snapshot: _Snapshot, owner: str, call: ast.Call, category: str
         target = _registration_target(snapshot, owner, item) if literal else None
         if target is not None:
             declaration = _named_call(snapshot, target)
-            if declaration is not None and declaration.kind in _MEMBERSHIP_KINDS[category]:
+            if declaration is not None and declaration.kind in kinds:
                 target = _membership_key(target, snapshot.definitions[target])
                 registration.targets.setdefault(target, _registration_evidence(owner, item))
                 continue
@@ -1568,7 +1570,9 @@ def _registration(snapshot: _Snapshot, owner: str, call: ast.Call, category: str
     return registration
 
 
-def _composed_membership(snapshot: _Snapshot) -> dict[tuple[str, str], _Registration] | None:
+def _composed_membership(
+    snapshot: _Snapshot, categories: dict[str, set[str]] = _MEMBERSHIP_KINDS
+) -> dict[tuple[str, str], _Registration] | None:
     roots = [
         (key, call)
         for key, definition in snapshot.definitions.items()
@@ -1579,26 +1583,28 @@ def _composed_membership(snapshot: _Snapshot) -> dict[tuple[str, str], _Registra
     if len(roots) != 1:
         return None
     owner, root = roots[0]
-    imports = _registration(snapshot, owner, root.call, "imports")
+    imports = _registration(snapshot, owner, root.call, "imports", {"Contract"})
     # Match the single root by its role even when its variable is renamed.
     registrations = {("Spec", "imports"): imports}
     for key in [owner, *sorted(imports.targets)]:
         call = root if key == owner else _named_call(snapshot, key)
         assert call is not None
-        for category in _MEMBERSHIP_KINDS:
+        for category, kinds in categories.items():
             if category != "imports":
                 slot = "Spec" if key == owner else key
-                registrations[slot, category] = _registration(snapshot, key, call.call, category)
+                registrations[slot, category] = _registration(
+                    snapshot, key, call.call, category, kinds
+                )
     return registrations
 
 
-def _registered_checks(registrations: dict[tuple[str, str], _Registration]) -> dict:
-    checks = {}
+def _registered_members(registrations: dict[tuple[str, str], _Registration]) -> dict:
+    members = {}
     for (_, category), registration in sorted(registrations.items()):
         if category != "imports":
             for key, evidence in registration.targets.items():
-                checks.setdefault((category, key), evidence)
-    return checks
+                members.setdefault((category, key), evidence)
+    return members
 
 
 def _membership_id(key: str, constructor: _Constructor) -> str | None:
@@ -1612,35 +1618,46 @@ def _membership_id(key: str, constructor: _Constructor) -> str | None:
     return value.value if isinstance(value, ast.Constant) and isinstance(value.value, str) else None
 
 
-def _membership_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
-    previous, current = _composed_membership(before), _composed_membership(after)
-    if previous is None or current is None:
-        return []
-    old_checks, new_checks = _registered_checks(previous), _registered_checks(current)
-    rows = []
-    for category, key in sorted(old_checks.keys() - new_checks.keys()):
-        # An unknown contract can supply any check. Unknown check lists only
+def _membership_deltas(
+    snapshot: _Snapshot,
+    registrations: dict[tuple[str, str], _Registration],
+    opposite: dict[tuple[str, str], _Registration],
+    classification: str,
+) -> Iterator[dict]:
+    members, other_members = _registered_members(registrations), _registered_members(opposite)
+    for category, key in sorted(members.keys() - other_members.keys()):
+        # An unknown contract can supply any member. Unknown lists only
         # affect their own category, even if they belong to another contract.
         uncertain = next(
             (
                 reg.evidence
-                for (_, component), reg in sorted(current.items())
+                for (_, component), reg in sorted(opposite.items())
                 if component in (category, "imports") and reg.opaque
             ),
             None,
         )
-        call = _named_call(before, key)
+        call = _named_call(snapshot, key)
         assert call is not None
-        rows.append(
-            {
-                "category": category,
-                "key": key,
-                "id": _membership_id(key, call),
-                "classification": "review" if uncertain is not None else "removed",
-                "before": old_checks[category, key],
-                "after": uncertain,
-            }
-        )
+        evidence = members[category, key]
+        yield {
+            "category": category,
+            "key": key,
+            "id": _membership_id(key, call),
+            "classification": "review" if uncertain is not None else classification,
+            "before": evidence if classification == "removed" else uncertain,
+            "after": uncertain if classification == "removed" else evidence,
+        }
+
+
+def _membership_review(before: _Snapshot, after: _Snapshot, *, actions: bool = False) -> list[dict]:
+    categories = {"actions": {"Action"}} if actions else _MEMBERSHIP_KINDS
+    previous = _composed_membership(before, categories)
+    current = _composed_membership(after, categories)
+    if previous is None or current is None:
+        return []
+    rows = list(_membership_deltas(before, previous, current, "removed"))
+    if actions:
+        rows.extend(_membership_deltas(after, current, previous, "added"))
     for slot in sorted(previous.keys() | current.keys()):
         old = previous.get(slot, _Registration())
         new = current.get(slot, _Registration())
@@ -2112,6 +2129,7 @@ def _impact_report(relative: Path, commit: str, before: _Snapshot, after: _Snaps
         "changed_action_rules": changed_action_rules(before, after),
         "check_dependency_review": _check_dependency_review(before, after),
         "membership_review": _membership_review(before, after),
+        "action_membership_review": _membership_review(before, after, actions=True),
         "unresolved_check_review": _unresolved_check_review(before, after),
         **_changes(before.definitions, after.definitions),
     }

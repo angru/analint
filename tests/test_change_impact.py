@@ -2437,6 +2437,136 @@ def test_membership_deleted_declaration_has_independent_change_row(membership_sp
     ]
 
 
+@pytest.mark.parametrize("adding", [True, False])
+def test_action_membership_resolves_named_actions_in_both_directions(membership_spec, adding):
+    spec = membership_spec
+    checks = spec / "checks.py"
+    checks.write_text(checks.read_text() + "approve = alias = analint.Action(id='approval')\n")
+    source = (
+        "from analint import Spec\n"
+        "from .checks import act, alias as approval\n"
+        "import book.checks\n"
+        "root = Spec(actions=[act, approval, book.checks.approve])\n"
+    )
+    unregistered = source.replace("act, approval, book.checks.approve", "act")
+    entry = _membership_base(spec, unregistered if adding else source)
+    entry.write_text(source if adding else unregistered)
+    report = _cli(spec)
+    row = _membership_row("actions", "approve", "approval", "spec.py:root", 4, "approval")
+    if adding:
+        row.update(classification="added", before=None, after=row["before"])
+    assert report["action_membership_review"] == [row]
+    assert report["changed_action_rules"] == report["membership_review"] == []
+
+
+@pytest.mark.parametrize("adding", [True, False])
+def test_action_membership_from_contract_import(membership_spec, adding):
+    spec = membership_spec
+    contracts = spec / "contracts.py"
+    contracts.write_text(
+        contracts.read_text().replace("import case as example", "import act, case as example")
+        + "payments = Contract(actions=[act])\n"
+    )
+    source = (
+        "from analint import Spec\n"
+        "from .contracts import payments as api, unused\n"
+        "root = Spec(imports=[api])\n"
+    )
+    unregistered = source.replace("[api]", "[]")
+    entry = _membership_base(spec, unregistered if adding else source)
+    entry.write_text(source if adding else unregistered)
+    report = _cli(spec)
+    row = _membership_row("actions", "act", "act", "contracts.py:payments", 7, "act")
+    if adding:
+        row.update(classification="added", before=None, after=row["before"])
+    assert report["action_membership_review"] == [row]
+    assert report["changed_action_rules"] == report["membership_review"] == []
+
+
+def test_action_membership_ignores_moves_duplicates_and_unused_contracts(membership_spec):
+    spec = membership_spec
+    contracts = spec / "contracts.py"
+    contracts.write_text(
+        "from analint import Action, Contract\n"
+        "from .checks import act\n"
+        "other = Action()\n"
+        "private = Action()\n"
+        "public = Contract(actions=[act])\n"
+        "unused = Contract(actions=[])\n"
+    )
+    source = (
+        "from analint import Spec\n"
+        "from .checks import act\n"
+        "from .contracts import public, unused, other\n"
+        "root = Spec(actions=[act, other, act], imports=[public, public])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(source.replace("actions=[act, other, act]", "actions=[other]"))
+    contracts.write_text(contracts.read_text().replace("actions=[]", "actions=[private]"))
+    assert _cli(spec)["action_membership_review"] == []
+    entry.write_text(
+        source.replace("actions=[act, other, act]", "actions=[other, act]").replace(
+            "imports=[public, public]", "imports=[]"
+        )
+    )
+    assert _cli(spec)["action_membership_review"] == []
+
+
+@pytest.mark.parametrize("adding", [True, False])
+@pytest.mark.parametrize("opaque", ["actions=generated", "imports=[unknown]"])
+def test_action_membership_opposite_opaque_registration(membership_spec, adding, opaque):
+    spec = membership_spec
+    source = "from analint import Spec\nfrom .checks import act\nroot = Spec(actions=[act])\n"
+    uncertain = source.replace("actions=[act]", opaque)
+    entry = _membership_base(spec, uncertain if adding else source)
+    entry.write_text(source if adding else uncertain)
+    rows = _cli(spec)["action_membership_review"]
+    named, unresolved = rows
+    assert named["key"] == "book/checks.py:act"
+    assert named["classification"] == unresolved["classification"] == "review"
+    explicit, opaque_side = ("after", "before") if adding else ("before", "after")
+    assert named[explicit]["expression"] == "act"
+    assert named[opaque_side]["expression"] == opaque.split("=", 1)[1]
+    assert named[opaque_side]["unresolved"]
+    assert unresolved["category"] == opaque.split("=", 1)[0]
+
+
+def test_action_membership_changed_opaque_list_with_unchanged_registration(membership_spec):
+    spec = membership_spec
+    source = (
+        "from analint import Spec\nfrom .checks import act\n"
+        "generated = make_actions()\n"
+        "root = Spec(actions=generated)\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text("# Comment\n" + source)
+    assert _cli(spec)["action_membership_review"] == []
+    entry.write_text(source.replace("make_actions()", "make_actions(2)"))
+    (row,) = _cli(spec)["action_membership_review"]
+    assert row["classification"] == "review" and row["category"] == "actions"
+    assert "key" not in row
+    assert row["before"]["expression"] == row["after"]["expression"] == "generated"
+    assert (
+        row["after"]["unresolved"][0]["references"]["generated"]["declaration"]["expression"]
+        == "generated = make_actions(2)"
+    )
+
+
+def test_action_membership_addition_with_unchanged_opaque_list(membership_spec):
+    source = (
+        "from analint import Spec\nfrom .checks import act\n"
+        "root = Spec(actions=[*generated], queries=make_queries())\n"
+    )
+    entry = _membership_base(membership_spec, source)
+    entry.write_text(source.replace("[*generated]", "[*generated, act]"))
+    report = _cli(membership_spec)
+    (row,) = report["action_membership_review"]
+    assert row["classification"] == "review" and row["key"] == "book/checks.py:act"
+    assert row["before"]["expression"] == "[*generated]"
+    assert row["after"]["expression"] == "act"
+    assert report["membership_review"] == []
+
+
 @pytest.mark.parametrize(
     "expression,chain",
     [

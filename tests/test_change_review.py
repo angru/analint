@@ -1830,6 +1830,216 @@ NAMED_AGE_MODEL = AGE_MODEL.replace(
 )
 
 
+COVERED_AGE_MODEL = AGE_MODEL.replace(
+    "given=[Person(age=20)])", "given=[Person(age=20)], then=[Person.approved])"
+)
+COVERED_BOOLEAN_MODEL = (
+    MODEL.replace("Entity, Reachable", "Entity, Expect, Reachable")
+    .replace(
+        "spec = Spec",
+        "refused = Scenario(action=approve, given=[Approval()], expected=Expect.FAIL)\nspec = Spec",
+    )
+    .replace("scenarios=[example]", "scenarios=[example, refused]")
+)
+
+
+@pytest.mark.parametrize("with_solver", [False, True])
+@pytest.mark.parametrize(
+    ("source", "old", "new", "accepted", "refused"),
+    [
+        (
+            COVERED_BOOLEAN_MODEL,
+            "Approval.eligible",
+            "Approval.eligible == True",
+            "example",
+            "refused",
+        ),
+        (COVERED_AGE_MODEL, "Person.age >= 18", "18 <= Person.age", "adult", "child"),
+    ],
+)
+def test_covered_identical_guard_rewrite(
+    tmp_path, monkeypatch, with_solver, source, old, new, accepted, refused
+):
+    from analint import restoration_comparison
+
+    if with_solver:
+        pytest.importorskip("z3")
+    else:
+        monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace(f"pre=[{old}]", f"pre=[{new}]"))
+
+    result = validate(path, base="HEAD", full=True, fast=False)
+    assert result.verdict == "PASS"
+    review = result.change_review
+    assert not review["open_reasons"]
+    assert review["changed"] == ["spec.py:approve"]
+    assert review["source_edits"] == ["spec.py"]
+    assert review["changed_action_rules"] == impact("HEAD", path)["changed_action_rules"]
+    resolution = review["resolved_guard_rewrite"]
+    (restored,) = review["guard_restorations"]["rows"]
+    assert resolution == {
+        "action_id": "approve",
+        "component": "pre",
+        "index": 0,
+        "source": restored["source"],
+        "restoration_row_index": 0,
+        "reason": "The isolated replacement produces the identical runtime predicate.",
+    }
+    assert restored["status"] == "missed"
+    (decision,) = review["restoration_comparison"]["rows"]
+    if with_solver:
+        assert decision["status"] == "same_transition" and decision["never_accepted"] is False
+    else:
+        assert decision["status"] == "unknown" and "unavailable" in decision["reason"]
+    assert review["rule_deletions"]["status"] == "completed"
+    assert not review["rule_deletions"]["missed"]
+    guard, effect = review["example_trials"]["rows"]
+    assert guard["component"] == "pre" and guard["first_failure"]["id"] == refused
+    assert effect["component"] == "effect" and effect["first_failure"]["id"] == accepted
+    (execution,) = review["action_execution"]
+    assert execution["accepted_scenarios"] == [accepted]
+    assert execution["refused_scenarios"] == [refused]
+    for args in ((), ("--compact",)):
+        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args))
+        assert report["verdict"] == "PASS" and report["passed"]
+        assert report["change_review"] == review
+    terminal = " ".join(check(path, "--base", "HEAD", "--full").split())
+    assert "Equivalent guard rewrite for approve pre[0]" in terminal
+    assert f"{old} → {new}" in terminal
+    assert "No source changes detected" not in terminal
+
+
+def test_identical_guard_rewrite_uses_exact_firing_and_preserves_strict(tmp_path, monkeypatch):
+    from analint import restoration_comparison
+
+    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    # Leave the successful example unregistered. Reachability verifies the effect.
+    source = COVERED_BOOLEAN_MODEL.replace("scenarios=[example, refused]", "scenarios=[refused]")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == True]"))
+    args = ("--base", "HEAD", "--full", "-f", "json")
+    report = json.loads(check(path, *args))
+    review = report["change_review"]
+    (execution,) = review["action_execution"]
+    assert not execution["accepted_scenarios"]
+    assert execution["property_firings"] == [
+        {"kind": "query", "id": "goal", "root_group": "query:goal"}
+    ]
+    (effect,) = review["property_trials"]["rows"]
+    assert effect["component"] == "effect" and effect["status"] == "detected"
+    assert review["resolved_guard_rewrite"] and report["verdict"] == "PASS"
+    strict = json.loads(check(path, *args, "--strict", code=1))
+    assert strict["verdict"] == "FAIL" and strict["change_review"] == review
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "threshold",
+        "literal_type",
+        "refusal",
+        "effect",
+        "impossible",
+        "import",
+        "check",
+        "named",
+        "opaque",
+    ],
+)
+def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
+    from analint import deletion_comparison, restoration_comparison
+
+    monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
+    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    source = COVERED_AGE_MODEL
+    if gap == "refusal":
+        source = source.replace("scenarios=[adult, child]", "scenarios=[adult]").replace(
+            "child = Scenario(action=approve, given=[Person(age=15)], expected=Expect.FAIL)", ""
+        )
+    elif gap == "effect":
+        source = AGE_MODEL
+    elif gap == "literal_type":
+        source = COVERED_BOOLEAN_MODEL
+    elif gap == "impossible":
+        source = (
+            source.replace(
+                "Person.age >= 18], effect=[Set(Person.approved, True)]",
+                "Person.age >= 18, Person.age < 0]",
+            )
+            .replace(
+                "given=[Person(age=20)], then=[Person.approved]",
+                "given=[Person(age=-1)], expected=Expect.FAIL",
+            )
+            .replace("Person(age=15)", "Person(age=20)")
+        )
+    elif gap == "named":
+        source = source.replace(
+            "approve = Action(pre=[Person.age >= 18]",
+            "eligible = Person.age >= 18\napprove = Action(pre=[eligible]",
+        )
+    elif gap == "opaque":
+        source = source.replace("spec = Spec", "actions = [approve]\nspec = Spec").replace(
+            "actions=[approve]", "actions=actions"
+        )
+    path, _ = baseline(tmp_path, source)
+    current = source.replace(
+        "Person.age >= 18", "Person.age >= 16" if gap == "threshold" else "18 <= Person.age"
+    )
+    if gap == "import":
+        current += "\nfrom math import ceil\n"
+    elif gap == "check":
+        current = current.replace("Person(age=15)", "Person(age=16)")
+    elif gap == "literal_type":
+        current = current.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == 1]")
+    path.write_text(current)
+
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    review = report["change_review"]
+    assert "resolved_guard_rewrite" not in review
+    assert review["property_trials"]["baseline"]["verdict"] == "PASS"
+    assert review["open_reasons"]["source_edits"]
+    (restored,) = review["guard_restorations"]["rows"]
+    assert restored["status"] == "missed"
+    if gap in ("refusal", "effect"):
+        (miss,) = review["deletion_comparison"]["rows"]
+        assert miss["actionable"] and miss["component"] == ("pre" if gap == "refusal" else "effect")
+    if gap == "impossible":
+        (execution,) = review["action_execution"]
+        assert not execution["accepted_scenarios"] and not execution["property_firings"]
+        assert execution["refused_scenarios"] == ["adult", "child"]
+        assert not review["rule_deletions"]["missed"]
+    if gap == "import":
+        assert review["open_reasons"].keys() == {"changed", "source_edits", "changed_action_rules"}
+        assert len(review["changed_action_rules"]) == 1
+    if gap == "check":
+        assert review["open_reasons"]["changed_checks"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch):
+    from analint import restoration_comparison
+
+    path, _ = baseline(tmp_path, COVERED_AGE_MODEL)
+    path.write_text(COVERED_AGE_MODEL.replace("Person.age >= 18", "18 <= Person.age"))
+    monkeypatch.setattr(restoration_comparison, "_load_solver", lambda: None)
+    compare = restoration_comparison.compare_restorations
+
+    def interrupt(*args):
+        compare(*args)
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    )
+    review = report["change_review"]
+    assert report["interruption"]["stage"] == "restoration_comparison"
+    assert review["restoration_comparison"]["status"] == "completed"
+    assert review["open_reasons"].keys() == {"changed", "source_edits", "changed_action_rules"}
+    assert "resolved_guard_rewrite" not in review
+
+
 @pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
 def test_restore_previous_age_threshold(tmp_path, detected_by, named):

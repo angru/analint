@@ -102,10 +102,11 @@ Follow `change_review.open_reasons` to the evidence that needs review.
   `action_membership_review` with the loaded IDs. Inspect
   `check_dependency_review` and `unresolved_check_review` for indirect edits,
   including changes behind opaque inputs or registrations.
-- Inspect `rule_deletions.missed` for trial removals or replacements that
-  survived the current checks and `rule_deletions.unresolved` for trials without
-  a decision. Read `guard_restorations` and `effect_restorations` to see whether
-  current checks catch the previous rule and where restoration was unavailable.
+- Inspect `rule_deletions.rows` for trial removals or replacements with
+  `status` of `missed` or `unresolved`. Each row includes the example and
+  property outcomes. Read `guard_restorations` and `effect_restorations` to
+  see whether current checks catch the previous rule and where restoration
+  was unavailable.
   Retained named guards and direct named integer effect operands can have
   restoration rows even when the action expression is unchanged. Check each
   occurrence's definition and failure evidence.

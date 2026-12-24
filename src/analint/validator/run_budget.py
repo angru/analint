@@ -134,32 +134,10 @@ class RunBudget:
         if result.change_review is not None:
             from analint.deletion_comparison import finish_deletion_comparison
             from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
-            from analint.reporter.rule_deletions import report_rule_deletions
+            from analint.property_trials import finish_deletion_trials
             from analint.restoration_comparison import finish_restoration_comparison
 
-            for name in ("example_trials", "property_trials"):
-                trials = result.change_review[name]
-                # The alarm can arrive between appending a completed row and
-                # decrementing the counter. The completed rows are authoritative.
-                trials["pending"] = trials["total"] - len(trials["rows"])
-                if trials["status"] == "running":
-                    trials["status"] = "interrupted"
-            properties = result.change_review["property_trials"]
-            if properties["status"] == "not_run":
-                examples = result.change_review["example_trials"]
-                if examples["status"] != "completed":
-                    properties.update(
-                        status="skipped",
-                        skip_code="examples_incomplete",
-                        reason="Example trials did not complete.",
-                    )
-                else:
-                    total = sum(r["status"] in ("missed", "untested") for r in examples["rows"])
-                    properties.update(
-                        total=total, pending=total, reason="Property trials did not start."
-                    )
-            if "rule_deletions" not in result.change_review:
-                report_rule_deletions(result.change_review)
+            finish_deletion_trials(result.change_review)
             for section in RESTORATION_SECTIONS.values():
                 finish_restorations(result.change_review[section])
             finish_deletion_comparison(result.change_review)

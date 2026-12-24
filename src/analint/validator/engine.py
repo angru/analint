@@ -270,8 +270,8 @@ def validate(
                     "status": "not_run",
                     "total": 0,
                     "pending": 0,
-                    "rows": [],
                 }
+                prepared.change_review["rule_deletions"] = {"status": "incomplete", "rows": []}
             else:
                 commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
@@ -523,12 +523,11 @@ def _validate_prepared(
             replay_restoration_examples,
             replay_restoration_properties,
         )
-        from analint.property_trials import replay_property_trials
-        from analint.reporter.rule_deletions import report_rule_deletions
+        from analint.property_trials import finish_deletion_trials, replay_property_trials
         from analint.restoration_comparison import compare_restorations, resolve_source_rewrite
 
         replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
-        report_rule_deletions(prepared.change_review)
+        finish_deletion_trials(prepared.change_review)
         for part, trials in prepared.restoration_trials.items():
             replay_restoration_examples(spec, result, part, trials, valid=selection is not None)
             replay_restoration_properties(

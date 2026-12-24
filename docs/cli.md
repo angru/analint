@@ -535,7 +535,7 @@ The terminal previews affected actions with neither an accepted example
 nor an observed property firing, indicating refusal-only examples, exact
 misses and unavailable property evidence. The inventory is informational.
 
-`change_review.example_trials` reports individual rule trials on
+Full review runs individual rule trials on
 the same concrete affected actions. After every original scenario and flow has
 completed and passed, each current top-level `pre` and `effect` occurrence is
 removed from a copy of its action in turn, including unchanged and duplicate
@@ -565,20 +565,20 @@ Only examples directly using that concrete action are replayed, including
 all its appearances in a flow and `Refused` steps. All other declarations and
 checks retain their original meaning. An empty example set is valid.
 
-The section contains `status` (`not_run`, `skipped`, `completed` or
-`interrupted`), `total`, `pending` and completed `rows`. Each row identifies
-the `action_id`, `component`, zero-based `index`, readable `rule` (the removed
-expression or the original branch value and its replacement) and
-current declaration/group `source` (its key as `id`, and `line`). Nested rows
-also have a `path` relative to the top-level item. For example, `expr.right.exprs.1`
-identifies the second operand of a group on the right of an implication
-inside a negation. A `detected` trial has `first_failure` with the kind and ID
-of the first failing example. A `missed` trial passed all relevant examples,
+The `change_review.example_trials` section contains stage `status`
+(`not_run`, `skipped`, `completed` or `interrupted`), `total` and `pending`.
+Completed trials appear in `rule_deletions.rows`, in execution order.
+Each row identifies the `action_id`, `component`, zero-based `index`,
+readable `rule` (the removed expression or the original branch value and
+its replacement) and current declaration/group `source` (its key as `id`,
+and `line`). Nested rows also have a `path` relative to the top-level item.
+For example, `expr.right.exprs.1` identifies the second operand of a group on
+the right of an implication inside a negation.
+An `example_status` of `detected` includes `first_failure` with the kind and ID
+of the first failing example. `missed` means all relevant examples passed,
 and `untested` means there were none.
-The terminal previews missed and untested trials. A missed removal may be
-redundant and a missed replacement may be equivalent. Invalid structure or
-failed original examples skip the stage with a reason. Original property
-verdicts do not gate replay. The trials are informational and run without
+Invalid structure or failed original examples skip the stage with a reason.
+Original property verdicts do not gate replay. The trials are informational and run without
 new property exploration, solver or witness search.
 
 `change_review.property_trials` follows a completed example stage and checks
@@ -602,11 +602,10 @@ inherit engine overrides, or reuse the baseline exploration cache. They share
 the command's wall-clock deadline while leaving its validation results and
 execution evidence intact.
 
-The section uses the same `status`, `total`, `pending` and completed `rows`
-structure. Its total counts survivors of the completed example stage. Each
-row retains the action, component, index, rule, source and any nested path
-from that stage.
-`detected` includes a `first_failure` finding with its code, location and
+The section retains stage `status`, `total` and `pending`. Its total counts
+survivors of the completed example stage. Each property trial records its
+outcome as `property_status` on the existing occurrence row.
+A `property_status` of `detected` includes a `first_failure` finding with its code, location and
 message for a definite property violation or transition defect. `passed`
 means the variant passed validation. `inconclusive` or `invalid` includes a
 reason when checks could not decide the variant or it failed without such
@@ -703,45 +702,34 @@ row leaves the replacement unspecified. The base is inspected as syntax.
 Effect restorations use the same evidence, replay order, deadlines and
 statuses as guard restorations.
 
-`change_review.rule_deletions` is the combined inventory in the library result,
-both JSON formats and terminal output, including branch replacements. It joins
-the recorded example and property trials by concrete `action_id`, `component`,
-zero-based `index` and optional nested `path`, preserving the order of
-occurrences in the example stage. It performs no additional validation or
-exploration.
+`change_review.rule_deletions.rows` contains one record per completed example
+trial, in the library result and both JSON formats. The occurrence identity
+is its concrete action, component, index and optional nested path.
+The row's overall `status` is:
 
-- `missed` lists trials that survived every applicable check. An example
-  survivor qualifies when its property trial passed, or when the original
-  validation passed and the model has no property obligations, even if later
-  example trials were interrupted. Any detection
-  in either stage excludes the occurrence from the inventory.
-- `unresolved` lists known example survivors without a conclusive property
-  outcome. Invalid, inconclusive, missing and unfinished trials remain open,
-  as do survivors of a skipped property stage other than `no_obligations`.
-- Both lists retain `action_id`, `component`, `index`, any nested `path`,
-  `rule` and `source` (declaration or group ID and line when known).
-  `example_status` is `missed` or `untested`, distinguishing passed relevant
-  examples from their absence.
-  `property_status` is `passed`, `no_obligations`, `invalid`, `inconclusive`,
-  `skipped`, `pending` or `missing`. A recorded variant reason is available
-  as `property_reason`.
-- `pending_examples` counts unfinished example trials whose occurrence rows
-  are unavailable. Known survivors awaiting property trials are counted only
-  in `unresolved`.
-- `example_stage` and `property_stage` retain the corresponding stage statuses.
-  When properties were skipped, `property_skip_code` identifies the reason
-  (`examples_incomplete`, `baseline_not_passed`, `baseline_incomplete` or
-  `no_obligations`). The property trial section also retains this code and its
-  readable reason.
-- `status` is `completed` when both stages finished (or property obligations
-  were absent after a passing baseline) and no work remains unresolved.
-  Otherwise it is `incomplete`, even when no individual rows are available.
+- `detected` when an example or property catches the trial, with the
+  corresponding `first_failure`. Example detections have `property_status`
+  of `not_needed`.
+- `missed` when the example trial survived and `property_status` is `passed`,
+  or `no_obligations` because the baseline passed and has no property
+  obligations (even when later example trials were interrupted).
+- `unresolved` when evidence is incomplete, invalid or inconclusive. The
+  property status distinguishes `invalid`, `inconclusive`, `pending`,
+  `missing` and `skipped`, with a recorded `reason` when available.
 
-After example, property and restoration replays, each row in
-`change_review.rule_deletions.missed` receives a `comparison` with its solver
-`status` and any reason, alongside the occurrence evidence and an `actionable`
-flag. The optional Z3 solver compares accepted transitions on complete inputs that satisfy field constraints and
-pre-state invariants. It ignores exploration limits and proves no reachability.
+The inventory's `status` is `completed` when both stages finished (or property
+obligations were absent after a passing baseline) and no work remains
+unresolved. Otherwise it is `incomplete`. Stage counts and skip reasons
+remain in `example_trials` and `property_trials`; the latter's `skip_code`
+identifies `examples_incomplete`, `baseline_not_passed`, `baseline_incomplete`
+or `no_obligations`. Pending counts include trials left unexecuted by a
+skipped stage. Unfinished example trials have no occurrence row.
+
+After example, property and restoration replays, each missed deletion row
+receives a `comparison` with its solver `status` and any reason, alongside
+the occurrence evidence and an `actionable` flag. The optional Z3 solver
+compares accepted transitions on complete inputs that satisfy field constraints
+and pre-state invariants. It ignores exploration limits and proves no reachability.
 Diagnostics and results on partial fixtures may differ even when the accepted
 transitions are equal.
 

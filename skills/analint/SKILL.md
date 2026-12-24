@@ -160,8 +160,8 @@ to the source inventories. Compare `changed_checks` with the diff and
 `membership_review` and `action_membership_review` with the loaded IDs. Inspect
 `check_dependency_review` and `unresolved_check_review` for indirect edits,
 including changes behind opaque inputs or registrations. Inspect
-`rule_deletions.missed` for trials that passed the current checks and
-`rule_deletions.unresolved` for trials without a decision. Read
+`rule_deletions.rows` for trials with `status` of `missed` or `unresolved`.
+Each row includes the example and property outcomes. Read
 `guard_restorations` and `effect_restorations` to see whether checks distinguish
 the previous rules, and report unavailable trials. Retained named guards and
 direct named integer effect operands can have restoration rows even when the

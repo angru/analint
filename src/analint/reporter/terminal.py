@@ -665,35 +665,22 @@ def _print_change_review(review: dict) -> None:
             console.print(f"    {row['action_id']}: {refusal}{evidence}", markup=False)
         if len(gaps) > 5:
             console.print(f"    … {len(gaps) - 5} more in JSON.")
+    inventory = review["rule_deletions"]
+    rows = inventory["rows"]
     trials = review["example_trials"]
+    counts = ", ".join(
+        f"{sum(row['example_status'] == status for row in rows)} {status}"
+        for status in ("detected", "missed", "untested")
+    )
     console.print(
-        f"  Example trials: {trials['status']} "
-        f"({len(trials['rows'])} completed, {trials['pending']} pending)",
+        f"  Example trials: {trials['status']} ({counts}, {trials['pending']} pending)",
         markup=False,
     )
     if reason := trials.get("reason"):
         console.print(f"    {reason}", markup=False)
-    console.print(
-        "    Trials delete preconditions, nested And/Or operands and whole effects, "
-        "and replace conditional effect branches individually."
-    )
-    for status, label in (
-        ("missed", "Missed by relevant examples"),
-        ("untested", "No relevant example"),
-    ):
-        rows = [row for row in trials["rows"] if row["status"] == status]
-        if rows:
-            console.print(f"    {label} ({len(rows)})")
-            for row in rows[:5]:
-                console.print(
-                    f"      {_deletion_location(row)}: {row['rule']}",
-                    markup=False,
-                )
-            if len(rows) > 5:
-                console.print(f"      … {len(rows) - 5} more in JSON.")
     properties = review["property_trials"]
     counts = ", ".join(
-        f"{sum(row['status'] == status for row in properties['rows'])} {status}"
+        f"{sum(row['property_status'] == status for row in rows)} {status}"
         for status in ("detected", "passed", "inconclusive", "invalid")
     )
     console.print(
@@ -702,19 +689,17 @@ def _print_change_review(review: dict) -> None:
     )
     if reason := properties.get("reason"):
         console.print(f"    {reason}", markup=False)
-    inventory = review["rule_deletions"]
     console.print(f"  Rule deletion inventory: {inventory['status']}", markup=False)
-    console.print(
-        f"    {len(inventory['missed'])} individual deletions missed by all applicable checks"
-    )
+    missed = [row for row in rows if row["status"] == "missed"]
+    console.print(f"    {len(missed)} individual deletions missed by all applicable checks")
     groups = {group["action_id"]: group for group in inventory["groups"]}
-    actionable = [row for row in inventory["missed"] if row["actionable"]]
-    for rows, label in (
+    actionable = [row for row in missed if row["actionable"]]
+    for selected, label in (
         (actionable, "Actionable deletions"),
-        (inventory["unresolved"], "Unresolved deletions"),
+        ([row for row in rows if row["status"] == "unresolved"], "Unresolved deletions"),
     ):
-        console.print(f"    {label} ({len(rows)})")
-        for row in rows:
+        console.print(f"    {label} ({len(selected)})")
+        for row in selected:
             detail = f"{_deletion_location(row)}: {row['rule']}"
             if source := row["source"]:
                 detail += f" ({source['id']}"
@@ -731,6 +716,8 @@ def _print_change_review(review: dict) -> None:
             )
             comparison = row.get("comparison", {})
             status = comparison.get("status")
+            if reason := row.get("reason"):
+                property_note += f": {reason}"
             notes = [example_note, property_note]
             if status:
                 status_note = status.replace("_", " ")
@@ -749,13 +736,8 @@ def _print_change_review(review: dict) -> None:
             elif status == "same_transition":
                 notes.append("joint comparison awaiting individual results")
             console.print(f"      {detail} — {', '.join(notes)}", markup=False)
-    if inventory["pending_examples"]:
-        console.print(
-            f"    {inventory['pending_examples']} unfinished example trials (rows unavailable)"
-        )
     console.print(
-        f"    Proven equal and cleared from the actionable list: "
-        f"{len(inventory['missed']) - len(actionable)}"
+        f"    Proven equal and cleared from the actionable list: {len(missed) - len(actionable)}"
     )
     if inventory["pending_comparisons"] or inventory["pending_groups"]:
         console.print(

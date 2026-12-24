@@ -48,6 +48,10 @@ def deletion_id(action_id: str, part: str, index: int, path: str = "") -> str:
     return f"{action_id}.{part}.{index}" + (f".{path}" if path else "")
 
 
+def occurrence(row: dict) -> tuple[str, str, int, str]:
+    return row["action_id"], row["component"], row["index"], row.get("path", "")
+
+
 def _nested_paths(predicate: Predicate, prefix: str = "") -> Iterator[str]:
     if isinstance(predicate, (_And, _Or)):
         for index, child in enumerate(predicate.exprs):
@@ -182,7 +186,7 @@ def review_actions(spec: Spec, ids: list[str]) -> list[Action]:
 
 def prepare_example_trials(spec: Spec, ids: list[str]) -> dict:
     total = sum(1 for a in review_actions(spec, ids) for _ in _trial_occurrences(a))
-    return {"status": "not_run", "total": total, "pending": total, "rows": []}
+    return {"status": "not_run", "total": total, "pending": total}
 
 
 def example_skip_reason(spec: Spec, result: ValidationResult, *, valid: bool) -> str | None:
@@ -216,6 +220,7 @@ def replay_example_trials(
     """Reuse the completed baseline and record each trial only after replay finishes."""
     assert result.change_review is not None and result.never_fired_scope is not None
     section = result.change_review["example_trials"]
+    rows = result.change_review["rule_deletions"]["rows"]
     if reason := example_skip_reason(spec, result, valid=valid):
         section.update(status="skipped", reason=reason)
         return
@@ -234,18 +239,23 @@ def replay_example_trials(
                 timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
                 timer.poll()
             trial = deletion_trial(action, part, index, path)
+            outcome = example_outcome(spec, examples, trial)
+            status = outcome.pop("status")
             row = {
                 "action_id": action.id,
                 "component": part,
                 "index": index,
                 "rule": trial.rule,
                 "source": sources.get(action.id),
-                **example_outcome(spec, examples, trial),
+                "example_status": status,
+                "property_status": "not_needed" if status == "detected" else "pending",
+                "status": "detected" if status == "detected" else "unresolved",
+                **outcome,
             }
             if path:
                 row["path"] = path
             if timer is not None:
                 timer.poll()
-            section["rows"].append(row)
-            section["pending"] -= 1
+            rows.append(row)
+    section["pending"] = section["total"] - len(rows)
     section["status"] = "completed"

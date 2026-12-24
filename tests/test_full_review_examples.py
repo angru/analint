@@ -528,11 +528,11 @@ def test_named_stock_constant_change(
     review = full["change_review"]
     deletion = next(
         row
-        for row in review["example_trials"]["rows"]
+        for row in review["rule_deletions"]["rows"]
         if row["action_id"] == "checkout" and row["component"] == "effect" and row["index"] == 2
     )
     failure = {"kind": "scenario", "id": "checkout/stock"}
-    assert deletion["status"] == deletion_status
+    assert deletion["example_status"] == deletion_status
     if deletion_status == "detected":
         assert deletion["first_failure"] == failure
     else:

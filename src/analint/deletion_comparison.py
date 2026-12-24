@@ -6,10 +6,9 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from analint.backends.fast.native import Unsupported
-from analint.example_trials import deletion_id, deletion_trial
+from analint.example_trials import deletion_id, deletion_trial, occurrence
 from analint.models.action import Action
 from analint.models.root import Spec
-from analint.reporter.rule_deletions import _occurrence
 from analint.validator.explorer import build_canonical_initials
 from analint.validator.run_budget import bounded_deadline, current_budget
 
@@ -74,7 +73,7 @@ def _joint_variant(action: Action, rows: list[dict], deadline: float) -> Action:
 def compare_deletions(spec: Spec, review: dict) -> None:
     """Record each completed comparison on its occurrence."""
     inventory = review["rule_deletions"]
-    misses = inventory["missed"]
+    misses = [row for row in inventory["rows"] if row["status"] == "missed"]
     groups = inventory.setdefault("groups", [])
     if misses:
         _focus("deletion comparison setup")
@@ -104,7 +103,7 @@ def compare_deletions(spec: Spec, review: dict) -> None:
                 unavailable = _unknown(exc)
             equal_guards = []
             for row in rows:
-                _, part, index, path = _occurrence(row)
+                _, part, index, path = occurrence(row)
                 location = f"action:{deletion_id(action_id, part, index, path)}"
                 _focus(location)
                 outcome = unavailable
@@ -148,7 +147,7 @@ def _group(action_id: str, members: list[dict], outcome: dict) -> dict:
 def finish_deletion_comparison(review: dict) -> None:
     """Derive pending work and guidance from the recorded outcomes."""
     inventory = review["rule_deletions"]
-    rows = inventory["missed"]
+    rows = [row for row in inventory["rows"] if row["status"] == "missed"]
     joint = inventory.setdefault("groups", [])
     groups = {group["action_id"]: group for group in joint}
     equal_guards: dict[str, list[dict]] = {}

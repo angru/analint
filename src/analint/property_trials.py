@@ -135,13 +135,12 @@ def replay_property_trials(
     section = result.change_review["property_trials"]
     examples = result.change_review["example_trials"]
     if examples["status"] != "completed":
-        section.update(
-            status="skipped",
-            skip_code="examples_incomplete",
-            reason="Example trials did not complete.",
-        )
         return
-    survivors = [row for row in examples["rows"] if row["status"] in ("missed", "untested")]
+    survivors = [
+        row
+        for row in result.change_review["rule_deletions"]["rows"]
+        if row["example_status"] in ("missed", "untested")
+    ]
     section.update(total=len(survivors), pending=len(survivors))
     if skip := property_skip(section["baseline"]):
         section.update(status="skipped", skip_code=skip[0], reason=skip[1])
@@ -164,6 +163,76 @@ def replay_property_trials(
             timer.poll()
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
-        section["rows"].append({**row, **outcome})
-        section["pending"] -= 1
+        status = outcome.pop("status")
+        row.update(property_status=status, **outcome)
+        row["status"] = deletion_status(row)
+    section["pending"] = 0
     section["status"] = "completed"
+
+
+def deletion_status(row: dict) -> str:
+    """Classify an occurrence from its replay evidence."""
+    example, prop = row.get("example_status"), row.get("property_status")
+    if row.get("first_failure") and (
+        (example == "detected" and prop == "not_needed")
+        or (example in ("missed", "untested") and prop == "detected")
+    ):
+        return "detected"
+    if example in ("missed", "untested") and prop in ("passed", "no_obligations"):
+        return "missed"
+    return "unresolved"
+
+
+def finish_deletion_trials(review: dict) -> None:
+    """Finalize recorded outcomes and counts, including after an alarm."""
+    examples, properties = review["example_trials"], review["property_trials"]
+    inventory = review["rule_deletions"]
+    rows = inventory["rows"]
+    examples["pending"] = examples["total"] - len(rows)
+    for section in (examples, properties):
+        if section["status"] == "running":
+            section["status"] = "interrupted"
+    survivors = [row for row in rows if row["example_status"] in ("missed", "untested")]
+    if properties["status"] == "not_run":
+        if examples["status"] != "completed":
+            properties.update(
+                status="skipped",
+                skip_code="examples_incomplete",
+                reason="Example trials did not complete.",
+            )
+        else:
+            properties["reason"] = "Property trials did not start."
+    if examples["status"] == "completed":
+        properties["total"] = len(survivors)
+    baseline = properties.get("baseline")
+    skip = property_skip(baseline) if baseline is not None else None
+    no_obligations = skip is not None and skip[0] == "no_obligations"
+    for row in survivors:
+        if row.get("property_status") in (None, "pending"):
+            if no_obligations:
+                row["property_status"] = "no_obligations"
+            elif properties["status"] == "completed":
+                row["property_status"] = "missing"
+            elif properties["status"] == "skipped":
+                row["property_status"] = "skipped"
+            else:
+                row["property_status"] = "pending"
+    properties["pending"] = properties["total"] - sum(
+        row["property_status"] in ("passed", "detected", "invalid", "inconclusive")
+        for row in survivors
+    )
+    for row in rows:
+        row["status"] = deletion_status(row)
+    inventory["status"] = (
+        "completed"
+        if (
+            examples["status"] == "completed"
+            and not examples["pending"]
+            and (
+                (properties["status"] == "completed" and not properties["pending"])
+                or no_obligations
+            )
+            and all(row["status"] != "unresolved" for row in rows)
+        )
+        else "incomplete"
+    )

@@ -166,13 +166,19 @@ def test_mcp_matches_cli(spec):
 
     actions = spec / "actions.py"
     actions.write_text(
-        actions.read_text()
+        "from analint import Reachable as Goal\n"
+        + actions.read_text()
         + "case = Scenario(action=stop, then=[guard])\n"
         + "safe = Invariant(guard)\n"
         + "indirect = guard\nindirect_safe = Invariant(indirect)\n"
+        + "goal = Goal(guard)\n"
     )
     _git(spec, "commit", "-am", "scenario", "--no-gpg-sign")
-    actions.write_text(actions.read_text().replace("then=[guard]", "then=[]"))
+    actions.write_text(
+        actions.read_text()
+        .replace("then=[guard]", "then=[]")
+        .replace("Reachable as", "Unreachable as")
+    )
     domain = spec / "domain.py"
     domain.write_text(domain.read_text().replace("margin // LIMIT", "margin // (LIMIT + 1)"))
     response = asyncio.run(build_server().call_tool("impact", {"base": "main", "path": str(spec)}))
@@ -691,7 +697,9 @@ def test_direct_check_dependency_review_ignores_out_of_scope_edits(spec):
     ).replace("'old'", "'new'")
     report = _guards(spec, source, updated)
     assert report["check_dependency_review"] == []
-    assert report["changed_checks"] == []
+    assert report["changed_checks"] == [
+        _check_row("other", "invariant", "expression", "review", _at("p", 15), _at("fixed", 16))
+    ]
 
 
 def test_changed_checks_with_rule_edit_and_no_source_execution(spec):
@@ -1066,6 +1074,168 @@ def test_removed_property_check(spec, kind):
             None,
             check_id="old/id",
         ),
+    ]
+
+
+@pytest.mark.parametrize(
+    "old_kind,new_kind", [("Reachable", "Unreachable"), ("Unreachable", "Reachable")]
+)
+@pytest.mark.parametrize("alias", ["Goal", "Reachable"])
+@pytest.mark.parametrize("changed_predicate", [False, True])
+@pytest.mark.parametrize("module", ["analint", "analint.models.query"])
+def test_imported_query_constructor_switch(
+    spec, old_kind, new_kind, alias, changed_predicate, module
+):
+    declaration = f"goal = {alias}(Box.done == True, [], [], 'goal/id')"
+    replacement = declaration.replace("== True", "== False") if changed_predicate else declaration
+    before = (
+        f"from {module} import {old_kind} as {alias}\n"
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        f"{declaration}\n"
+    )
+    after = (
+        before.replace(f"import {old_kind} as", f"import {new_kind} as")
+        .replace("before-executed", "after-executed")
+        .replace(declaration, replacement)
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_checks"] == [
+        _check_row(
+            "goal",
+            old_kind.lower(),
+            "declaration",
+            "review" if changed_predicate else "reversed",
+            {**_at(declaration, 4), "constructor": old_kind},
+            {**_at(replacement, 4), "constructor": new_kind},
+            check_id="goal/id",
+        )
+    ]
+    assert report["check_dependency_review"] == report["unresolved_check_review"] == []
+    assert report == impact("HEAD", spec)
+    assert (spec / "actions.py").read_text() == after
+    for marker in ("before-executed", "after-executed", "executed"):
+        assert not (spec / marker).exists()
+
+
+@pytest.mark.parametrize(
+    "kind", ["Invariant", "Reachable", "Unreachable", "AlwaysHolds", "NoDeadEnd"]
+)
+@pytest.mark.parametrize("qualified", [False, True])
+def test_aliased_property_edit_and_deletion(spec, kind, qualified):
+    imports = "import analint as a" if qualified else f"from analint import {kind} as Check"
+    constructor = f"a.{kind}" if qualified else "Check"
+    args = "p, 'label', 'old/id'" if kind == "Invariant" else "p, [], [], 'old/id'"
+    declaration = f"check = {constructor}({args})"
+    source = f"{imports}\n{declaration}\n"
+    replacement = declaration.replace("(p,", "(q,")
+    report = _guards(spec, source, source.replace(declaration, replacement))
+    component = {"Invariant": "expression", "NoDeadEnd": "goal"}.get(kind, "predicate")
+    assert report["changed_checks"] == [
+        _check_row(
+            "check",
+            kind.lower(),
+            component,
+            "review",
+            _at("p", 2),
+            _at("q", 2),
+            check_id="old/id",
+        )
+    ]
+    (spec / "actions.py").write_text(imports + "\n")
+    assert _cli(spec)["changed_checks"] == [
+        _check_row(
+            "check",
+            kind.lower(),
+            "declaration",
+            "removed",
+            _at(declaration, 2),
+            None,
+            check_id="old/id",
+        )
+    ]
+
+
+def test_aliased_scenario_flow_action_spec_and_coverage(spec):
+    source = (
+        "import analint as a\n"
+        "from analint import Scenario as Case, Action as Move, DeadActions as Coverage\n"
+        "act = Move(post=[p], id='move')\n"
+        "case = Case(expected=Expect.FAIL)\n"
+        "journey = a.Flow([], [Assert(p)], 'journey/id')\n"
+        "coverage = Coverage([], [[Box(n=0)]], 'coverage/id')\n"
+        "root = a.Spec(max_states=100)\n"
+    )
+    after = (
+        source.replace("post=[p]", "post=[]")
+        .replace("expected=Expect.FAIL", "")
+        .replace("[Assert(p)]", "[]")
+        .replace("[[Box(n=0)]]", "[]")
+        .replace("max_states=100", "")
+    )
+    assert _guards(spec, source, after)["changed_checks"] == [
+        _check_row("act", "action", "post", "removed", _at("p", 3, 0), None, check_id="move"),
+        _check_row(
+            "case",
+            "scenario",
+            "expected",
+            "reversed",
+            _at("Expect.FAIL", 4),
+            {"expression": "Expect.PASS"},
+        ),
+        _check_row(
+            "coverage",
+            "deadactions",
+            "given_any",
+            "review",
+            _at("[[Box(n=0)]]", 6),
+            _at("[]", 6),
+            check_id="coverage/id",
+        ),
+        _check_row(
+            "journey",
+            "flow",
+            "steps",
+            "removed",
+            _at("Assert(p)", 5, 0),
+            None,
+            check_id="journey/id",
+        ),
+        _check_row("root", "spec", "max_states", "review", _at("100", 7), {"expression": "10000"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "import_line,constructor",
+    [
+        ("from unrelated import Reachable", "Reachable"),
+        ("from analint_extra.models.query import Reachable", "Reachable"),
+        ("from unrelated import Other as Reachable", "Reachable"),
+        ("import unrelated as analint", "analint.Reachable"),
+        ("import unrelated as a", "a.Reachable"),
+        ("from .domain import threshold as Reachable", "Reachable"),
+    ],
+)
+def test_unrelated_constructor_imports_are_ignored(spec, import_line, constructor):
+    source = f"{import_line}\ncheck = {constructor}(p)\n"
+    report = _guards(spec, source, source.replace("(p)", "(q)"))
+    assert report["changed_checks"] == report["check_dependency_review"] == []
+    assert report["unresolved_check_review"] == report["membership_review"] == []
+
+
+def test_constructor_becomes_unrecognizable_through_import(spec):
+    declaration = "goal = Reachable(p)"
+    source = f"from analint import Reachable\n{declaration}\n"
+    report = _guards(spec, source, source.replace("from analint", "from unrelated"))
+    assert report["changed_checks"] == [
+        _check_row(
+            "goal",
+            "reachable",
+            "declaration",
+            "review",
+            {**_at(declaration, 2), "constructor": "Reachable"},
+            {**_at(declaration, 2), "constructor": None},
+        )
     ]
 
 
@@ -1971,6 +2141,128 @@ def test_membership_losses_from_contract_removal_or_edit(membership_spec, remove
     ]
 
 
+def test_aliased_membership_and_harmless_constructor_renames(spec):
+    checks = spec / "checks.py"
+    checks.write_text(
+        "from analint import Invariant as Decl, Reachable as Goal\n"
+        "import analint as a\n"
+        "safe = Decl(True, 'label', 'safety')\n"
+        "goal = Goal(True, [], [], 'goal-id')\n"
+        "case = a.Scenario()\n"
+        "opaque = Goal(True, **options)\n"
+    )
+    contracts = spec / "contracts.py"
+    contracts.write_text(
+        "from analint import Contract as Decl\n"
+        "from .checks import safe, goal, opaque\n"
+        "public = Decl(invariants=[safe], queries=[goal, opaque])\n"
+    )
+    source = (
+        "from analint import Spec as Decl\n"
+        "from .contracts import public\n"
+        "from .checks import case\n"
+        "root = Decl(imports=[public], scenarios=[case])\n"
+    )
+    entry = _membership_base(spec, source)
+    entry.write_text(source.replace("as Decl", "as Root").replace("Decl(", "Root("))
+    contracts.write_text(
+        contracts.read_text()
+        .replace("from analint import Contract as Decl", "import analint as a")
+        .replace("Decl(", "a.Contract(")
+    )
+    checks.write_text(
+        checks.read_text()
+        .replace("Invariant as Decl", "Invariant as Safe")
+        .replace("Decl(", "Safe(")
+        .replace("Goal(", "a.Reachable(")
+    )
+    report = _cli(spec)
+    assert report["membership_review"] == report["changed_checks"] == []
+    assert report["check_dependency_review"] == report["unresolved_check_review"] == []
+    entry.write_text(entry.read_text().replace("scenarios=[case]", "scenarios=[]"))
+    contracts.write_text(
+        contracts.read_text()
+        .replace("invariants=[safe]", "invariants=[]")
+        .replace("queries=[goal, opaque]", "queries=[]")
+    )
+    report = _cli(spec)
+    assert report["changed_checks"] == []
+    assert report["membership_review"] == [
+        _membership_row("invariants", "safe", "safety", "contracts.py:public", 3, "safe"),
+        _membership_row("queries", "goal", "goal-id", "contracts.py:public", 3, "goal"),
+        _membership_row("queries", "opaque", None, "contracts.py:public", 3, "opaque"),
+        _membership_row("scenarios", "case", "case", "spec.py:root", 4, "case"),
+    ]
+
+
+def test_bare_submodule_constructor_imports_preserve_check_and_membership_inventory(spec):
+    checks = spec / "checks.py"
+    source = (
+        "from analint.models.query import Reachable\ngoal = Reachable(True, [], [], 'goal-id')\n"
+    )
+    checks.write_text(source)
+    contracts = spec / "contracts.py"
+    contract_source = (
+        "from analint.models.contract import Contract\n"
+        "from .checks import goal\n"
+        "public = Contract(queries=[goal])\n"
+    )
+    contracts.write_text(contract_source)
+    _membership_base(
+        spec,
+        "from analint.models.root import Spec\n"
+        "from .contracts import public\n"
+        "root = Spec(imports=[public])\n",
+    )
+    checks.write_text(source.replace("True", "False"))
+    contracts.write_text(contract_source.replace("queries=[goal]", "queries=[]"))
+    report = _cli(spec)
+    assert report["changed_checks"] == [
+        {
+            **_check_row(
+                "goal",
+                "reachable",
+                "predicate",
+                "review",
+                _at("True", 2),
+                _at("False", 2),
+                check_id="goal-id",
+            ),
+            "key": "book/checks.py:goal",
+        }
+    ]
+    assert report["membership_review"] == [
+        _membership_row("queries", "goal", "goal-id", "contracts.py:public", 3, "goal"),
+    ]
+    assert report["check_dependency_review"] == report["unresolved_check_review"] == []
+
+
+def test_opaque_membership_uses_resolved_named_constructor(spec):
+    source = (
+        "from analint import Reachable as Goal, Spec\n"
+        "goal: Goal = Goal(True)\n"
+        "root = Spec(queries=choose(goal))\n"
+    )
+    entry = _membership_base(spec, source)
+    equivalent = (
+        "import analint as a\n"
+        "goal: a.Reachable = a.Reachable(True)\n"
+        "root = a.Spec(queries=choose(goal))\n"
+    )
+    entry.write_text(equivalent)
+    report = _cli(spec)
+    assert report["changed_checks"] == report["membership_review"] == []
+    entry.write_text(source.replace("Reachable as Goal", "AlwaysHolds as Goal"))
+    report = _cli(spec)
+    [change] = report["changed_checks"]
+    assert change["classification"] == "review"
+    assert change["before"]["constructor"] == "Reachable"
+    assert change["after"]["constructor"] == "AlwaysHolds"
+    [registration] = report["membership_review"]
+    assert registration["category"] == "queries"
+    assert registration["classification"] == "review"
+
+
 def test_membership_retained_by_other_registration_and_benign_moves(membership_spec):
     spec = membership_spec
     source = _CONTRACT_ROOT.replace("[api, retained]", "[api, retained, api], scenarios=[case]")
@@ -2194,7 +2486,8 @@ def test_unresolved_check_helper_body(spec, expression, chain):
 
 
 @pytest.mark.parametrize("contract", [False, True])
-def test_unresolved_generated_registrations(spec, contract):
+@pytest.mark.parametrize("aliased", [False, True])
+def test_unresolved_generated_registrations(spec, contract, aliased):
     (spec / "actions.py").write_text(
         "from analint import Scenario\n"
         "def make_cases():\n"
@@ -2211,6 +2504,13 @@ def test_unresolved_generated_registrations(spec, contract):
         if contract
         else "from .actions import cases\nmodel = Spec(scenarios=cases)\n"
     )
+    if aliased:
+        contracts = spec / "contracts.py"
+        contracts.write_text(
+            "from analint import Contract as Fragment\n"
+            + contracts.read_text().replace("Contract(", "Fragment(")
+        )
+        source = "import analint as a\n" + source.replace("Spec(", "a.Spec(")
     entry = _membership_base(spec, source)
     actions = spec / "actions.py"
     actions.write_text(actions.read_text().replace("Expect.FAIL", "Expect.PASS"))
@@ -2231,6 +2531,45 @@ def test_unresolved_generated_registrations(spec, contract):
         **_at("def make_cases():\n    return [Scenario(expected=Expect.PASS)]", 2),
     }
     assert report == impact("HEAD", entry)
+
+
+def test_aliased_checks_follow_static_and_opaque_dependencies(spec):
+    source = (
+        "from analint import Invariant as Check\n"
+        "import analint as a\n"
+        "p = Box.n > 0\n"
+        "def rule(): return Box.n < 2\n"
+        "safe = Check(p, 'label', 'safety')\n"
+        "goal = a.Reachable(rule(), [], [], 'goal/id')\n"
+    )
+    report = _guards(spec, source, source.replace("> 0", ">= 0").replace("< 2", "< 3"))
+    assert report["changed_checks"] == []
+    assert report["check_dependency_review"] == [
+        _check_row(
+            "safe",
+            "invariant",
+            "expression",
+            "review",
+            {"key": "book/actions.py:p", **_at("Box.n > 0", 3)},
+            {"key": "book/actions.py:p", **_at("Box.n >= 0", 3)},
+            check_id="safety",
+        )
+    ]
+    assert report["unresolved_check_review"] == [
+        {
+            **_check_row(
+                "goal",
+                "reachable",
+                "predicate",
+                "review",
+                {"key": "book/actions.py:rule", **_at("def rule():\n    return Box.n < 2", 4)},
+                {"key": "book/actions.py:rule", **_at("def rule():\n    return Box.n < 3", 4)},
+                check_id="goal/id",
+            ),
+            "reason": "opaque_dependency",
+            "chain": [],
+        }
+    ]
 
 
 def test_unresolved_imported_inputs_cycles_and_generated_assertions(spec):

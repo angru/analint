@@ -7,6 +7,7 @@ import os
 import subprocess
 from collections import defaultdict, deque
 from collections.abc import Iterator, Sequence
+from copy import copy
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import zip_longest
@@ -464,7 +465,38 @@ _MODEL_PREDICATES = ("post", "ensures", "explore_pre", "explore_states")
 _LIMIT_PREDICATES = ("explore_pre", "explore_states")
 
 
-def _named_call(key: str, definition: _Definition | None) -> ast.Call | None:
+@dataclass(frozen=True)
+class _Constructor:
+    kind: str
+    call: ast.Call
+
+
+def _constructor_kind(snapshot: _Snapshot, key: str, func: ast.expr) -> str:
+    """Resolve directly imported constructors in their declaration's module."""
+    if isinstance(func, ast.Name):
+        name, suffix = func.id, ""
+    elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        name, suffix = func.value.id, f".{func.attr}"
+    else:
+        return ""
+    # Local imports and explicit unrelated external imports override the
+    # conventional bare and analint-qualified spellings.
+    imports = snapshot.definitions[key].imports
+    if any(alias == name or alias.startswith(name + ".") for alias in imports):
+        return ""
+    external = snapshot.external_imports[key.rpartition(":")[0]]
+    if name in external:
+        qualified = external[name] + suffix
+        if qualified.startswith("analint."):
+            return qualified.rpartition(".")[2]
+        return ""
+    if name != "analint" and any(alias.startswith(name + ".") for alias in external):
+        return ""
+    return _dsl_name(func)
+
+
+def _named_call(snapshot: _Snapshot, key: str) -> _Constructor | None:
+    definition = snapshot.definitions.get(key)
     if definition is None:
         return None
     node = definition.node
@@ -477,16 +509,19 @@ def _named_call(key: str, definition: _Definition | None) -> ast.Call | None:
             pass
         case _:
             return None
-    return call
+    kind = _constructor_kind(snapshot, key, call.func)
+    return _Constructor(kind, call) if kind in (*_CHECK_POSITIONAL, "Contract") else None
 
 
-def _check_call(key: str, definition: _Definition | None) -> ast.Call | None:
-    call = _named_call(key, definition)
-    return call if call is not None and _dsl_name(call.func) in _CHECK_POSITIONAL else None
+def _check_call(snapshot: _Snapshot, key: str) -> _Constructor | None:
+    constructor = _named_call(snapshot, key)
+    return (
+        constructor if constructor is not None and constructor.kind in _CHECK_POSITIONAL else None
+    )
 
 
-def _positional_prefix(call: ast.Call) -> tuple[dict[str, ast.expr], list[ast.expr]]:
-    positional = _CHECK_POSITIONAL[_dsl_name(call.func)]
+def _positional_prefix(call: ast.Call, kind: str) -> tuple[dict[str, ast.expr], list[ast.expr]]:
+    positional = _CHECK_POSITIONAL[kind]
     bound = {}
     for index, arg in enumerate(call.args):
         if index >= len(positional) or isinstance(arg, ast.Starred):
@@ -495,10 +530,10 @@ def _positional_prefix(call: ast.Call) -> tuple[dict[str, ast.expr], list[ast.ex
     return bound, []
 
 
-def _check_arguments(call: ast.Call) -> dict[str, ast.expr] | None:
+def _check_arguments(constructor: _Constructor) -> dict[str, ast.expr] | None:
     """Bind the directly written arguments, leaving dynamic unpacking opaque."""
-    kind = _dsl_name(call.func)
-    result, remaining = _positional_prefix(call)
+    kind, call = constructor.kind, constructor.call
+    result, remaining = _positional_prefix(call, kind)
     if remaining:
         return None
     for kw in call.keywords:
@@ -531,9 +566,9 @@ def _syntax(node: ast.AST | None) -> str:
 
 
 def _opaque_signature(
-    call: ast.Call, *, compared: Sequence[str] = ()
+    constructor: _Constructor, *, compared: Sequence[str] = ()
 ) -> tuple[list[str], list[str]]:
-    kind = _dsl_name(call.func)
+    kind, call = constructor.kind, constructor.call
     if kind in ("Scenario", "Flow"):
         return (
             [_syntax(arg) for arg in call.args],
@@ -544,7 +579,7 @@ def _opaque_signature(
             ],
         )
     # Compare known arguments by name, but keep the order of opaque unpackings.
-    bound, remaining = _positional_prefix(call)
+    bound, remaining = _positional_prefix(call, kind)
     metadata = _MODEL_OTHER_FIELDS.get(kind, {"id", "label"}).union(compared)
     if kind == "Invariant":
         metadata.update(("description", "tags"))
@@ -840,12 +875,14 @@ def _has_model_checks(kind: str, arguments: dict[str, ast.expr] | None) -> bool:
     return False
 
 
-def _check_identity(key: str, call: ast.Call, arguments: dict[str, ast.expr] | None) -> dict:
-    kind = _dsl_name(call.func)
+def _check_identity(
+    key: str, constructor: _Constructor, arguments: dict[str, ast.expr] | None
+) -> dict:
+    kind, call = constructor.kind, constructor.call
     # A leading positional ID is still known when a later argument is opaque.
     id_arguments = arguments or {}
     if arguments is None and kind not in ("Scenario", "Flow"):
-        id_arguments, _ = _positional_prefix(call)
+        id_arguments, _ = _positional_prefix(call, kind)
     literal_id = next(
         (kw.value for kw in call.keywords if kw.arg == "id"),
         id_arguments.get("id"),
@@ -885,13 +922,13 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
     for key in sorted(before.definitions.keys() | after.definitions.keys()):
         definition = before.definitions.get(key)
         replacement = after.definitions.get(key)
-        old = _check_call(key, definition)
-        new = _check_call(key, replacement)
-        new_kind = _dsl_name(new.func) if new is not None else ""
+        old = _check_call(before, key)
+        new = _check_call(after, key)
+        new_kind = new.kind if new is not None else ""
         if (
             new is not None
             and new_kind in _MODEL_OTHER_FIELDS
-            and (old is None or _dsl_name(old.func) != new_kind)
+            and (old is None or old.kind != new_kind)
         ):
             # Report explicitly supplied exploration inputs on new declarations.
             defaults = {
@@ -899,13 +936,13 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                 for name, default in _check_defaults(new_kind).items()
                 if name not in ("post", "ensures")
             }
-            explicit = {kw.arg: kw.value for kw in new.keywords if kw.arg in defaults}
+            explicit = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
             rows.extend(
                 _check_component_rows(_check_identity(key, new, {}), defaults, {}, explicit)
             )
         if old is None:
             continue
-        kind = _dsl_name(old.func)
+        kind = old.kind
         previous = _check_arguments(old)
         identity = _check_identity(key, old, previous)
         current = _check_arguments(new) if new is not None else None
@@ -916,7 +953,7 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
             classification = "removed" if replacement is None else "review"
             if (
                 new is not None
-                and {kind, _dsl_name(new.func)} == {"Reachable", "Unreachable"}
+                and {kind, new_kind} == {"Reachable", "Unreachable"}
                 and previous is not None
                 and current is not None
                 and "predicate" in previous
@@ -927,13 +964,32 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                 )
             ):
                 classification = "reversed"
+            old_evidence = _evidence(definition.node if definition else None)
+            new_evidence = _evidence(replacement.node if replacement else None)
+            # The declaration spelling alone may hide an import-only switch.
+            if new is not None and (
+                _dsl_name(old.call.func) != kind or _dsl_name(new.call.func) != new_kind
+            ):
+                assert old_evidence is not None and new_evidence is not None
+                old_evidence["constructor"] = kind
+                new_evidence["constructor"] = new_kind
+            elif (
+                new is None
+                and replacement is not None
+                and definition is not None
+                and (_syntax(definition.node) == _syntax(replacement.node))
+            ):
+                assert old_evidence is not None and new_evidence is not None
+                old_evidence["constructor"] = kind
+                resolved = _named_call(after, key)
+                new_evidence["constructor"] = resolved.kind if resolved is not None else None
             rows.append(
                 {
                     **identity,
                     "component": "declaration",
                     "classification": classification,
-                    "before": _evidence(definition.node if definition else None),
-                    "after": _evidence(replacement.node if replacement else None),
+                    "before": old_evidence,
+                    "after": new_evidence,
                 }
             )
             continue
@@ -944,8 +1000,8 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
             if kind in _MODEL_OTHER_FIELDS:
                 # When unpacking is unchanged, explicitly supplied components
                 # on both sides can still be compared independently.
-                previous = {kw.arg: kw.value for kw in old.keywords if kw.arg in defaults}
-                current = {kw.arg: kw.value for kw in new.keywords if kw.arg in defaults}
+                previous = {kw.arg: kw.value for kw in old.call.keywords if kw.arg in defaults}
+                current = {kw.arg: kw.value for kw in new.call.keywords if kw.arg in defaults}
                 compared = [name for name in defaults if name in previous and name in current]
             if _opaque_signature(old, compared=compared) != _opaque_signature(
                 new, compared=compared
@@ -955,8 +1011,8 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
                         **identity,
                         "component": "declaration",
                         "classification": "review",
-                        "before": _evidence(old),
-                        "after": _evidence(new),
+                        "before": _evidence(old.call),
+                        "after": _evidence(new.call),
                     }
                 )
                 continue
@@ -1187,15 +1243,15 @@ def _dependency_changes(
 def _check_dependency_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
     rows = []
     for key in sorted(before.definitions.keys() & after.definitions.keys()):
-        old = _check_call(key, before.definitions[key])
-        new = _check_call(key, after.definitions[key])
-        if old is None or new is None or _dsl_name(old.func) != _dsl_name(new.func):
+        old = _check_call(before, key)
+        new = _check_call(after, key)
+        if old is None or new is None or old.kind != new.kind:
             continue
         previous, current = _check_arguments(old), _check_arguments(new)
         if previous is None or current is None:
             continue
         identity = _check_identity(key, old, previous)
-        for component in _check_defaults(_dsl_name(old.func)):
+        for component in _check_defaults(old.kind):
             if component in previous and component in current:
                 rows.extend(
                     {**identity, "component": component, **change}
@@ -1219,6 +1275,23 @@ def _membership_key(key: str, definition: _Definition) -> str:
     return key
 
 
+def _registration_signature(snapshot: _Snapshot, key: str, definition: _Definition) -> str:
+    constructor = _named_call(snapshot, key)
+    if constructor is None:
+        return _syntax(definition.node)
+    # Opaque registrations may still refer to a named constructor. Compare its
+    # resolved spelling, keeping the original tree for source evidence.
+    node = copy(definition.node)
+    assert isinstance(node, ast.Assign | ast.AnnAssign)
+    func = ast.Name(id=constructor.kind, ctx=ast.Load())
+    node.value = ast.Call(func=func, args=constructor.call.args, keywords=constructor.call.keywords)
+    if isinstance(node, ast.AnnAssign) and (
+        _constructor_kind(snapshot, key, node.annotation) == constructor.kind
+    ):
+        node.annotation = func
+    return _syntax(node)
+
+
 def _opaque_registration(snapshot: _Snapshot, owner: str, node: ast.AST) -> tuple[tuple, dict]:
     # Include the bindings of opaque inputs, so changing an import or a directly
     # named list is visible even when the registration expression has not changed.
@@ -1238,7 +1311,10 @@ def _opaque_registration(snapshot: _Snapshot, owner: str, node: ast.AST) -> tupl
         if target is None:
             continue
         definition = snapshot.definitions.get(target)
-        signature[spelling] = (target, _syntax(definition.node) if definition else "")
+        signature[spelling] = (
+            target,
+            _registration_signature(snapshot, target, definition) if definition else "",
+        )
         references[spelling] = {"target": target}
         if definition is not None:
             references[spelling]["declaration"] = _registration_evidence(target, definition.node)
@@ -1265,11 +1341,8 @@ def _registration(snapshot: _Snapshot, owner: str, call: ast.Call, category: str
     for item in items:
         target = _registration_target(snapshot, owner, item) if literal else None
         if target is not None:
-            declaration = _named_call(target, snapshot.definitions.get(target))
-            if (
-                declaration is not None
-                and _dsl_name(declaration.func) in _MEMBERSHIP_KINDS[category]
-            ):
+            declaration = _named_call(snapshot, target)
+            if declaration is not None and declaration.kind in _MEMBERSHIP_KINDS[category]:
                 target = _membership_key(target, snapshot.definitions[target])
                 registration.targets.setdefault(target, _registration_evidence(owner, item))
                 continue
@@ -1284,23 +1357,23 @@ def _composed_membership(snapshot: _Snapshot) -> dict[tuple[str, str], _Registra
     roots = [
         (key, call)
         for key, definition in snapshot.definitions.items()
-        if (call := _named_call(key, definition)) is not None
-        and _dsl_name(call.func) == "Spec"
+        if (call := _named_call(snapshot, key)) is not None
+        and call.kind == "Spec"
         and _membership_key(key, definition) == key
     ]
     if len(roots) != 1:
         return None
     owner, root = roots[0]
-    imports = _registration(snapshot, owner, root, "imports")
+    imports = _registration(snapshot, owner, root.call, "imports")
     # Match the single root by its role even when its variable is renamed.
     registrations = {("Spec", "imports"): imports}
     for key in [owner, *sorted(imports.targets)]:
-        call = root if key == owner else _named_call(key, snapshot.definitions[key])
+        call = root if key == owner else _named_call(snapshot, key)
         assert call is not None
         for category in _MEMBERSHIP_KINDS:
             if category != "imports":
                 slot = "Spec" if key == owner else key
-                registrations[slot, category] = _registration(snapshot, key, call, category)
+                registrations[slot, category] = _registration(snapshot, key, call.call, category)
     return registrations
 
 
@@ -1313,8 +1386,9 @@ def _registered_checks(registrations: dict[tuple[str, str], _Registration]) -> d
     return checks
 
 
-def _membership_id(key: str, call: ast.Call) -> str | None:
-    arguments, remaining = _positional_prefix(call)
+def _membership_id(key: str, constructor: _Constructor) -> str | None:
+    call = constructor.call
+    arguments, remaining = _positional_prefix(call, constructor.kind)
     value = next((kw.value for kw in call.keywords if kw.arg == "id"), arguments.get("id"))
     if value is None and (remaining or any(kw.arg is None for kw in call.keywords)):
         return None
@@ -1340,7 +1414,7 @@ def _membership_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
             ),
             None,
         )
-        call = _named_call(key, before.definitions[key])
+        call = _named_call(before, key)
         assert call is not None
         rows.append(
             {
@@ -1395,13 +1469,10 @@ def _review_source(snapshot: _Snapshot, key: str) -> tuple[list[ast.AST], bool]:
         return [node], True
     if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
         value = node.value
-        if isinstance(value, ast.Call) and _imported_dsl_name(snapshot, key, value.func) in (
-            *_CHECK_POSITIONAL,
-            "Contract",
-            "Scope",
-            "Lifecycle",
-            "Param",
-            "Bound",
+        if isinstance(value, ast.Call) and (
+            _constructor_kind(snapshot, key, value.func) in (*_CHECK_POSITIONAL, "Contract")
+            or _imported_dsl_name(snapshot, key, value.func)
+            in ("Scope", "Lifecycle", "Param", "Bound")
         ):
             return [], False
         return [value], isinstance(node, ast.Assign) and not all(
@@ -1566,16 +1637,16 @@ def _unresolved_check_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
     def compare(
         old_owner: str,
         new_owner: str,
-        old: ast.Call,
-        new: ast.Call,
+        old: _Constructor,
+        new: _Constructor,
         fields: set[str],
         *,
         registration: bool = False,
         unpacking: bool = True,
     ) -> None:
-        kind = _dsl_name(old.func)
-        previous = _review_components(old, kind, fields)
-        current = _review_components(new, kind, fields)
+        kind = old.kind
+        previous = _review_components(old.call, kind, fields)
+        current = _review_components(new.call, new.kind, fields)
         arguments = _check_arguments(old) if kind in _CHECK_POSITIONAL else {}
         identity = _check_identity(old_owner, old, arguments)
         for component in sorted(previous.keys() & current.keys()):
@@ -1595,10 +1666,10 @@ def _unresolved_check_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
             )
 
     for key in sorted(before.definitions.keys() & after.definitions.keys()):
-        old = _check_call(key, before.definitions[key])
-        new = _check_call(key, after.definitions[key])
-        if old is not None and new is not None and _dsl_name(old.func) == _dsl_name(new.func):
-            compare(key, key, old, new, set(_check_defaults(_dsl_name(old.func))))
+        old = _check_call(before, key)
+        new = _check_call(after, key)
+        if old is not None and new is not None and old.kind == new.kind:
+            compare(key, key, old, new, set(_check_defaults(old.kind)))
 
     previous, current = _composed_membership(before), _composed_membership(after)
     if previous is not None and current is not None:
@@ -1609,11 +1680,11 @@ def _unresolved_check_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
                 continue
             owners.add((old_reg.evidence["owner"], new_reg.evidence["owner"]))
         for old_owner, new_owner in sorted(owners):
-            old = _named_call(old_owner, before.definitions[old_owner])
-            new = _named_call(new_owner, after.definitions[new_owner])
+            old = _named_call(before, old_owner)
+            new = _named_call(after, new_owner)
             assert old is not None and new is not None
             fields = set(_MEMBERSHIP_KINDS)
-            if _dsl_name(old.func) == "Contract":
+            if old.kind == "Contract":
                 fields.remove("imports")
             compare(
                 old_owner,
@@ -1622,7 +1693,7 @@ def _unresolved_check_review(before: _Snapshot, after: _Snapshot) -> list[dict]:
                 new,
                 fields,
                 registration=True,
-                unpacking=_dsl_name(old.func) == "Contract" or old_owner != new_owner,
+                unpacking=old.kind == "Contract" or old_owner != new_owner,
             )
     return rows
 

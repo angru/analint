@@ -299,6 +299,10 @@ def build_server() -> Any:
         Action.post, Action.ensures, Action.explore_pre, Spec.explore_states,
         Spec.initial and Spec.max_states, including added exploration limits.
         The inventory covers direct declarations and reports syntactic evidence.
+        It resolves bare, analint-qualified and explicitly imported constructors
+        per declaring module, including from analint import Reachable as Goal
+        and import analint as a with a.Reachable(...), also for Spec and Contract.
+        Direct imports from Analint submodules work with or without aliases.
         `check_dependency_review` follows retained chains of named values in
         matched checks, including explicit local import aliases and module
         attributes. Whole named arguments forwarded through pure aliases use
@@ -317,7 +321,7 @@ def build_server() -> Any:
         changed source with component, line and dependency-chain evidence for
         review. Explicit metadata and ordinary action references are excluded.
         It does not evaluate helpers, generated checks or runtime membership,
-        resolve arbitrary constructor aliases or analyze top-level loops.
+        resolve arbitrary Python aliases or re-exports, or analyze top-level loops.
         Run check to verify behaviour.
         """
         return source_impact(base, Path(path))

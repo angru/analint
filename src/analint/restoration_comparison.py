@@ -7,9 +7,8 @@ from typing import TYPE_CHECKING
 
 from analint.backends.fast.native import Unsupported
 from analint.deletion_comparison import _check_time, _unknown
-from analint.example_trials import deletion_id, occurrence
+from analint.example_trials import deletion_id, occurrence, trial_status
 from analint.guard_restorations import GUARD_REWRITE_REASONS, RESTORATION_SECTIONS
-from analint.property_trials import deletion_status
 from analint.validator.explorer import build_canonical_initials
 from analint.validator.run_budget import bounded_deadline, current_budget
 
@@ -149,7 +148,7 @@ def _deletion_evidence(review: dict, identity: tuple[str, str, int, str]) -> str
         and review["property_trials"]["status"] != "completed"
     ):
         return "unresolved"
-    if row.get("status") == deletion_status(row):
+    if row.get("status") == trial_status(row):
         return row["status"]
     return "unresolved"
 
@@ -214,15 +213,7 @@ def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
     restoration_detected = (
         restorations["status"] == "completed"
         and not restorations["pending"]
-        and row["status"] == "detected"
-        and bool(row.get("first_failure"))
-        and (
-            (row["example_status"], row["property_status"]) == ("detected", "not_needed")
-            or (
-                row["example_status"] in ("missed", "untested")
-                and row["property_status"] == "detected"
-            )
-        )
+        and row["status"] == trial_status(row) == "detected"
     )
     reasons = []
     if deletion != "detected":

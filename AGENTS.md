@@ -658,10 +658,14 @@ alone leaves static open reasons in place.
 
 Keep one ordered `rule_deletions.rows` record per completed example deletion
 trial, keyed by concrete action ID, component, index and optional path.
-Record property outcomes on these same rows. Stage metadata and pending counts
-live in `example_trials` and `property_trials`; derive counts from completed
-records on interruption. Resolve source edits only with unique, completed
-detection evidence including the first failure where required.
+Record property outcomes on these same rows. Deletions and restorations share
+outcome recording and classification (`trial_status`), including the detection
+check used by source resolution. Stage metadata and pending counts live in
+`example_trials` and `property_trials` for deletions and each restoration inventory
+for restorations. On interruption, reclassify recorded evidence before deriving
+counts and comparisons. Preserve unavailable restorations and stage-specific skip
+reasons. Resolve source edits only with unique, completed detection evidence
+including the first failure where required.
 
 Record deletion and restoration solver outcomes under `comparison` on each
 eligible missed occurrence. Keep joint guard comparisons in

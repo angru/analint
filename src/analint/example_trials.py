@@ -214,6 +214,29 @@ def example_outcome(spec: Spec, examples: list[Scenario | Flow], trial: Trial) -
     }
 
 
+def trial_status(row: dict) -> str:
+    """Classify an occurrence from its replay evidence."""
+    example, prop = row.get("example_status"), row.get("property_status")
+    if row.get("first_failure") and (
+        (example == "detected" and prop == "not_needed")
+        or (example in ("missed", "untested") and prop == "detected")
+    ):
+        return "detected"
+    if example in ("missed", "untested") and prop in ("passed", "no_obligations"):
+        return "missed"
+    return "unresolved"
+
+
+def record_example_outcome(row: dict, outcome: dict) -> None:
+    status = outcome.pop("status")
+    row.update(
+        example_status=status,
+        property_status="not_needed" if status == "detected" else "pending",
+        **outcome,
+    )
+    row["status"] = trial_status(row)
+
+
 def replay_example_trials(
     spec: Spec, result: ValidationResult, sources: dict[str, dict], *, valid: bool
 ) -> None:
@@ -240,18 +263,14 @@ def replay_example_trials(
                 timer.poll()
             trial = deletion_trial(action, part, index, path)
             outcome = example_outcome(spec, examples, trial)
-            status = outcome.pop("status")
             row = {
                 "action_id": action.id,
                 "component": part,
                 "index": index,
                 "rule": trial.rule,
                 "source": sources.get(action.id),
-                "example_status": status,
-                "property_status": "not_needed" if status == "detected" else "pending",
-                "status": "detected" if status == "detected" else "unresolved",
-                **outcome,
             }
+            record_example_outcome(row, outcome)
             if path:
                 row["path"] = path
             if timer is not None:

@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from analint.example_trials import Trial, deletion_id, deletion_trial
+from analint.example_trials import Trial, deletion_id, deletion_trial, trial_status
 from analint.models.root import Spec
 from analint.reporter.base import Code, QueryStatus, Severity, ValidationResult, Verdict
 from analint.validator.run_budget import current_budget, isolated_budget
@@ -128,6 +128,14 @@ def property_outcome(
     return _outcome(spec, variant)
 
 
+def record_property_outcome(row: dict, outcome: dict) -> None:
+    status = outcome.pop("status")
+    if "reason" in row:
+        outcome.setdefault("reason", None)
+    row.update(property_status=status, **outcome)
+    row["status"] = trial_status(row)
+
+
 def replay_property_trials(
     spec: Spec, result: ValidationResult, *, max_states: int | None, sliced: bool, fast: bool
 ) -> None:
@@ -163,24 +171,9 @@ def replay_property_trials(
             timer.poll()
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
-        status = outcome.pop("status")
-        row.update(property_status=status, **outcome)
-        row["status"] = deletion_status(row)
+        record_property_outcome(row, outcome)
     section["pending"] = 0
     section["status"] = "completed"
-
-
-def deletion_status(row: dict) -> str:
-    """Classify an occurrence from its replay evidence."""
-    example, prop = row.get("example_status"), row.get("property_status")
-    if row.get("first_failure") and (
-        (example == "detected" and prop == "not_needed")
-        or (example in ("missed", "untested") and prop == "detected")
-    ):
-        return "detected"
-    if example in ("missed", "untested") and prop in ("passed", "no_obligations"):
-        return "missed"
-    return "unresolved"
 
 
 def finish_deletion_trials(review: dict) -> None:
@@ -222,7 +215,7 @@ def finish_deletion_trials(review: dict) -> None:
         for row in survivors
     )
     for row in rows:
-        row["status"] = deletion_status(row)
+        row["status"] = trial_status(row)
     inventory["status"] = (
         "completed"
         if (

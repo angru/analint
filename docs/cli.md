@@ -23,7 +23,7 @@ and verification. Each invocation sees the current spec declarations.
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--base REV` | Focus `never_fired` notes on actions affected by changes since a local Git commit, retaining other gaps separately |
-| `--full` | With `--base REV`, include source change review in the verdict |
+| `--full` | With `--base REV`, include source change review in the verdict (5-second default deadline) |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -480,6 +480,13 @@ compares source with the resolved Git commit, without executing historical
 Python. It requires `--base` and is incompatible with `--only`/`--check`,
 `--scenario`, `--tag` and `--what-if`.
 
+Full review shares a five-second wall-clock deadline across loading, Git
+comparison, validation and all review trials and solver comparisons. On POSIX,
+use `--deadline 60` to allow more time, or any finite positive value to override
+the default. If the deadline expires, the partial report retains completed
+evidence and identifies unfinished work. Rerun against the same base with a
+larger deadline to review it.
+
 Full review follows top-level local imports and package initializers in each
 revision. It also compares local Python sources already loaded by the current
 check, including imports inside conditionals or functions, against their Git
@@ -789,8 +796,8 @@ Other business rule changes, changes to checks or registration, and additional
 syntax edits keep the review open even when current checks pass.
 
 An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
-check fails or `--strict` finds warnings (exit 1). Engine selection, locks and
-time limits work as in the ordinary check.
+check fails or `--strict` finds warnings (exit 1). Engine selection and locks
+work as in the ordinary check.
 
 ### Limit elapsed time
 
@@ -798,13 +805,19 @@ time limits work as in the ordinary check.
 analint check ./my-spec --fast --deadline 50 --coverage-seconds 10 --explain-work -f json
 ```
 
-Both limits are optional and take finite positive seconds. The deadline runs
-from model loading through change-rule checks and full-review example trials.
+Explicit limits take finite positive seconds. Full change review with
+`--base REV --full` has a five-second default deadline; ordinary checks have no overall
+deadline by default. An explicit `--deadline` overrides the default in either
+direction. The shared deadline runs from model loading and Git comparison
+through validation, deletion and restoration trials, nested property checks
+and solver comparisons.
 The coverage allowance counts only sliced action coverage and counts nested
-fallback time once. When both
-apply, the first exhausted limit stops validation. Reserve extra time for
+fallback time once. When both apply, the first exhausted limit stops validation. Reserve extra time for
 startup, printing the report and cleanup. The CLI uses the POSIX real-time
-interval timer and rejects these options if the timer is unavailable or in use.
+interval timer and rejects explicit time-limit options if the timer is
+unavailable or in use. In that case the implicit full-review deadline uses
+cooperative polling, so blocking operations can extend elapsed time until the
+next checkpoint.
 
 On interruption, JSON includes `interruption` with the limit, active stage,
 location, engine attempts, pending work and provisional decisions for individual
@@ -813,8 +826,9 @@ failure already takes precedence. An interrupted obligation cannot create a
 decisive route. Full-review example trials start after normal exploration work
 reporting and route-lock saving. An interruption during replay identifies the
 active trial and retains completed rows and the pending count. Earlier
-interruptions leave the example stage as `not_run`. The trials do not write
-routes or charge exploration work. The first fallback notice goes to stderr,
+interruptions leave the example stage as `not_run` once the review inventory
+is prepared. If preparation is unfinished, `change_review` may be absent.
+The trials do not write routes or charge exploration work. The first fallback notice goes to stderr,
 leaving JSON on stdout.
 
 ### Account for exploration work

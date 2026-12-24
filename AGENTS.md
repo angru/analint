@@ -641,7 +641,11 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    Compare the loaded IDs per kind with the saved overview. Review `impact`
    including `loop_review` and check for formerly different cases with matching
    inputs, actions and expectations. Explain additions, removals and matches.
-   Fix findings and commit.
+   Finish with `analint check <spec> --base REV --full -f json` against the
+   original revision. The whole review shares a five-second default deadline.
+   Inspect completed evidence and pending work on interruption, and rerun
+   with a larger `--deadline` on POSIX as needed. Unfinished work is
+   INCONCLUSIVE unless a known failure takes precedence. Fix findings and commit.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.

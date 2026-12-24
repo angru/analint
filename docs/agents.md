@@ -91,6 +91,11 @@ refunds could produce this report:
 
 Run `analint check PATH --base REV --full -f json` as the final check. Use the
 original local revision from before the change, including across retries.
+Full review shares five seconds across the entire command by default. If
+`interruption` is present, inspect its pending work and completed evidence.
+On POSIX, rerun with a larger `--deadline` (for example `--deadline 60`) to
+finish the review. Unfinished work leaves the verdict INCONCLUSIVE unless a
+failure already takes precedence.
 Follow `change_review.open_reasons` to the evidence that needs review.
 
 - Compare `changed_checks` with the diff and `membership_review` and

@@ -38,6 +38,8 @@ def report_terminal(
             f"at {stop['location']} ({stop['backend'] or 'check'}, {stop['stage']}).",
             markup=False,
         )
+        option = "--deadline" if stop["limit"] == "deadline" else "--coverage-seconds"
+        console.print(f"Rerun with a larger {option} on POSIX to finish the pending work.")
         for field in ("pending_checks", "pending_actions", "pending_change_rules"):
             if names := stop[field]:
                 console.print(
@@ -59,7 +61,9 @@ def report_terminal(
         return
 
     console.print("[bold]STRUCTURAL[/bold]")
-    if not result.structural_findings:
+    if result.spec_id == "__partial__" and result.interruption is not None:
+        console.print("  [dim]model preparation incomplete[/dim]")
+    elif not result.structural_findings:
         console.print("  [green]OK[/green]   no structural issues")
     else:
         errors = [f for f in result.structural_findings if f.severity == Severity.ERROR]
@@ -97,7 +101,11 @@ def report_terminal(
 
     if not result.scenario_results:
         console.print("[bold]SCENARIOS[/bold]")
-        console.print("  [dim]no scenarios found[/dim]")
+        console.print(
+            "  [dim]no completed scenarios[/dim]"
+            if result.interruption
+            else "  [dim]no scenarios found[/dim]"
+        )
     else:
         console.print("[bold]SCENARIOS[/bold]")
         _print_fixture_rows(chain.from_iterable(map(_scenario_lines, result.scenario_results)))

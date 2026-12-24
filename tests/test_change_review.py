@@ -57,6 +57,86 @@ def check(path, *args, code=0):
     return result.output
 
 
+@pytest.mark.parametrize("format_args", [("-f", "json"), ("-f", "json", "--compact"), ()])
+@pytest.mark.parametrize("stage", ["load", "comparison"])
+def test_default_deadline_before_review_prepared(tmp_path, monkeypatch, format_args, stage):
+    from analint import source_refs
+    from analint.validator import engine, run_budget
+
+    path, _ = baseline(tmp_path)
+    clock = 0.0
+    monkeypatch.setattr(run_budget, "monotonic", lambda: clock)
+    # Simulate platforms without the POSIX timer. Explicit timer options still
+    # require it, but the default must poll cooperatively.
+    monkeypatch.delattr(signal, "setitimer", raising=False)
+    prepare = engine.prepare_model
+    compare = source_refs.review_changes
+
+    def load(*args, **kwargs):
+        nonlocal clock
+        clock += 5 if stage == "load" else 2
+        return prepare(*args, **kwargs)
+
+    def review(*args, **kwargs):
+        nonlocal clock
+        assert clock == 2
+        clock += 3
+        return compare(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "prepare_model", load)
+    monkeypatch.setattr(source_refs, "review_changes", review)
+    args = ("--base", "HEAD", "--full")
+    output = check(path, *args, *format_args, code=4)
+    if format_args:
+        report = json.loads(output)
+        assert report["verdict"] == "INCONCLUSIVE" and not report["passed"]
+        assert report["interruption"]["limit"] == "deadline"
+        assert report["interruption"]["elapsed_seconds"] == 5
+        assert report["interruption"]["pending_checks"] == ["scenario:example", "query:goal"]
+        assert not report["scenarios"] and not report["queries"]
+    else:
+        assert "Partial report" in output and "--deadline" in output
+        assert "INCONCLUSIVE" in output
+    for option in ("--deadline", "--coverage-seconds"):
+        error = json.loads(check(path, *args, option, "10", "-f", "json", code=2))
+        assert "POSIX main thread" in error["error"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+@pytest.mark.parametrize("format_args", [("-f", "json"), ("-f", "json", "--compact"), ()])
+def test_default_alarm_during_loading(tmp_path, monkeypatch, format_args):
+    path, _ = baseline(tmp_path)
+
+    def interrupt(*args, **kwargs):
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr("analint.validator.engine.prepare_model", interrupt)
+    output = check(path, "--base", "HEAD", "--full", *format_args, code=4)
+    if format_args:
+        report = json.loads(output)
+        assert report["verdict"] == "INCONCLUSIVE" and not report["passed"]
+        assert report["interruption"]["location"] == "model preparation"
+        assert "change_review" not in report
+    else:
+        assert "model preparation incomplete" in output
+        assert "--deadline" in output and "INCONCLUSIVE" in output
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_default_deadline_keeps_structural_failure_during_source_comparison(tmp_path, monkeypatch):
+    path, _ = baseline(tmp_path)
+    path.write_text(MODEL.replace("actions=[approve]", "actions=[approve, approve.model_copy()]"))
+
+    def interrupt(*args, **kwargs):
+        signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr("analint.source_refs.review_changes", interrupt)
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=1))
+    assert report["verdict"] == "FAIL"
+    assert any(row["severity"] == "ERROR" for row in report["structural"])
+    assert report["interruption"]["location"] == "change review preparation"
+
+
 @pytest.mark.parametrize(
     "historical_tripwire", ["", '\nraise RuntimeError("Historical source executed")\n']
 )
@@ -1647,8 +1727,9 @@ spec = Spec(id="s", name="S", actions=[family], queries=[check],
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
 @pytest.mark.parametrize("stop_at", [2, 3])
 def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monkeypatch, stop_at):
+    from analint import source_refs
     from analint.reporter.json_reporter import result_to_dict
-    from analint.validator import engine
+    from analint.validator import engine, run_budget
     from analint.validator.run_budget import current_budget
 
     path, _ = baseline(
@@ -1658,16 +1739,33 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
     lock = path.with_name("analint.lock")
     check(path, "--fast", "-f", "json")
     original_lock = lock.read_bytes()
+    started = clock = run_budget.monotonic()
+    monkeypatch.setattr(run_budget, "monotonic", lambda: clock)
+    prepare = engine.prepare_model
+    compare = source_refs.review_changes
     run_checks = engine._run_checks
     outer = None
     calls = 0
     before_trial = None
 
+    def load(*args, **kwargs):
+        nonlocal clock
+        clock += 1
+        return prepare(*args, **kwargs)
+
+    def review(*args, **kwargs):
+        nonlocal clock
+        assert current_budget.get().end == started + 5
+        clock += 1
+        return compare(*args, **kwargs)
+
     def interrupt(prepared, result, *args, **kwargs):
-        nonlocal outer, calls, before_trial
+        nonlocal outer, calls, before_trial, clock
         timer = current_budget.get()
+        assert timer.until == started + 5
         if result.change_review is not None:
             outer = timer
+            clock += 1
             return run_checks(prepared, result, *args, **kwargs)
         calls += 1
         assert timer is not outer and timer.until == outer.until
@@ -1683,9 +1781,13 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
         checked = run_checks(prepared, result, *args, **kwargs)
         assert timer.result is checked and outer.result is not checked
         if calls == stop_at:
-            signal.raise_signal(signal.SIGALRM)
+            clock = started + 5
+        else:
+            clock += 0.25
         return checked
 
+    monkeypatch.setattr(engine, "prepare_model", load)
+    monkeypatch.setattr(source_refs, "review_changes", review)
     monkeypatch.setattr(engine, "_run_checks", interrupt)
     report = json.loads(
         check(
@@ -1694,8 +1796,6 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
             "HEAD",
             "--full",
             "--locked",
-            "--deadline",
-            "10",
             "--explain-work",
             "-f",
             "json",
@@ -1720,6 +1820,7 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
         else [("effect", 1, "pending")]
     )
     assert report["interruption"]["stage"] == "property_trials"
+    assert report["interruption"]["elapsed_seconds"] == 5
     assert report["interruption"]["location"] == (
         "action:approve.pre.1" if stop_at == 2 else "action:approve.effect.1"
     )

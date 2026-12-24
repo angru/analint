@@ -142,13 +142,13 @@ def affected_actions(
 ) -> tuple[str, list[str], bool]:
     """Resolve edited declarations to concrete action IDs and disclose source edits."""
     root, _, commit, before, after = _source_pair(base, path)
-    ids, edited = _affected_actions(root, before, after, spec, modules)
-    return commit, ids, edited
+    concrete, edited = _affected_actions(root, before, after, spec, modules)
+    return commit, sorted(concrete), edited
 
 
 def _affected_actions(
     root: Path, before: _Snapshot, after: _Snapshot, spec: Spec, modules: list[ModuleType]
-) -> tuple[list[str], bool]:
+) -> tuple[dict[str, _ActionPath], bool]:
     keys = sorted(k for k, item in after.definitions.items() if item != before.definitions.get(k))
     _, concrete = _action_paths(root, after.definitions, keys, spec, modules)
     edited = bool(
@@ -157,16 +157,16 @@ def _affected_actions(
         or _loop_review(before, after)
         or _statement_changes(before.statements, after.statements)
     )
-    return sorted(concrete), edited
+    return concrete, edited
 
 
 def review_changes(
     base: str, path: Path, spec: Spec, modules: list[ModuleType]
-) -> tuple[str, list[str], bool, dict]:
+) -> tuple[str, dict[str, _ActionPath], bool, dict]:
     """Keep the source inventory and registered-action scope on the same revision pair."""
     root, relative, commit, before, after = _source_pair(base, path, track_source=True)
     report = _impact_report(relative, commit, before, after)
-    ids, edited = _affected_actions(root, before, after, spec, modules)
+    concrete, edited = _affected_actions(root, before, after, spec, modules)
     # A newly explicit registration has a named current member as evidence,
     # even if an opaque base registration prevents proving its absence there.
     registered = [
@@ -175,10 +175,11 @@ def review_changes(
         if "key" in row and row["after"] is not None and "unresolved" not in row["after"]
     ]
     if registered:
-        _, concrete = _action_paths(
+        _, registrations = _action_paths(
             root, after.definitions, registered, spec, modules, direct_only=True
         )
-        ids = sorted(set(ids) | concrete.keys())
+        for action_id, path_info in registrations.items():
+            concrete.setdefault(action_id, path_info)
     # Keep a syntax-level fallback for changes outside the inventories, including
     # imports and declaration order. Line numbers and comments are absent.
     report["source_edits"] = sorted(
@@ -204,7 +205,7 @@ def review_changes(
         "source_edits": "Source edits may affect behavior outside the static inventory.",
     }
     report["open_reasons"] = {key: reason for key, reason in reasons.items() if report[key]}
-    return commit, ids, edited or bool(report["open_reasons"]), report
+    return commit, concrete, edited or bool(report["open_reasons"]), report
 
 
 def source_refs(

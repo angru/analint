@@ -506,8 +506,8 @@ def _print_change_review(review: dict) -> None:
     console.print(f"[bold]CHANGE REVIEW[/bold]  base {review['base'][:12]}")
     if not review["open_reasons"]:
         console.print("  No source changes detected within the comparison scope.")
-        return
-    console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
+    else:
+        console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
     inventoried = {
         row["key"]
         for section in ("changed_action_rules", "changed_checks")
@@ -563,7 +563,33 @@ def _print_change_review(review: dict) -> None:
             console.print(f"    {row['action_id']}: {refusal}{evidence}", markup=False)
         if len(gaps) > 5:
             console.print(f"    … {len(gaps) - 5} more in JSON.")
-    console.print("  See change_review in -f json for all source and execution evidence.")
+    trials = review["example_trials"]
+    console.print(
+        f"  Example trials: {trials['status']} "
+        f"({len(trials['rows'])} completed, {trials['pending']} pending)",
+        markup=False,
+    )
+    if reason := trials.get("reason"):
+        console.print(f"    {reason}", markup=False)
+    console.print(
+        "    Trials cover all current preconditions and effects of affected actions individually. "
+        "Missed removals may be redundant."
+    )
+    for status, label in (
+        ("missed", "Missed by relevant examples"),
+        ("untested", "No relevant example"),
+    ):
+        rows = [row for row in trials["rows"] if row["status"] == status]
+        if rows:
+            console.print(f"    {label} ({len(rows)})")
+            for row in rows[:5]:
+                console.print(
+                    f"      {row['action_id']} {row['component']}[{row['index']}]: {row['rule']}",
+                    markup=False,
+                )
+            if len(rows) > 5:
+                console.print(f"      … {len(rows) - 5} more in JSON.")
+    console.print("  See change_review in -f json for all source, execution and example evidence.")
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:

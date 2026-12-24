@@ -144,6 +144,7 @@ class PreparedModel:
     never_fired_scope: dict | None = None
     never_fired_scope_note: str | None = None
     change_review: dict | None = None
+    review_sources: dict[str, dict] = field(default_factory=dict)
 
     @property
     def has_structural_errors(self) -> bool:
@@ -234,8 +235,17 @@ def validate(
 
         try:
             if full:
-                commit, ids, edited, prepared.change_review = review_changes(
+                from analint.example_trials import prepare_example_trials
+
+                commit, concrete, edited, prepared.change_review = review_changes(
                     base, path, prepared.spec, prepared.modules
+                )
+                ids = sorted(concrete)
+                prepared.review_sources = {
+                    action_id: row["chain"][-1] for action_id, row in concrete.items()
+                }
+                prepared.change_review["example_trials"] = prepare_example_trials(
+                    prepared.spec, ids
                 )
             else:
                 commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
@@ -369,6 +379,28 @@ def _validate_prepared(
     fast_run = None
     route_lock = None
     spec = prepared.spec
+    if spec is None:
+        result = ValidationResult(
+            spec_id="__empty__",
+            spec_name="(no spec found)",
+            load_errors=[str(e) for e in prepared.load_errors],
+        )
+    else:
+        result = ValidationResult(
+            spec_id=spec.id,
+            spec_name=spec.name,
+            never_fired_scope=prepared.never_fired_scope,
+            never_fired_scope_note=prepared.never_fired_scope_note,
+            change_review=prepared.change_review,
+            limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
+            state_limits=len(spec.explore_states),
+            load_errors=[str(e) for e in prepared.load_errors],
+        )
+
+        result.structural_findings.extend(prepared.structural_findings)
+
+    if prepared.change_review is not None and (timer := current_budget.get()) is not None:
+        timer.result = result
     selection = (
         select_checks(spec, checks, scenario_ids, tags)
         if spec is not None and not prepared.load_errors and not prepared.has_structural_errors
@@ -413,6 +445,7 @@ def _validate_prepared(
             fast_run = FastRun(spec.id, selected=checks is not None, routes=routes, lock=route_lock)
         result = _run_checks(
             prepared,
+            result,
             selection,
             checks is not None,
             max_states,
@@ -448,11 +481,18 @@ def _validate_prepared(
             if timer is not None:
                 timer.poll()
             route_lock.save()
+        if prepared.change_review is not None and spec is not None:
+            from analint.example_trials import replay_example_trials
+
+            replay_example_trials(
+                spec, result, prepared.review_sources, valid=selection is not None
+            )
         return result
 
 
 def _run_checks(
     prepared: PreparedModel,
+    result: ValidationResult,
     selection: Selection | None,
     explicit_checks: bool,
     max_states: int | None,
@@ -465,28 +505,9 @@ def _run_checks(
     fast_run: FastRun | None,
     explain_invariants: bool,
 ) -> ValidationResult:
-    spec, load_errors = prepared.spec, prepared.load_errors
-
+    spec = prepared.spec
     if spec is None:
-        result = ValidationResult(
-            spec_id="__empty__",
-            spec_name="(no spec found)",
-            load_errors=[str(e) for e in load_errors],
-        )
         return result
-
-    result = ValidationResult(
-        spec_id=spec.id,
-        spec_name=spec.name,
-        never_fired_scope=prepared.never_fired_scope,
-        never_fired_scope_note=prepared.never_fired_scope_note,
-        change_review=prepared.change_review,
-        limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
-        state_limits=len(spec.explore_states),
-        load_errors=[str(e) for e in load_errors],
-    )
-
-    result.structural_findings.extend(prepared.structural_findings)
 
     if selection is None:
         return result

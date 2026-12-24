@@ -697,6 +697,21 @@ Keep source evidence and the scenario IDs in `resolved_scenario_additions`.
 Require completed passing validation and preserve strict warnings and
 interruption precedence. Existing deletion coverage is independent.
 
+The additive source proof also covers one fresh, directly declared action
+registered in the root `Spec.actions` list, with new root scenarios in the
+same module. Require at least one rule in explicit `pre` or `effect` lists.
+Other behavioral components (including postconditions, change rules,
+emissions, exploration guards and parameterization) are outside this proof.
+Action uses must be its registration and added Scenario action references.
+Remove the action from both action lists on the retained-model copy before
+reference closure. Require completed passing validation, an accepted
+execution and exact deletion detection with a first failure for every rule
+occurrence, including nested paths. Missing, ambiguous, missed or unresolved
+evidence keeps review open, as does registering a previously declared action.
+Use the existing trial evidence and report the reason in
+`action_execution[].review_resolution`.
+No extra verification or solver is required.
+
 Reuse the scenario removal proof and prepared effect restoration to resolve
 one direct integer literal or existing single-use local integer operand
 change on the same singleton field of an explicitly registered

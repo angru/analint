@@ -696,7 +696,7 @@ description edit when the loaded value matches and restoring the old literal
 reproduces all compared syntax. Keep the scope to simple declarative sources
 with direct Analint imports, plain entity, event and enum classes, and direct
 action registrations and Scenario action references. Scenario and contract
-objects may only be used in explicit registration lists. Reject aliases,
+objects may only be used in explicit registration lists. Reject object aliases,
 helpers, reflective reads, unsupported imports or syntax, opaque registration,
 and supplemental source uncertainty. Preserve evidence in
 `resolved_description_edit` and the existing validation precedence.
@@ -704,11 +704,12 @@ and supplemental source uncertainty. Preserve evidence in
 Full review can resolve additive root `Spec.scenarios` edits through the same
 final path. Require fresh direct Scenario declarations and explicit ordered
 registration, including the first scenario and expected refusals. Removing just
-the additions must reproduce the complete base syntax. Require the simple
-declarative subset above, unique bindings without builtin shadowing, explicit
-unambiguous membership, and identity agreement with the loaded scenarios and
-existing non-parameterized actions. Reclose references from the original
-explicit domain and retained behaviour to ensure new fixtures introduce no
+the additions must reproduce the complete base syntax. Require both declarative
+registration uses and namespace independence in the shared source inspection,
+with their distinct call, attribute, annotation, binding and import restrictions.
+Require explicit unambiguous membership and identity agreement with the loaded
+scenarios and existing non-parameterized actions. Reclose references from the
+original explicit domain and retained behaviour to ensure new fixtures introduce no
 entities, events, scopes or lifecycle changes. Reject indirect reads, opaque or
 duplicate registrations, supplemental source uncertainty and mixed edits.
 Keep source evidence and the scenario IDs in `resolved_scenario_additions`.

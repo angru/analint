@@ -2558,6 +2558,16 @@ def extract_name(source, expression, value=None):
     )
 
 
+def configure_review_solver(monkeypatch, with_solver):
+    from analint import deletion_comparison, restoration_comparison
+
+    if with_solver:
+        pytest.importorskip("z3")
+    else:
+        for module in (deletion_comparison, restoration_comparison):
+            monkeypatch.setattr(module, "_load_solver", lambda: None)
+
+
 @pytest.mark.parametrize("with_solver", [False, True])
 @pytest.mark.parametrize(
     ("constructor", "expression", "component", "index"),
@@ -2572,13 +2582,7 @@ def extract_name(source, expression, value=None):
 def test_exact_name_extraction(
     tmp_path, monkeypatch, with_solver, constructor, expression, component, index
 ):
-    from analint import deletion_comparison, restoration_comparison
-
-    if with_solver:
-        pytest.importorskip("z3")
-    else:
-        for module in (deletion_comparison, restoration_comparison):
-            monkeypatch.setattr(module, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, with_solver)
     source = EXTRACTION_MODEL.replace("Subtract(Item.stock, 1)", f"{constructor}(Item.stock, 1)")
     path, _ = baseline(tmp_path, source)
     path.write_text(extract_name(source, expression))
@@ -2600,8 +2604,7 @@ def test_exact_name_extraction(
     assert "extracted" in resolution["after"]["expression"]
     assert expression in resolution["before"]["expression"]
     assert review["changed_action_rules"] == impact("HEAD", path)["changed_action_rules"]
-    for options in ((), ("--compact",)):
-        report = json.loads(check(path, *args, "-f", "json", *options))
+    for report in review_json_formats(path, code=0):
         assert (
             report["verdict"] == "PASS"
             and report["change_review"]["resolved_name_extraction"] == resolution
@@ -2804,13 +2807,7 @@ def test_literal_description_edit(tmp_path, case):
     ],
 )
 def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
-    from analint import deletion_comparison, restoration_comparison
-
-    if with_solver:
-        pytest.importorskip("z3")
-    else:
-        for module in (deletion_comparison, restoration_comparison):
-            monkeypatch.setattr(module, "_load_solver", lambda: None)
+    configure_review_solver(monkeypatch, with_solver)
     source = EXTRACTION_MODEL
     files = None
     expression, value = "1", None
@@ -2885,6 +2882,40 @@ def test_name_extraction_near_misses(tmp_path, monkeypatch, with_solver, gap):
         assert review["open_reasons"]["changed_checks"]
 
 
+def identity_rewrite(source, rewrite):
+    if rewrite == "extraction":
+        current = extract_name(source, "1")
+        resolution = "resolved_name_extraction"
+    elif rewrite == "description":
+        current = source.replace('description="old"', 'description="new"')
+        resolution = "resolved_description_edit"
+    else:
+        current = source.replace(
+            "spec = Spec", "extra = Scenario(action=consume, given=[Item()])\nspec = Spec"
+        ).replace("scenarios=[example]", "scenarios=[example, extra]")
+        resolution = "resolved_scenario_additions"
+    return current, resolution
+
+
+@pytest.mark.parametrize("rewrite", ["extraction", "description", "scenario"])
+@pytest.mark.parametrize(
+    ("extra", "admitted"),
+    [("len = 1", "description"), ("def helper():\n    return 1", "extraction")],
+)
+def test_source_safety_distinctions(tmp_path, monkeypatch, rewrite, extra, admitted):
+    configure_review_solver(monkeypatch, False)
+    source = DESCRIPTION_MODEL + "\n" + extra + "\n"
+    path, _ = baseline(tmp_path, source)
+    current, resolution = identity_rewrite(source, rewrite)
+    path.write_text(current)
+    result = validate(path, base="HEAD", full=True, fast=False)
+    accepted = rewrite == admitted
+    assert result.verdict == ("PASS" if accepted else "INCONCLUSIVE")
+    assert (resolution in result.change_review) is accepted
+    assert bool(result.change_review["open_reasons"]) is not accepted
+    assert result.change_review["property_trials"]["baseline"]["verdict"] == "PASS"
+
+
 @pytest.mark.parametrize("case", ["failure", "incomplete", "strict", "interrupted"])
 @pytest.mark.parametrize("rewrite", ["extraction", "description", "scenario"])
 def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, case, rewrite):
@@ -2915,17 +2946,7 @@ def test_identity_rewrite_preserves_baseline_precedence(tmp_path, monkeypatch, c
 
         monkeypatch.setattr(restoration_comparison, "compare_restorations", interrupt)
     path, _ = baseline(tmp_path, source)
-    if rewrite == "extraction":
-        current = extract_name(source, "1")
-        resolution = "resolved_name_extraction"
-    elif rewrite == "description":
-        current = source.replace('description="old"', 'description="new"')
-        resolution = "resolved_description_edit"
-    else:
-        current = source.replace(
-            "spec = Spec", "extra = Scenario(action=consume, given=[Item()])\nspec = Spec"
-        ).replace("scenarios=[example]", "scenarios=[example, extra]")
-        resolution = "resolved_scenario_additions"
+    current, resolution = identity_rewrite(source, rewrite)
     path.write_text(current)
     code = 1 if case in ("failure", "strict") else 4
     report = json.loads(check(path, *args, code=code))

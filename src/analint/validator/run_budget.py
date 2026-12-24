@@ -13,6 +13,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from analint.reporter.base import Finding, ValidationResult
+from analint.validator.action_execution import report_action_execution
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
@@ -122,6 +123,7 @@ class RunBudget:
                 completed = {getattr(item, f"{kind}_id") for item in done}
                 pending.extend(f"{kind}:{item.id}" for item in selected if item.id not in completed)
         result.filter_firing_notes()
+        report_action_execution(result, self.selection)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

@@ -19,6 +19,7 @@ from analint.models.query import AlwaysHolds, DeadActions, NoDeadEnd, Reachable,
 from analint.models.root import Query
 from analint.models.scope import InstanceRef
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
+from analint.validator.action_execution import report_exact_firings
 from analint.validator.engine_routes import Preference, Route
 from analint.validator.exploration_work import current_work, measure_stage
 from analint.validator.explorer import (
@@ -361,11 +362,9 @@ def _query_result(graph: Graph, query: Query, *, multi_root: bool) -> QueryResul
 
 
 def _report_firings(graph: Graph, piece: Slice, result: InvariantResult | QueryResult) -> None:
-    if result.status == QueryStatus.PASS and not graph.excluded:
+    if result.status == QueryStatus.PASS and not graph.excluded and piece.actions:
         # A shared whole graph can also contain unrelated transitions.
-        missing = sorted(a.id for a in piece.actions if a.id not in graph.fired)
-        if missing:
-            result.never_fired["canonical"] = missing
+        report_exact_firings(result, (a.id for a in piece.actions), graph.fired)
 
 
 def _summarize(graph: Graph) -> Summary:

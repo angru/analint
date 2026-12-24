@@ -33,6 +33,7 @@ from analint.reporter.base import (
     Severity,
     ValidationResult,
 )
+from analint.validator.action_execution import collect_firings, report_action_execution
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_stage, measure_work
 from analint.validator.model_memo import ModelMemo
@@ -397,6 +398,7 @@ def _validate_prepared(
         prepared.memo.activate(),
         measure_work(explain_work, portfolio=portfolio) as work,
         use_store(None) if cache else nullcontext(),
+        collect_firings(prepared.never_fired_scope if prepared.change_review is not None else None),
     ):
         if (timer := current_budget.get()) is not None and work is not None:
             timer.progress = lambda: work.report(timer.result, spec, max_states, tlc)
@@ -424,6 +426,7 @@ def _validate_prepared(
             explain_invariants,
         )
         result.filter_firing_notes()
+        report_action_execution(result, selection)
         if selection is not None and lock_entry is not None and not result.load_errors:
             from analint.validator.example_constants import example_findings
 
@@ -782,6 +785,8 @@ def _run_checks(
             item.root_query_id = query.id
             if missing := item.never_fired.pop("canonical", None):
                 item.never_fired[f"query:{query.id}"] = missing
+            if observed := item.exact_firings.pop("canonical", None):
+                item.exact_firings[f"query:{query.id}"] = observed
             item.findings = [replace(f, message=f"{source}: {f.message}") for f in item.findings]
             if f"invariant:{item.invariant_id}" not in invariant_locations:
                 incidental.extend(f for f in item.findings if f.code in invariant_codes)
@@ -1005,10 +1010,11 @@ def _run_checks(
                 work.link(f"query:{query.id}", native_graphs.get(query.id))
             del native_graphs
             query_result.elapsed_ms = (query_result.elapsed_ms or 0.0) + setup_ms
-            if (query.given or query.given_any or query.initial is not None) and (
-                missing := query_result.never_fired.pop("canonical", None)
-            ):
-                query_result.never_fired[f"query:{query.id}"] = missing
+            if query.given or query.given_any or query.initial is not None:
+                if missing := query_result.never_fired.pop("canonical", None):
+                    query_result.never_fired[f"query:{query.id}"] = missing
+                if observed := query_result.exact_firings.pop("canonical", None):
+                    query_result.exact_firings[f"query:{query.id}"] = observed
             result.query_results.append(query_result)
             if group in pending_roots and last_query[group] == i:
                 check_own_roots(*pending_roots.pop(group))
@@ -1357,6 +1363,7 @@ def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> 
         primary.never_fired.update(secondary.never_fired)
     else:
         primary.never_fired.clear()
+    primary.exact_firings.update(secondary.exact_firings)
     primary.elapsed_ms = (first.elapsed_ms or 0.0) + (other.elapsed_ms or 0.0)
     if first.attempts is not None or other.attempts is not None:
         primary.attempts = [*(first.attempts or ()), *(other.attempts or ())]

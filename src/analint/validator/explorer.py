@@ -54,6 +54,7 @@ from analint.models.scope import (
     is_present,
 )
 from analint.reporter.base import Code, Finding, InvariantResult, QueryResult, QueryStatus, Severity
+from analint.validator.action_execution import report_exact_firings
 from analint.validator.engine_routes import StockTimeout, stock_deadline, stock_time_limit
 from analint.validator.exploration_limits import (
     admit_transition,
@@ -132,9 +133,7 @@ class Exploration:
         # reduced proof or independent action-coverage run cannot establish absence.
         if result.status == QueryStatus.PASS and not self.capped and not self.excluded:
             ids = self.action_ids if piece is None else (a.id for a in piece.actions)
-            missing = sorted(a for a in ids if a not in self.fired)
-            if missing:
-                result.never_fired["canonical"] = missing
+            report_exact_firings(result, ids, self.fired)
 
     def release_graph(self) -> None:
         """Keep the diagnostics and counts needed for report assembly."""

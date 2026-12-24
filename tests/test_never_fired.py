@@ -99,16 +99,21 @@ def test_query_firing_cannot_hide_a_canonical_miss(tmp_path, flags):
 
 
 def test_partial_graph_does_not_claim_absence():
+    from analint.validator.action_execution import collect_firings
+
     graph = Exploration()
     graph.action_code("unused")
+    graph.action_code("used")
+    graph.fired.add("used")
     result = QueryResult("target", "Reachable")
-    graph.capped = True
-    graph.report_firings(result)
-    assert not result.never_fired
-    graph.capped = False
-    graph.excluded["event"] = "needs payload"
-    graph.report_firings(result)
-    assert not result.never_fired
+    with collect_firings({"actions": ["unused", "used"]}):
+        graph.capped = True
+        graph.report_firings(result)
+        assert not result.never_fired and not result.exact_firings
+        graph.capped = False
+        graph.excluded["event"] = "needs payload"
+        graph.report_firings(result)
+        assert not result.never_fired and not result.exact_firings
 
 
 def test_terminal_bounds_large_lists(capsys):
@@ -135,6 +140,101 @@ def baseline(tmp_path, source=MODEL):
     git("add", "spec.py")
     git("commit", "-m", "baseline", "--no-gpg-sign")
     return path, git("rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("engine", ["--fast", "--no-fast"])
+def test_full_execution_inventory(tmp_path, engine):
+    source = """
+from analint import (Action, AlwaysHolds, Entity, Expect, Flow, Implies, Initial,
+                     Invariant, Not, Param, Refused, Scenario, Set, Spec)
+
+class Account(Entity):
+    funded: bool = True
+    sent: bool = False
+    closed: bool = False
+    error: bool = False
+
+class Other(Entity):
+    active: bool = False
+
+send = Action(pre=[Account.funded, Not(Account.closed)],
+              effect=[Set(Account.funded, False), Set(Account.sent, True)])
+close = Action(pre=[Not(Account.funded), Not(Account.error)],
+               effect=[Set(Account.closed, True)])
+refund = Action(pre=[Account.error, Account.sent],
+                effect=[Set(Account.funded, True), Set(Account.sent, False)])
+unrelated = Action(effect=[Set(Other.active, True)])
+record = Action(params=[Param("n", 1, 2)], pre=[Not(Other.active)],
+                effect=[Set(Other.active, True)])
+blocked = Action(pre=[Account.closed, Account.error], effect=[Set(Account.funded, False)])
+empty = Implies(Account.closed, Not(Account.funded))
+closed_empty = Invariant(empty)
+safe = AlwaysHolds(empty, given=[Account(error=True), Other()])
+example = Flow(given=[Account(error=True)], steps=[send, refund, Refused(refund)])
+accepted = Scenario(action=record.bind(n=1), given=[Other()])
+refused = Scenario(action=record.bind(n=2), given=[Other(active=True)], expected=Expect.FAIL)
+blocked_example = Scenario(action=blocked, given=[Account()], expected=Expect.FAIL)
+spec = Spec(id="bank", name="Bank", actions=[send, close, refund, unrelated, record, blocked],
+            initial=Initial(given=[Account(), Other()]), invariants=[closed_empty],
+            queries=[safe], flows=[example], scenarios=[accepted, refused, blocked_example])
+"""
+    path, _ = baseline(
+        tmp_path,
+        source.replace(
+            "actions=[send, close, refund, unrelated, record, blocked]", "actions=[send]"
+        ).replace("flows=[example], scenarios=[accepted, refused, blocked_example]", "flows=[]"),
+    )
+    path.write_text(source)
+    args = (engine, "--base", "HEAD", "--full")
+    report = json.loads(check(path, *args, "-f", "json", code=4))
+    inventory = report["change_review"]["action_execution"]
+    assert [row["action_id"] for row in inventory] == report["never_fired_scope"]["actions"]
+    rows = {row["action_id"]: row for row in inventory}
+    assert set(rows) == {"blocked", "close", "record(n=1)", "record(n=2)", "refund", "unrelated"}
+    assert rows["unrelated"] == {
+        "action_id": "unrelated",
+        "accepted_scenarios": [],
+        "refused_scenarios": [],
+        "accepted_flows": [],
+        "refused_flows": [],
+        "property_firings": [],
+        "property_misses": [],
+        "property_evidence": "unavailable",
+    }
+    assert rows["record(n=1)"]["accepted_scenarios"] == ["accepted"]
+    assert rows["record(n=1)"]["refused_scenarios"] == []
+    assert rows["record(n=2)"]["accepted_scenarios"] == []
+    assert rows["record(n=2)"]["refused_scenarios"] == ["refused"]
+    refund = rows["refund"]
+    assert refund["accepted_flows"] == refund["refused_flows"] == ["example"]
+    assert refund["property_evidence"] == "exact"
+    assert refund["property_firings"] == [
+        {"kind": "invariant", "id": "closed_empty", "root_group": "query:safe"},
+        {"kind": "query", "id": "safe", "root_group": "query:safe"},
+    ]
+    assert refund["property_misses"] == [
+        {"kind": "invariant", "id": "closed_empty", "root_group": "canonical"},
+    ]
+    assert rows["blocked"]["refused_scenarios"] == ["blocked_example"]
+    assert rows["blocked"]["property_misses"]
+    assert not rows["blocked"]["property_firings"]
+    assert rows["close"]["property_firings"] == [
+        {"kind": "invariant", "id": "closed_empty", "root_group": "canonical"},
+    ]
+    assert rows["close"]["property_misses"] == [
+        {"kind": "invariant", "id": "closed_empty", "root_group": "query:safe"},
+        {"kind": "query", "id": "safe", "root_group": "query:safe"},
+    ]
+    assert not rows["close"]["accepted_flows"] and not rows["close"]["accepted_scenarios"]
+    if engine == "--fast":
+        assert report["invariants"][0]["backend"] == report["queries"][0]["backend"] == "bdd"
+        assert report["invariants"][0]["slice"]["actions"] == 7
+    compact = json.loads(check(path, *args, "-f", "json", "--compact", code=4))
+    assert compact["change_review"]["action_execution"] == inventory
+    terminal = " ".join(check(path, *args, code=4).split())
+    assert "unrelated: no exact property evidence" in terminal
+    assert "blocked: refusal-only examples; exact property miss" in terminal
+    assert "record(n=2): refusal-only examples; no exact property evidence" in terminal
 
 
 def assert_partition(plain, focused):

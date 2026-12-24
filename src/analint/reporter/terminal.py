@@ -544,7 +544,26 @@ def _print_change_review(review: dict) -> None:
             console.print("    " + detail, markup=False)
         if len(rows) > 5:
             console.print(f"    … {len(rows) - 5} more in JSON.")
-    console.print("  See change_review in -f json for all source evidence.")
+    gaps = [
+        row
+        for row in review.get("action_execution", ())
+        if not (row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
+    ]
+    if gaps:
+        console.print(f"  No accepted example or observed property firing ({len(gaps)} actions)")
+        for row in gaps[:5]:
+            refusal = (
+                "refusal-only examples; "
+                if row["refused_scenarios"] or row["refused_flows"]
+                else ""
+            )
+            evidence = (
+                "exact property miss" if row["property_misses"] else "no exact property evidence"
+            )
+            console.print(f"    {row['action_id']}: {refusal}{evidence}", markup=False)
+        if len(gaps) > 5:
+            console.print(f"    … {len(gaps) - 5} more in JSON.")
+    console.print("  See change_review in -f json for all source and execution evidence.")
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:

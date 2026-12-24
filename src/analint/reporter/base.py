@@ -203,6 +203,7 @@ class QueryResult:
     attempts: list[EngineAttempt] | None = None
     never_fired: dict[str, list[str]] = field(default_factory=dict)  # root set → action ids
     never_fired_outside_scope: dict[str, list[str]] = field(default_factory=dict)
+    exact_firings: dict[str, dict[str, bool]] = field(default_factory=dict)  # full review, internal
 
 
 @dataclass
@@ -231,6 +232,7 @@ class InvariantResult:
     never_fired: dict[str, list[str]] = field(default_factory=dict)  # root set → action ids
     exploration_limited: bool = False
     never_fired_outside_scope: dict[str, list[str]] = field(default_factory=dict)
+    exact_firings: dict[str, dict[str, bool]] = field(default_factory=dict)  # full review, internal
 
 
 @dataclass

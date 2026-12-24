@@ -202,10 +202,11 @@ def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
             {
                 (str(f.code), f.location, f.message.replace(str(root) + os.sep, ""))
                 for f in [
-                    *prepared.structural_findings,
+                    # The ordinary report keeps the requested path spelling.
+                    # Compare unloaded warnings only from the resolved entry.
+                    *(f for f in prepared.structural_findings if f.code == Code.ORPHAN),
                     *_unloaded_file_warnings(entry.parent, prepared.modules),
                 ]
-                if f.code in (Code.ORPHAN, Code.UNLOADED_FILE)
             }
         ),
     }

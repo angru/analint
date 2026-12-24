@@ -519,6 +519,38 @@ def test_new_unloaded_file_preserves_ordinary_warning(tmp_path):
     assert any(f["code"] == "model.unloaded_file" for f in r["structural"])
 
 
+@pytest.mark.parametrize("path_form", ["symlink_parent", "dotdot"])
+def test_existing_unloaded_file_with_alternate_entry_path(tmp_path, path_form):
+    parent = tmp_path / "projects"
+    repo = parent / "model"
+    repo.mkdir(parents=True)
+    path = baseline(repo, files={"unused.py": "UNUSED = 1\n"})
+    if path_form == "symlink_parent":
+        alias = tmp_path / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        requested = alias / repo.name
+    else:
+        sibling = parent / "sibling"
+        sibling.mkdir()
+        requested = sibling / ".." / repo.name
+    path.write_text("# comment\n" + path.read_text())
+    report = full(requested, code=0)
+    assert report["change_review"]["new_diagnostics"] == []
+    assert "rule_deletions" not in report["change_review"]
+    assert any(f["code"] == "model.unloaded_file" for f in report["structural"])
+    ordinary = json.loads(check(requested, "--no-fast", "-f", "json"))
+    assert report["structural"] == ordinary["structural"]
+    assert full(requested, "--compact", code=0)["verdict"] == "PASS"
+    assert validate(requested, base="HEAD", full=True).is_successful
+    assert full(requested, "--strict", code=1)["change_review"]["new_diagnostics"] == []
+    (repo / "new_unused.py").write_text("UNUSED = 2\n")
+    report = full(requested)
+    [(code, location, message)] = report["change_review"]["new_diagnostics"]
+    assert code == "model.unloaded_file"
+    assert location == "loader:new_unused.py"
+    assert "'new_unused.py'" in message
+
+
 def test_no_historical_fallback_to_untracked_module(tmp_path, monkeypatch):
     path = baseline(
         tmp_path, "from missing import LIMIT\n" + MODEL.replace("age >= 18", "age >= LIMIT")

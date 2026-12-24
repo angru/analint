@@ -9,18 +9,30 @@ All notable changes to this project are documented here. The format is based on
 
 ### Added
 
-- `impact --base REV` reports changed scenario expectations and flow checkpoints
-  in `changed_checks`, using source evidence without executing either revision.
-- `check --base REV --full` checks the current model, reviews Git source changes
-  statically and replays individual rule deletions and supported restorations.
-  PASS requires a passing current check, no interruption and no open review
-  reasons. The review shares a five-second default deadline across validation
-  and review work; `--deadline` overrides it.
+- `check --base REV --full` validates the current model, compares loaded models
+  and probes individual current rule deletions when the comparison remains open.
+  It executes trusted historical Python from a disposable Git tree in a fresh
+  process. Process separation does not sandbox side effects. PASS requires
+  completed passing current validation, supported loaded model identity and
+  independently verified source syntax. The review shares a five-second default
+  deadline across validation and review work; `--deadline` overrides it.
 
 ### Changed
 
 - The agent guide and skill recommend `check --base REV --full` for final
   change review against the original local revision.
+- `impact --base REV` retains static declaration changes, lost references,
+  affected consumers and static-analysis warnings. History remains static for
+  `impact`, `refs` and `check --base REV` without `--full`.
+
+### Removed
+
+- Detailed static impact inventories (`changed_checks`, `changed_action_rules`,
+  `changed_field_rules`, `check_dependency_review`, `membership_review`,
+  `action_membership_review` and `unresolved_check_review`). Use full review to
+  compare loaded rules, checks and membership.
+- Historical rule restoration trials and review-only SMT comparisons from full
+  review. The standalone `mutate` command retains its solver.
 
 ## [0.18.0] — 2026-12-23
 

@@ -1503,3 +1503,235 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
         k: v for k, v in before_trial.items() if k != "change_review"
     }
     assert lock.read_bytes() == original_lock and current_budget.get() is None
+
+
+FEE_MODEL = """
+from analint import Action, Assert, Entity, Flow, If, Reachable, Scenario, Set, Spec
+
+class Account(Entity):
+    vip: bool = False
+    fee: int = 0
+
+charge = Action(effect=[Set(Account.fee, If(Account.vip, 1, 5))])
+vip = Scenario(action=charge, given=[Account(vip=True)], then=[Account.fee == 1])
+spec = Spec(id="fees", name="Fees", actions=[charge], scenarios=[vip])
+"""
+
+
+@pytest.mark.parametrize("detected_by", [None, "flow", "property"])
+def test_conditional_fee_branch_review(tmp_path, detected_by):
+    path, _ = baseline(tmp_path, FEE_MODEL.replace("If(Account.vip, 1, 5)", "1"))
+    source = FEE_MODEL
+    if detected_by == "flow":
+        source = source.replace(
+            "spec = Spec",
+            "regular = Flow(given=[Account()], steps=[charge, Assert(Account.fee == 5)])"
+            "\nspec = Spec",
+        ).replace("scenarios=[vip])", "scenarios=[vip], flows=[regular])")
+    elif detected_by == "property":
+        source = source.replace(
+            "spec = Spec", "regular = Reachable(Account.fee == 5)\nspec = Spec"
+        ).replace("scenarios=[vip])", "scenarios=[vip], queries=[regular])")
+    path.write_text(source)
+    args = ("--base", "HEAD", "--full")
+    for compact in ((), ("--compact",)):
+        report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+        review = report["change_review"]
+        examples = review["example_trials"]
+        assert examples["total"] == 3 and examples["pending"] == 0
+        whole, then, otherwise = examples["rows"]
+        assert [(r["index"], r.get("path"), r["status"]) for r in (whole, then)] == [
+            (0, None, "detected"),
+            (0, "value.then_value", "detected"),
+        ]
+        assert all(r["first_failure"] == {"kind": "scenario", "id": "vip"} for r in (whole, then))
+        assert otherwise["path"] == "value.else_value" and otherwise["index"] == 0
+        assert otherwise["rule"] == "Replace 5 with 1"
+        assert otherwise["source"] == whole["source"]
+        inventory = review["rule_deletions"]
+        assert inventory["status"] == "completed" and not inventory["unresolved"]
+        properties = review["property_trials"]
+        if detected_by == "flow":
+            assert otherwise["status"] == "detected"
+            assert otherwise["first_failure"] == {"kind": "flow", "id": "regular"}
+            assert properties["total"] == 0 and not inventory["missed"]
+        else:
+            assert otherwise["status"] == "missed"
+            if detected_by == "property":
+                (trial,) = properties["rows"]
+                assert trial["path"] == otherwise["path"] and trial["status"] == "detected"
+                assert trial["first_failure"]["location"] == "query:regular"
+                assert trial["first_failure"]["code"] == "query.not_reachable"
+                assert not inventory["missed"]
+            else:
+                (miss,) = inventory["missed"]
+                assert miss["path"] == otherwise["path"]
+                assert miss["example_status"] == "missed"
+                assert miss["property_status"] == "no_obligations"
+
+    if detected_by is None:
+        terminal = " ".join(check(path, *args, code=4).split())
+        actionable = terminal.split("Rule deletion inventory:", 1)[1]
+        assert "Missed by all applicable checks (1)" in actionable
+        assert "charge effect[0].value.else_value: Replace 5 with 1" in actionable
+
+
+def test_conditional_effect_occurrences_copy_only_the_selected_path(tmp_path):
+    from analint.example_trials import deletion_trial
+    from analint.validator.engine import prepare_model
+
+    source = """
+from analint import Action, Add, BoolValue, Bound, Create, Entity, Event, If, Max, Min
+from analint import Scope, Set, Spec, Subtract, Sum
+
+class Account(Entity):
+    vip: bool = False
+    fee: int = 0
+    credit: int = 0
+    debit: int = 0
+
+class Invoice(Entity):
+    fee: int = 0
+    mirror: int = 0
+    flag: bool = False
+
+class Charged(Event):
+    fee: int
+
+invoices = Scope(Invoice, keys=["new"])
+invoice = Bound("invoice", invoices)
+shared = If(Account.vip, Account.credit, 5)
+nested = If(If(Account.vip, True, False) == True, shared, shared)
+aggregate = If(invoice.fee > 0, 1, 2)
+charge = Action(
+    effect=[
+        Set(Account.fee, nested),
+        Add(Account.credit, shared + shared),
+        Subtract(Account.debit, Sum(invoice, aggregate) + Min(invoice, aggregate)
+                 + Max(invoice, aggregate)),
+        Create(invoices["new"], fee=nested, mirror=shared, flag=BoolValue(shared > 0)),
+    ],
+    emits=[Charged(fee=shared)],
+)
+spec = Spec(id="fees", name="Fees", actions=[charge])
+"""
+    path, _ = baseline(tmp_path, source.replace("Account.credit, 5)", "Account.credit, 6)"))
+    path.write_text(source)
+    prepared = prepare_model(path)
+    (action,) = prepared.spec.actions
+    effects = action.effect
+    set_fee, add_credit, _, create = effects
+    nested = set_fee.value
+    shared = nested.then_value
+    fields = create.fields
+    result = validate(path, base="HEAD", full=True)
+    rows = result.change_review["example_trials"]["rows"]
+    prefixes = {
+        0: ("value", "value.then_value", "value.else_value"),
+        1: ("amount.left", "amount.right"),
+        2: ("amount.left.left.operand", "amount.left.right.operand", "amount.right.operand"),
+        3: ("fields.fee", "fields.fee.then_value", "fields.fee.else_value", "fields.mirror"),
+    }
+    assert [(r["index"], r.get("path")) for r in rows] == [
+        (index, occurrence)
+        for index, paths in prefixes.items()
+        for occurrence in (
+            None,
+            *(f"{p}.{arm}" for p in paths for arm in ("then_value", "else_value")),
+        )
+    ]
+    assert all(r["status"] == "untested" for r in rows)
+    assert rows[1]["rule"] == rows[2]["rule"]  # Equal arms still get separate rows.
+
+    trial = deletion_trial(action, "effect", 3, "fields.fee.else_value.then_value")
+    assert all(a is b for a, b in zip(trial.variant.effect[:3], effects[:3], strict=True))
+    changed = trial.variant.effect[3]
+    assert changed.target is create.target and changed.fields is not fields
+    assert changed.fields["mirror"] is shared and changed.fields["flag"] is fields["flag"]
+    updated = changed.fields["fee"]
+    assert updated.condition is nested.condition and updated.then_value is shared
+    assert updated.else_value.condition is shared.condition
+    assert updated.else_value.arms == (5, 5)
+    arithmetic = deletion_trial(action, "effect", 1, "amount.left.else_value").variant
+    assert arithmetic.effect[1].amount.left.else_value is shared.then_value
+    assert arithmetic.effect[1].amount.right is shared
+    assert prepared.spec.actions[0] is action and action.effect is effects
+    assert set_fee.value is nested and nested.else_value is shared
+    assert add_credit.amount.left is add_credit.amount.right is shared
+    assert create.fields is fields and fields["fee"] is nested and fields["mirror"] is shared
+    assert shared.then_value is add_credit.field and shared.else_value == 5
+
+
+def test_conditional_trials_preserve_bindings_and_lazy_selection(tmp_path):
+    from analint.validator.engine import prepare_model
+
+    source = """
+from analint import Action, Entity, If, Param, Scenario, Set, Spec
+
+class Account(Entity):
+    vip: bool = True
+    fee: int = 0
+
+n = Param("n", 1, 2)
+charge = Action(params=[n], effect=[Set(Account.fee, If(Account.vip, n, 1 // Account.fee))])
+first = Scenario(action=charge.bind(n=1), given=[Account()], then=[Account.fee == 1])
+second = Scenario(action=charge.bind(n=2), given=[Account()], then=[Account.fee == 2])
+spec = Spec(id="fees", name="Fees", actions=[charge], scenarios=[first, second])
+"""
+    path, _ = baseline(tmp_path, source.replace("If(Account.vip, n, 1 // Account.fee)", "n"))
+    path.write_text(source)
+    prepared = prepare_model(path)
+    first, second = prepared.spec.actions
+    declaration = prepared.spec._declared_actions[0]
+    declared_value = declaration.effect[0].value
+    result = validate(path, base="HEAD", full=True)
+    assert all(r.passed for r in result.scenario_results)
+    rows = result.change_review["example_trials"]["rows"]
+    assert [(r["action_id"], r.get("path"), r["status"]) for r in rows] == [
+        (f"charge(n={n})", occurrence, status)
+        for n in (1, 2)
+        for occurrence, status in (
+            (None, "detected"),
+            ("value.then_value", "detected"),
+            ("value.else_value", "missed"),
+        )
+    ]
+    assert [rows[i]["rule"] for i in (2, 5)] == [
+        "Replace (1 // Account.fee) with 1",
+        "Replace (1 // Account.fee) with 2",
+    ]
+    assert [rows[i]["first_failure"]["id"] for i in (1, 4)] == ["first", "second"]
+    assert first._bindings == {"n": 1} and second._bindings == {"n": 2}
+    assert first.effect[0].value.then_value == 1 and second.effect[0].value.then_value == 2
+    assert declaration.effect[0].value is declared_value
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_interrupted_conditional_example_trial_retains_branch_path(tmp_path, monkeypatch):
+    from analint import example_trials
+
+    path, _ = baseline(tmp_path, FEE_MODEL.replace("If(Account.vip, 1, 5)", "1"))
+    path.write_text(FEE_MODEL)
+    first_failure = example_trials.first_failure
+
+    def interrupt(spec, examples, trial):
+        if trial.path == "value.else_value":
+            signal.raise_signal(signal.SIGALRM)
+        return first_failure(spec, examples, trial)
+
+    monkeypatch.setattr(example_trials, "first_failure", interrupt)
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
+    )
+    assert report["interruption"]["stage"] == "example_trials"
+    assert report["interruption"]["location"] == "action:charge.effect.0.value.else_value"
+    review = report["change_review"]
+    examples = review["example_trials"]
+    assert (examples["status"], examples["total"], examples["pending"]) == ("interrupted", 3, 1)
+    assert [(r.get("path"), r["status"]) for r in examples["rows"]] == [
+        (None, "detected"),
+        ("value.then_value", "detected"),
+    ]
+    assert examples["rows"][1]["first_failure"] == {"kind": "scenario", "id": "vip"}
+    assert review["rule_deletions"]["pending_examples"] == 1
+    assert report["scenarios"][0]["passed"]

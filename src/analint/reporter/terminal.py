@@ -577,8 +577,8 @@ def _print_change_review(review: dict) -> None:
     if reason := trials.get("reason"):
         console.print(f"    {reason}", markup=False)
     console.print(
-        "    Trials cover current preconditions, nested And/Or operands and effects "
-        "of affected actions individually."
+        "    Trials delete preconditions, nested And/Or operands and whole effects, "
+        "and replace conditional effect branches individually."
     )
     for status, label in (
         ("missed", "Missed by relevant examples"),
@@ -633,7 +633,7 @@ def _print_change_review(review: dict) -> None:
         console.print(
             f"    {inventory['pending_examples']} unfinished example trials (rows unavailable)"
         )
-    console.print("    Missed removals may be redundant.")
+    console.print("    Missed removals may be redundant. Missed replacements may be equivalent.")
     console.print("  See change_review in -f json for all review evidence.")
 
 

@@ -1,4 +1,4 @@
-"""Check current rule deletions that survived the full review's example stage."""
+"""Check current rule variants that survived the full review's example stage."""
 
 from dataclasses import replace
 

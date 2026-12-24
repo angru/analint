@@ -309,6 +309,9 @@ detections of deletion and restoration for that exact effect. Inspect
 evidence. Assert a result that differs both from leaving the field unchanged
 and from restoring the old operand. Changes to existing checks or constants
 shared with them keep the review open.
+Changed guard thresholds with added boundary scenarios and guard removals with
+new scenarios registered in a contract across modules can remain INCONCLUSIVE
+despite passing ordinary checks and successful trial detections.
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If

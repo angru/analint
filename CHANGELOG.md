@@ -11,6 +11,11 @@ All notable changes to this project are documented here. The format is based on
 
 - `impact --base REV` reports changed scenario expectations and flow checkpoints
   in `changed_checks`, using source evidence without executing either revision.
+- `check --base REV --full` checks the current model, reviews Git source changes
+  statically and replays individual rule deletions and supported restorations.
+  PASS requires a passing current check, no interruption and no open review
+  reasons. The review shares a five-second default deadline across validation
+  and review work; `--deadline` overrides it.
 
 ### Changed
 

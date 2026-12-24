@@ -619,7 +619,7 @@ fine-grained kernel gate is `tests/test_transition_conformance.py`: agreed
 semantics stay green; known target changes are `xfail(strict=True)`, so fixing
 one produces XPASS/failure until its marker is deliberately removed.
 
-Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclusive (a query exhausted its exploration budget — proved nothing). JSON carries a three-valued `verdict` (PASS/FAIL/INCONCLUSIVE); `passed` is true only on an effective PASS (and honours `--strict`).
+Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclusive (incomplete verification or open full change review). JSON carries a three-valued `verdict` (PASS/FAIL/INCONCLUSIVE); `passed` is true only on an effective PASS (and honours `--strict`).
 
 ## Working on a spec as an agent (the intended loop)
 
@@ -818,6 +818,11 @@ domain reclosure with the restored guard and retained behaviour, and a
 completed unique exact restoration detected first by the new accepting scenario
 on a passing, nonempty baseline. Keep the existing gates, historical
 observations and independent reversal probe when the gap is eventually closed.
+
+A changed guard threshold with fresh root scenarios also remains open, even
+when deletion and restoration are independently detected. `_guard_rewrite`
+requires identical predicates; the integer operand proof covers effects.
+See the acceptance evidence in `docs/cli.md`.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.

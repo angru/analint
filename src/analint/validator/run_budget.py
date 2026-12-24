@@ -125,12 +125,23 @@ class RunBudget:
         result.filter_firing_notes()
         report_action_execution(result, self.selection)
         if result.change_review is not None:
-            trials = result.change_review["example_trials"]
-            # The alarm can arrive between appending a completed row and
-            # decrementing the counter. The completed rows are authoritative.
-            trials["pending"] = trials["total"] - len(trials["rows"])
-            if trials["status"] == "running":
-                trials["status"] = "interrupted"
+            for name in ("example_trials", "property_trials"):
+                trials = result.change_review[name]
+                # The alarm can arrive between appending a completed row and
+                # decrementing the counter. The completed rows are authoritative.
+                trials["pending"] = trials["total"] - len(trials["rows"])
+                if trials["status"] == "running":
+                    trials["status"] = "interrupted"
+            properties = result.change_review["property_trials"]
+            if properties["status"] == "not_run":
+                examples = result.change_review["example_trials"]
+                if examples["status"] != "completed":
+                    properties.update(status="skipped", reason="Example trials did not complete.")
+                else:
+                    total = sum(r["status"] in ("missed", "untested") for r in examples["rows"])
+                    properties.update(
+                        total=total, pending=total, reason="Property trials did not start."
+                    )
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()
@@ -151,6 +162,26 @@ class RunBudget:
 
 
 current_budget: ContextVar[RunBudget | None] = ContextVar("check_budget", default=None)
+
+
+@contextmanager
+def isolated_budget() -> Generator[None]:
+    """Keep nested validation's progress private while respecting the armed deadline."""
+    outer = current_budget.get()
+    if outer is None:
+        yield
+        return
+    outer.poll()
+    # No separate coverage allowance or alarm: the enclosing run owns the
+    # timer. Cooperative backend deadlines still use the same absolute limit.
+    nested = RunBudget(None, None)
+    nested.end = nested.until = outer.until
+    token = current_budget.set(nested)
+    try:
+        yield
+        nested.poll()
+    finally:
+        current_budget.reset(token)
 
 
 def bounded_deadline(deadline: float | None) -> float | None:

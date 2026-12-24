@@ -475,6 +475,7 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
         "pending": 1,
         "rows": [],
     }
+    assert report["change_review"]["property_trials"]["status"] == "skipped"
     (execution,) = report["change_review"]["action_execution"]
     assert execution["action_id"] == "approve"
     assert not execution["accepted_scenarios"] and not execution["refused_scenarios"]
@@ -749,6 +750,7 @@ def test_example_trials_skip_invalid_or_failed_baseline(tmp_path, invalid):
     assert trials["reason"]
     assert trials["pending"] == trials["total"] == (3 if invalid else 2)
     assert not trials["rows"]
+    assert report["change_review"]["property_trials"]["status"] == "skipped"
 
 
 def test_example_trials_run_despite_failed_property(tmp_path):
@@ -762,6 +764,10 @@ def test_example_trials_run_despite_failed_property(tmp_path):
     assert report["queries"][0]["status"] == "FAIL"
     assert report["change_review"]["example_trials"]["status"] == "completed"
     assert report["change_review"]["example_trials"]["pending"] == 0
+    properties = report["change_review"]["property_trials"]
+    assert properties["status"] == "skipped" and "FAIL" in properties["reason"]
+    assert properties["total"] == properties["pending"] == 2
+    assert not properties["rows"]
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
@@ -832,3 +838,249 @@ spec = Spec(id="s", name="S", actions=actions)
     (row,) = result.change_review["example_trials"]["rows"]
     assert row["action_id"] == "open" and row["status"] == "untested"
     assert row["source"] == {"id": "spec.py:actions", "line": 5}
+    properties = result.change_review["property_trials"]
+    assert properties["status"] == "skipped" and "No property" in properties["reason"]
+    assert properties["total"] == properties["pending"] == 1
+    assert not properties["rows"]
+
+
+PROPERTY_MODEL = """
+from analint import Action, Entity, Implies, Invariant, Reachable, Scenario, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: bool = False
+    done: bool = False
+approve = Action(pre=[Gate.eligible, Gate.opened == False],
+                 effect=[Set(Gate.opened, True), Set(Gate.done, True)])
+example = Scenario(action=approve, given=[Gate(eligible=True)], then=[Gate.opened])
+safe = Invariant(Implies(Gate.opened, Gate.eligible))
+goal = Reachable(Gate.done == True, given=[Gate(eligible=True)])
+spec = Spec(id="s", name="S", actions=[approve], scenarios=[example],
+            invariants=[safe], queries=[goal])
+"""
+
+
+@pytest.mark.parametrize("compact", [(), ("--compact",)])
+def test_property_trials_check_only_example_survivors(tmp_path, compact):
+    path, _ = baseline(
+        tmp_path, PROPERTY_MODEL.replace("Gate.opened == False", "Gate.done == False")
+    )
+    path.write_text(PROPERTY_MODEL)
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=4))
+    review = report["change_review"]
+    assert report["scenarios"][0]["passed"]
+    assert report["invariants"][0]["status"] == report["queries"][0]["status"] == "PASS"
+    assert review["open_reasons"]
+    examples = review["example_trials"]["rows"]
+    assert [r["status"] for r in examples] == ["missed", "missed", "detected", "missed"]
+    trials = review["property_trials"]
+    assert trials["status"] == "completed" and trials["total"] == 3 and trials["pending"] == 0
+    assert [(r["component"], r["index"], r["status"]) for r in trials["rows"]] == [
+        ("pre", 0, "detected"),
+        ("pre", 1, "passed"),
+        ("effect", 1, "detected"),
+    ]
+    for row, example in zip(trials["rows"], [examples[0], examples[1], examples[3]], strict=True):
+        assert {k: row[k] for k in ("action_id", "component", "index", "rule", "source")} == {
+            k: example[k] for k in ("action_id", "component", "index", "rule", "source")
+        }
+    guard, _, effect = trials["rows"]
+    assert guard["first_failure"]["location"] == "invariant:safe"
+    assert guard["first_failure"]["code"] == "invariant.violated"
+    assert effect["first_failure"]["location"] == "query:goal"
+    assert effect["first_failure"]["code"] == "query.not_reachable"
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert (
+        "Property trials: completed (2 detected, 1 passed, 0 inconclusive, 0 invalid, 0 pending)"
+        in terminal
+    )
+
+
+def test_property_trials_respect_budget_and_skip_inconclusive_baseline(tmp_path):
+    source = """
+from analint import Action, Add, Entity, Invariant, Spec
+class Counter(Entity):
+    value: int = 0
+advance = Action(pre=[Counter.value < 1], effect=[Add(Counter.value, 1)])
+nonnegative = Invariant(Counter.value >= 0)
+spec = Spec(id="s", name="S", actions=[advance], invariants=[nonnegative])
+"""
+    path, _ = baseline(tmp_path, source.replace("Counter.value < 1", "Counter.value < 2"))
+    path.write_text(source)
+    report = validate(path, base="HEAD", full=True, sliced=False, max_states=3)
+    assert report.invariant_results[0].status == "PASS"
+    trials = report.change_review["property_trials"]
+    assert trials["status"] == "completed" and trials["pending"] == 0
+    assert [r["status"] for r in trials["rows"]] == ["inconclusive", "passed"]
+    assert trials["rows"][0]["reason"] and "first_failure" not in trials["rows"][0]
+    report = validate(path, base="HEAD", full=True, sliced=False, max_states=1)
+    trials = report.change_review["property_trials"]
+    assert trials["status"] == "skipped" and "INCONCLUSIVE" in trials["reason"]
+    assert trials["total"] == trials["pending"] == 2 and not trials["rows"]
+
+
+def test_property_trials_include_action_ensures(tmp_path):
+    source = """
+from analint import Action, Entity, Set, Spec
+class Gate(Entity):
+    opened: bool = False
+open_gate = Action(effect=[Set(Gate.opened, True)], ensures=[Gate.opened])
+spec = Spec(id="s", name="S", actions=[open_gate])
+"""
+    path, _ = baseline(
+        tmp_path, source.replace("Set(Gate.opened, True)", "Set(Gate.opened, False)")
+    )
+    path.write_text(source)
+    result = validate(path, base="HEAD", full=True)
+    (row,) = result.change_review["property_trials"]["rows"]
+    assert row["status"] == "detected"
+    assert row["first_failure"]["code"] == "transition.ensure_violated"
+    assert row["first_failure"]["location"] == "action:open_gate"
+    assert not result.exploration_findings
+
+
+def test_property_trials_do_not_credit_vacuous_queries(tmp_path):
+    source = """
+from analint import Action, Entity, NoDeadEnd, Set, Spec
+class Gate(Entity):
+    opened: bool = False
+open_gate = Action(effect=[Set(Gate.opened, True)])
+recovery = NoDeadEnd(Gate.opened, where=Gate.opened)
+spec = Spec(id="s", name="S", actions=[open_gate], queries=[recovery])
+"""
+    path, _ = baseline(
+        tmp_path, source.replace("Set(Gate.opened, True)", "Set(Gate.opened, False)")
+    )
+    path.write_text(source)
+    result = validate(path, base="HEAD", full=True)
+    assert result.query_results[0].status == "PASS"
+    (row,) = result.change_review["property_trials"]["rows"]
+    assert row["status"] == "invalid" and "query.vacuous" in row["reason"]
+    assert "first_failure" not in row
+
+
+def test_property_trials_preserve_concrete_bindings_and_enabled(tmp_path, monkeypatch):
+    from analint.validator import engine
+
+    source = """
+from analint import Action, AlwaysHolds, Enabled, Entity, Initial, Not, Param, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: bool = False
+family = Action(params=[Param("n", 1, 2)], pre=[Gate.eligible], effect=[Set(Gate.opened, True)])
+first = family.bind(n=1)
+check = AlwaysHolds(Not(Enabled(first)))
+spec = Spec(id="s", name="S", actions=[family], queries=[check],
+            initial=Initial(), explore_states=[Gate.opened == False])
+"""
+    path, _ = baseline(tmp_path, source.replace("pre=[Gate.eligible]", "pre=[Gate.opened]"))
+    path.write_text(source)
+    prepared = engine.prepare_model(path)
+    spec = prepared.spec
+    first, second = spec.actions
+    declarations = spec._declared_actions
+    pre, effect = first.pre, first.effect
+    validate_spec = engine.validate_spec
+    seen = []
+
+    def trial(model, **kwargs):
+        assert model is not spec
+        assert model.initial is spec.initial and model.explore_states is spec.explore_states
+        assert (
+            model.queries is spec.queries
+            and model.queries[0].predicate is spec.queries[0].predicate
+        )
+        assert not model.scenarios and not model.flows
+        assert sum(a is b for a, b in zip(model.actions, spec.actions, strict=True)) == 1
+        assert any(model._declared_actions[-1] is a for a in (first, second))
+        assert all(a is b for a, b in zip(model._declared_actions[:-1], declarations, strict=True))
+        assert kwargs == {"max_states": 5, "sliced": True, "fast": False}
+        seen.append(model.actions)
+        return validate_spec(model, **kwargs)
+
+    monkeypatch.setattr(engine, "prepare_model", lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(engine, "validate_spec", trial)
+    result = validate(path, base="HEAD", full=True, max_states=5, fast=False)
+    assert len(seen) == 4
+    assert all(r["status"] == "passed" for r in result.change_review["property_trials"]["rows"])
+    assert spec._declared_actions is declarations
+    assert spec.actions[0] is first and spec.actions[1] is second
+    assert first.pre is pre and first.effect is effect
+    assert result.query_results[0].status == "PASS"
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monkeypatch):
+    from analint.reporter.json_reporter import result_to_dict
+    from analint.validator import engine
+    from analint.validator.run_budget import current_budget
+
+    path, _ = baseline(
+        tmp_path, PROPERTY_MODEL.replace("Gate.opened == False", "Gate.done == False")
+    )
+    path.write_text(PROPERTY_MODEL)
+    lock = path.with_name("analint.lock")
+    check(path, "--fast", "-f", "json")
+    original_lock = lock.read_bytes()
+    run_checks = engine._run_checks
+    outer = None
+    calls = 0
+    before_trial = None
+
+    def interrupt(prepared, result, *args, **kwargs):
+        nonlocal outer, calls, before_trial
+        timer = current_budget.get()
+        if result.change_review is not None:
+            outer = timer
+            return run_checks(prepared, result, *args, **kwargs)
+        calls += 1
+        assert timer is not outer and timer.until == outer.until
+        assert outer.result.change_review is not None
+        assert outer.result.exploration_work is not None
+        assert outer.result.query_results[0].status == "PASS"
+        assert lock.read_bytes() == original_lock
+        assert prepared.spec.scenarios == []
+        fast_run = args[-2]
+        assert fast_run is not None and fast_run.lock is None and not fast_run.routes
+        if calls == 1:
+            before_trial = json.loads(json.dumps(result_to_dict(outer.result, compact=True)))
+        checked = run_checks(prepared, result, *args, **kwargs)
+        assert timer.result is checked and outer.result is not checked
+        if calls == 2:
+            signal.raise_signal(signal.SIGALRM)
+        return checked
+
+    monkeypatch.setattr(engine, "_run_checks", interrupt)
+    report = json.loads(
+        check(
+            path,
+            "--base",
+            "HEAD",
+            "--full",
+            "--locked",
+            "--deadline",
+            "10",
+            "--explain-work",
+            "-f",
+            "json",
+            "--compact",
+            code=4,
+        )
+    )
+    trials = report["change_review"]["property_trials"]
+    assert trials["status"] == "interrupted" and trials["pending"] == 2
+    assert len(trials["rows"]) == 1 and trials["rows"][0]["status"] == "detected"
+    assert report["interruption"]["stage"] == "property_trials"
+    assert report["interruption"]["location"] == "action:approve.pre.1"
+    assert report["interruption"]["pending_checks"] == []
+    assert report["invariants"][0]["status"] == report["queries"][0]["status"] == "PASS"
+    assert report["scenarios"][0]["passed"]
+    assert report["change_review"]["action_execution"][0]["accepted_scenarios"] == ["example"]
+    assert (
+        report["change_review"]["action_execution"]
+        == before_trial["change_review"]["action_execution"]
+    )
+    assert {k: v for k, v in report.items() if k not in ("change_review", "interruption")} == {
+        k: v for k, v in before_trial.items() if k != "change_review"
+    }
+    assert lock.read_bytes() == original_lock and current_budget.get() is None

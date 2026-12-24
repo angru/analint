@@ -536,6 +536,35 @@ a reason. Original property verdicts do not gate replay. The trials are
 informational and run without new property exploration, solver or witness
 search.
 
+`change_review.property_trials` follows a completed example stage and checks
+only its `missed` and `untested` deletions against the current model's invariants,
+queries and action change rules (`ensures`). The original validation must
+have passed, disregarding the review's own open reasons. Incomplete examples,
+a failed or inconclusive baseline, or no property obligations skip this stage
+with a reason.
+
+Each variant removes examples, replaces one concrete executable action and
+keeps the original declarations (including `Enabled` references), initial
+states, limits and properties. It runs with the selected state budgets and
+slicing settings, using stock or the automatic fast portfolio when active.
+Variants have fresh preparation and do not read or learn engine lock routes,
+inherit engine overrides, or reuse the baseline exploration cache. They share
+the command's wall-clock deadline while leaving its validation results and
+execution evidence intact.
+
+The section uses the same `status`, `total`, `pending` and completed `rows`
+structure. Its total counts survivors of the completed example stage. Each
+row retains the action, component, index, rule and source from that stage.
+`detected` includes a `first_failure` finding with its code, location and
+message for a definite property violation or transition defect. `passed`
+means the variant passed validation. `inconclusive` or `invalid` includes a
+reason when checks could not decide the variant or it failed without such
+evidence. Warnings, missing checks, exhausted budgets and structural errors
+alone never establish detection. A passing variant does not prove equivalence.
+If the deadline interrupts a trial, completed rows remain visible and the
+interruption identifies the active deletion. The terminal summarizes the
+outcomes.
+
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when
 current checks pass. The static inventory has limited coverage of Python source

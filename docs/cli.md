@@ -908,6 +908,22 @@ the previous operand's result.
 Other business rule changes, changes to existing checks or registration, and
 additional syntax edits keep the review open even when current checks pass.
 
+In particular, removing a named top-level guard and adding an acceptance
+scenario in another module, registered by direct import into an existing
+`Contract`, remains open. The taskboard inactive-user move example passes
+ordinary validation. Full review detects restoration of the removed guard,
+with `move-card/inactive-user` as its first failure. Independently restoring
+the guard fails exactly that scenario. Full review still reports INCONCLUSIVE
+because proving this combined edit requires reconstructing all three modules
+and checking that the new scenario and its import and registration are the
+only other changes, that membership and the model domain agree, and that
+retained checks cannot indirectly observe the removed guard through action
+references or helpers. An unchanged helper returning `Enabled(action)`, for
+example, can pass the namespace inspection while depending on the edited rule.
+The existing additive proof covers root scenarios in a single edited module
+under stricter declarative-use restrictions. Successful restoration evidence
+alone does not close this review.
+
 An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
 check fails or `--strict` finds warnings (exit 1). Engine selection and locks
 work as in the ordinary check.

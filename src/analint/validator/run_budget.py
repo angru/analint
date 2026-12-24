@@ -124,6 +124,13 @@ class RunBudget:
                 pending.extend(f"{kind}:{item.id}" for item in selected if item.id not in completed)
         result.filter_firing_notes()
         report_action_execution(result, self.selection)
+        if result.change_review is not None:
+            trials = result.change_review["example_trials"]
+            # The alarm can arrive between appending a completed row and
+            # decrementing the counter. The completed rows are authoritative.
+            trials["pending"] = trials["total"] - len(trials["rows"])
+            if trials["status"] == "running":
+                trials["status"] = "interrupted"
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

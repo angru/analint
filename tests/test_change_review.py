@@ -222,6 +222,9 @@ def test_removed_last_guard_keeps_review_open(tmp_path, compact):
     (row,) = review["changed_action_rules"]
     assert (row["id"], row["component"], row["classification"]) == ("approve", "pre", "removed")
     assert row["before"]["expression"] == "Approval.eligible" and row["after"] is None
+    trials = review["example_trials"]
+    assert trials["status"] == "completed" and trials["pending"] == 0
+    assert [(r["component"], r["status"]) for r in trials["rows"]] == [("effect", "detected")]
     # All static evidence has the same row shapes and contents as standalone impact.
     for key, value in impact("HEAD", path).items():
         assert review[key] == value
@@ -322,6 +325,15 @@ spec = Spec(id="s", name="S", actions=[first, second], queries=[q])
     for key, value in static.items():
         assert report["change_review"][key] == value
     assert report["change_review"]["open_reasons"]["action_membership_review"]
+    trials = report["change_review"]["example_trials"]
+    assert trials["status"] == "completed" and trials["pending"] == 0
+    assert [row["action_id"] for row in trials["rows"]] == [
+        action_id for action_id in expected for _ in range(2)
+    ]
+    assert all(
+        row["status"] == "untested" and row["source"] == {"id": "spec.py:second", "line": 7}
+        for row in trials["rows"]
+    )
     assert not marker.exists()
     result = CliRunner().invoke(
         app, ["mutate", "-p", str(path), "--base", "HEAD", "--full", "-f", "json"]
@@ -368,6 +380,12 @@ def test_identical_source_or_formatting_only_is_pass(tmp_path, source):
     assert not report["change_review"]["open_reasons"]
     assert not report["change_review"]["source_edits"]
     assert "never_fired_scope_note" not in report
+    assert report["change_review"]["example_trials"] == {
+        "status": "completed",
+        "total": 0,
+        "pending": 0,
+        "rows": [],
+    }
     assert validate(path, base="HEAD", full=True).is_successful
 
 
@@ -451,6 +469,12 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
     )
     assert report["interruption"]["pending_checks"]
     assert report["change_review"]["changed_action_rules"][0]["classification"] == "removed"
+    assert report["change_review"]["example_trials"] == {
+        "status": "not_run",
+        "total": 1,
+        "pending": 1,
+        "rows": [],
+    }
     (execution,) = report["change_review"]["action_execution"]
     assert execution["action_id"] == "approve"
     assert not execution["accepted_scenarios"] and not execution["refused_scenarios"]
@@ -511,8 +535,300 @@ spec = Spec""",
         ["approve", "event_action"] if excluded else ["approve"]
     )
     assert result.change_review["action_execution"] == inventory
+    assert report["change_review"]["example_trials"]["status"] == "skipped"
+    assert not report["change_review"]["example_trials"]["rows"]
     for row in inventory:
         assert row["property_evidence"] == "unavailable"
         assert not row["property_firings"] and not row["property_misses"]
         assert not row["accepted_scenarios"] and not row["refused_scenarios"]
         assert not row["accepted_flows"] and not row["refused_flows"]
+
+
+def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monkeypatch):
+    from analint.example_trials import first_failure
+    from analint.reporter.json_reporter import result_to_dict
+    from analint.validator import engine
+
+    path, _ = baseline(
+        tmp_path,
+        MODEL.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == Approval.eligible]"),
+    )
+    path.write_text(MODEL)
+    prepared = engine.prepare_model(path)
+    spec = prepared.spec
+    action = spec.actions[0]
+    example = spec.scenarios[0]
+    pre, effect, given, then = action.pre, action.effect, example.given, example.then
+
+    baseline_runs = []
+    trial_runs = []
+    run_scenario = engine.run_scenario
+
+    def original(case, model, **kwargs):
+        baseline_runs.append(case)
+        return run_scenario(case, model, **kwargs)
+
+    def replay(model, examples, trial=None):
+        assert model is spec and trial is not None
+        assert trial.action is action and trial.variant is not action
+        assert len(examples) == 1 and examples[0] is example
+        trial_runs.append(trial.id)
+        return first_failure(model, examples, trial)
+
+    monkeypatch.setattr(engine, "prepare_model", lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(engine, "run_scenario", original)
+    monkeypatch.setattr("analint.example_trials.first_failure", replay)
+    report = validate(path, base="HEAD", full=True, fast=False)
+    assert len(baseline_runs) == 1 and baseline_runs[0] is example
+    assert trial_runs == ["approve.pre.0", "approve.effect.0"]
+    assert report.change_review["example_trials"] == {
+        "status": "completed",
+        "total": 2,
+        "pending": 0,
+        "rows": [
+            {
+                "action_id": "approve",
+                "component": "pre",
+                "index": 0,
+                "rule": "Approval.eligible == True",
+                "source": {"id": "spec.py:approve", "line": 8},
+                "status": "missed",
+            },
+            {
+                "action_id": "approve",
+                "component": "effect",
+                "index": 0,
+                "rule": "Approval.approved = True",
+                "source": {"id": "spec.py:approve", "line": 8},
+                "status": "detected",
+                "first_failure": {"kind": "scenario", "id": "example"},
+            },
+        ],
+    }
+    assert action.pre is pre and action.effect is effect
+    assert example.given is given and example.then is then and example.action is action
+    assert given[0].eligible and not given[0].approved
+    assert spec.actions[0] is action
+    assert report.scenario_results[0].passed and report.query_results[0].status == "PASS"
+
+    expected = report.change_review["example_trials"]
+    assert result_to_dict(report, compact=True)["change_review"]["example_trials"] == expected
+    # Fresh preparations share the same loaded declarations but no replay state.
+    monkeypatch.undo()
+    for compact in ((), ("--compact",)):
+        result = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=4))
+        assert result["change_review"]["example_trials"] == expected
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "Missed by relevant examples (1)" in terminal
+    assert "approve pre[0]: Approval.eligible" in terminal
+    assert "Missed removals may be redundant" in terminal
+    ordinary = validate(path, fast=False)
+    assert ordinary.change_review is None and ordinary.is_successful
+    assert ordinary.scenario_results == report.scenario_results
+    assert ordinary.query_results[0].status == report.query_results[0].status
+
+
+def test_example_trials_separate_bindings_and_duplicate_occurrences(tmp_path):
+    source = """
+from analint import Action, Assert, Entity, Expect, Flow, Param, Refused, Scenario, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: bool = False
+family = Action(params=[Param("n", 1, 2, 3)], pre=[Gate.eligible], effect=[Set(Gate.opened, True)])
+duplicate = Action(pre=[Gate.eligible, Gate.eligible])
+denied = Scenario(action=family.bind(n=1), given=[Gate()], expected=Expect.FAIL)
+happy = Scenario(action=family.bind(n=1), given=[Gate(eligible=True)], then=[Gate.opened])
+refused = Flow(given=[Gate()], steps=[Refused(family.bind(n=2))])
+accepting = Flow(given=[Gate(eligible=True)], steps=[family.bind(n=2)])
+dup_denied = Flow(given=[Gate()], steps=[Refused(duplicate)])
+spec = Spec(id="s", name="S", actions=[family, duplicate],
+            scenarios=[denied, happy], flows=[refused, accepting, dup_denied])
+"""
+    path, _ = baseline(tmp_path, source.replace("pre=[Gate.eligible", "pre=[Gate.opened"))
+    path.write_text(source)
+    result = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=4))
+    rows = result["change_review"]["example_trials"]["rows"]
+    assert [(r["action_id"], r["component"], r["index"], r["status"]) for r in rows] == [
+        ("duplicate", "pre", 0, "missed"),
+        ("duplicate", "pre", 1, "missed"),
+        ("family(n=1)", "pre", 0, "detected"),
+        ("family(n=1)", "effect", 0, "detected"),
+        ("family(n=2)", "pre", 0, "detected"),
+        ("family(n=2)", "effect", 0, "missed"),
+        ("family(n=3)", "pre", 0, "untested"),
+        ("family(n=3)", "effect", 0, "untested"),
+    ]
+    assert [r["first_failure"] for r in rows if r["status"] == "detected"] == [
+        {"kind": "scenario", "id": "denied"},
+        {"kind": "scenario", "id": "happy"},
+        {"kind": "flow", "id": "refused"},
+    ]
+    assert rows[0]["rule"] == rows[1]["rule"] == "Gate.eligible == True"
+    assert all(r["source"] == {"id": "spec.py:family", "line": 6} for r in rows[2:])
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "No relevant example (2)" in terminal and "family(n=3) effect[0]" in terminal
+
+
+def test_flow_trials_replace_every_use_and_keep_enabled_and_other_bindings(tmp_path, monkeypatch):
+    from analint import Assert, Refused
+    from analint.example_trials import run_flow
+    from analint.validator.engine import prepare_model
+
+    source = """
+from analint import Action, Add, Assert, Enabled, Entity, Field, Flow, Param, Refused, Spec
+class Counter(Entity):
+    value: int = Field(0, ge=0, le=3, saturate=True)
+advance = Action(params=[Param("n", 1, 2)], pre=[Counter.value < 3], effect=[Add(Counter.value, 1)])
+first = advance.bind(n=1)
+second = advance.bind(n=2)
+demo = Flow(given=[Counter()], steps=[Assert(Enabled(first)), first, first, Assert(Counter.value > 0)])
+mixed = Flow(given=[Counter(value=2)], steps=[second, Refused(first), Assert(Counter.value == 3)])
+indirect = Flow(given=[Counter()], steps=[Assert(Enabled(first))])
+spec = Spec(id="s", name="S", actions=[advance], flows=[demo, mixed, indirect])
+"""
+    path, _ = baseline(tmp_path, source.replace("Counter.value < 3", "Counter.value <= 3"))
+    path.write_text(source)
+    spec = prepare_model(path).spec
+    first, second = spec.actions
+    demo, mixed, _indirect = spec.flows
+    seen = []
+
+    def replay(flow, model):
+        assert model is spec
+        seen.append(flow.id)
+        if flow.id == "demo":
+            assert flow.steps[0] is demo.steps[0]
+            assert isinstance(flow.steps[0], Assert)
+            assert flow.steps[1] is flow.steps[2] and flow.steps[1] is not first
+            assert flow.steps[3] is demo.steps[3]
+        elif flow.id == "mixed":
+            if flow.steps[0] is second:
+                assert isinstance(flow.steps[1], Refused)
+                assert flow.steps[1].action is not first
+            else:
+                assert flow.steps[1] is mixed.steps[1]
+        else:
+            pytest.fail("A flow using only Enabled should not be replayed")
+        return run_flow(flow, model)
+
+    monkeypatch.setattr("analint.example_trials.run_flow", replay)
+    report = validate(path, base="HEAD", full=True)
+    rows = report.change_review["example_trials"]["rows"]
+    assert [(r["status"], r.get("first_failure")) for r in rows] == [
+        ("detected", {"kind": "flow", "id": "mixed"}),
+        ("detected", {"kind": "flow", "id": "demo"}),
+        ("missed", None),
+        ("detected", {"kind": "flow", "id": "mixed"}),
+    ]
+    assert seen == ["demo", "mixed", "demo", "mixed", "mixed"]
+    assert demo.steps[1] is demo.steps[2] is first
+    assert mixed.steps[0] is second and mixed.steps[1].action is first
+    assert all(fr.passed for fr in report.flow_results)
+    assert demo.given[0].value == 0 and mixed.given[0].value == 2
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_example_trials_skip_invalid_or_failed_baseline(tmp_path, invalid):
+    path, _ = baseline(tmp_path)
+    if invalid:
+        path.write_text(
+            MODEL.replace(
+                "Set(Approval.approved, True)",
+                "Set(Approval.approved, True), Set(Approval.approved, False)",
+            )
+        )
+    else:
+        path.write_text(
+            MODEL.replace(
+                "then=[Approval.approved == True]", "then=[Approval.approved == False]"
+            ).replace("pre=[Approval.eligible]", "pre=[Approval.eligible == Approval.eligible]")
+        )
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=1))
+    trials = report["change_review"]["example_trials"]
+    assert trials["status"] == "skipped"
+    assert trials["reason"]
+    assert trials["pending"] == trials["total"] == (3 if invalid else 2)
+    assert not trials["rows"]
+
+
+def test_example_trials_run_despite_failed_property(tmp_path):
+    path, _ = baseline(tmp_path)
+    path.write_text(
+        MODEL.replace(
+            "pre=[Approval.eligible]", "pre=[Approval.eligible, Approval.eligible]"
+        ).replace("given=[Approval(eligible=True)])", "given=[Approval(eligible=False)])")
+    )
+    report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", code=1))
+    assert report["queries"][0]["status"] == "FAIL"
+    assert report["change_review"]["example_trials"]["status"] == "completed"
+    assert report["change_review"]["example_trials"]["pending"] == 0
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+def test_deadline_during_example_trials_retains_completed_rows_and_lock(tmp_path, monkeypatch):
+    from analint.example_trials import run_scenario
+    from analint.validator.run_budget import current_budget
+
+    path, _ = baseline(
+        tmp_path,
+        MODEL.replace("pre=[Approval.eligible]", "pre=[Approval.eligible == Approval.eligible]"),
+    )
+    path.write_text(MODEL)
+    calls = []
+
+    def interrupt(case, spec):
+        calls.append(case.action)
+        budget = current_budget.get()
+        assert budget.result.exploration_work is not None
+        assert (path.parent / "analint.lock").exists()
+        if len(calls) == 2:
+            signal.raise_signal(signal.SIGALRM)
+        return run_scenario(case, spec)
+
+    monkeypatch.setattr("analint.example_trials.run_scenario", interrupt)
+    report = json.loads(
+        check(
+            path,
+            "--base",
+            "HEAD",
+            "--full",
+            "--deadline",
+            "10",
+            "--fast",
+            "--explain-work",
+            "-f",
+            "json",
+            "--compact",
+            code=4,
+        )
+    )
+    trials = report["change_review"]["example_trials"]
+    assert trials["status"] == "interrupted" and trials["pending"] == 1
+    assert len(trials["rows"]) == 1 and trials["rows"][0]["status"] == "missed"
+    assert report["interruption"]["stage"] == "example_trials"
+    assert report["interruption"]["location"] == "action:approve.effect.0"
+    assert report["interruption"]["pending_checks"] == []
+    assert report["scenarios"][0]["passed"] and report["queries"][0]["status"] == "PASS"
+    assert report["change_review"]["action_execution"][0]["accepted_scenarios"] == ["example"]
+    lock = (path.parent / "analint.lock").read_bytes()
+    monkeypatch.undo()
+    complete = json.loads(check(path, "--base", "HEAD", "--full", "--locked", "-f", "json", code=4))
+    assert complete["change_review"]["example_trials"]["rows"][:1] == trials["rows"]
+    assert complete["change_review"]["example_trials"]["pending"] == 0
+    assert (path.parent / "analint.lock").read_bytes() == lock
+
+
+def test_group_source_for_current_deletion_trials(tmp_path):
+    source = """
+from analint import Action, Entity, Spec
+class Gate(Entity):
+    locked: bool = True
+actions = [Action(id="open", pre=[Gate.locked])]
+spec = Spec(id="s", name="S", actions=actions)
+"""
+    path, _ = baseline(tmp_path, source.replace("Gate.locked]", "Gate.locked == False]"))
+    path.write_text(source)
+    result = validate(path, base="HEAD", full=True)
+    (row,) = result.change_review["example_trials"]["rows"]
+    assert row["action_id"] == "open" and row["status"] == "untested"
+    assert row["source"] == {"id": "spec.py:actions", "line": 5}

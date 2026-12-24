@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass, replace
 from enum import Enum
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
 
+from analint.example_trials import Trial, deletion_trial, first_failure, relevant_examples
 from analint.impact import _loop_review, _snapshot, _source_pair, _statement_changes
 from analint.loader.python_loader import _package_context, resolve_entry
 from analint.models.action import Action
@@ -23,7 +23,6 @@ from analint.models.root import Spec
 from analint.models.scenario import Scenario
 from analint.models.scope import field_context_key
 from analint.mutation_selection import Changes, Selection
-from analint.query import _effect_str
 from analint.reporter.base import Verdict
 from analint.source_refs import _action_paths
 from analint.validator.engine import PreparedModel, validate_spec
@@ -31,41 +30,8 @@ from analint.validator.explorer import state_key
 from analint.validator.flow_runner import run_flow
 from analint.validator.kernel import Outcome, build_plan, step
 from analint.validator.run_budget import run_bounded
-from analint.validator.scenario_runner import run_scenario
 from analint.validator.state_checks import build_snapshot_context, check_invariants
 from analint.validator.structural import _describe
-
-
-@dataclass
-class Trial:
-    action: Action
-    variant: Action
-    part: str
-    index: int
-    rule: str
-
-    @property
-    def id(self) -> str:
-        return f"{self.action.id}.{self.part}.{self.index}"
-
-    def substitute(self, flow: Flow) -> Flow:
-        steps = list(flow.steps)
-        for i, entry in enumerate(steps):
-            if step_action(entry) is self.action:
-                steps[i] = Refused(self.variant) if isinstance(entry, Refused) else self.variant
-        return replace(flow, steps=steps)
-
-
-def _detected(spec: Spec, examples: list[Scenario | Flow], trial: Trial | None) -> str | None:
-    for example in examples:
-        if isinstance(example, Flow):
-            result = run_flow(trial.substitute(example) if trial else example, spec)
-        else:
-            case = example.model_copy(update={"action": trial.variant}) if trial else example
-            result = run_scenario(case, spec)
-        if not result.passed:
-            return example.id
-    return None
 
 
 def _checkpoint(trial: Trial, post: dict) -> Assert:
@@ -271,23 +237,19 @@ def experiment(
     selected = {id(a) for a in actions}
     starts = [f for f in spec.flows if any(id(step_action(e)) in selected for e in f.steps)]
     for action in actions:
-        examples: list[Scenario | Flow] = [s for s in spec.scenarios if s.action is action]
-        examples.extend(f for f in starts if any(step_action(e) is action for e in f.steps))
-        if (failed := _detected(spec, examples, None)) is not None:
-            return {"error": f"Original example failed: {failed}"}
+        examples = relevant_examples(spec, action)
+        if (failed := first_failure(spec, examples)) is not None:
+            return {"error": f"Original example failed: {failed.id}"}
         for part in ("pre", "effect"):
-            items = getattr(action, part)
-            for i, item in enumerate(items):
+            for i in range(len(getattr(action, part))):
                 if selection is not None and (part, i) not in selection[action.id]:
                     continue
-                variant = action.model_copy(update={part: items[:i] + items[i + 1 :]})
-                rule = _describe(item) if part == "pre" else _effect_str(item)
-                trial = Trial(action, variant, part, i, rule)
-                failed = _detected(spec, examples, trial)
+                trial = deletion_trial(action, part, i)
+                failed = first_failure(spec, examples, trial)
                 if failed is None:
                     missed.append(trial)
                 else:
-                    detected[trial.id] = failed
+                    detected[trial.id] = failed.id
 
     found, states = _search(spec, missed, starts, depth, max_states, bindings or {})
     remaining = [t for t in missed if t.id not in found]

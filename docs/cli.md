@@ -516,12 +516,31 @@ The terminal previews affected actions with neither an accepted example
 nor an observed property firing, indicating refusal-only examples, exact
 misses and unavailable property evidence. The inventory is informational.
 
+`change_review.example_trials` reports individual rule-deletion experiments on
+the same concrete affected actions. After every original scenario and flow has
+completed and passed, each current top-level `pre` and `effect` occurrence is
+removed from a copy of its action in turn, including unchanged and duplicate
+rules. Only examples directly using that concrete action are replayed, including
+all its appearances in a flow and `Refused` steps. All other declarations and
+checks retain their original meaning. An empty example set is valid.
+
+The section contains `status` (`not_run`, `skipped`, `completed` or
+`interrupted`), `total`, `pending` and completed `rows`. Each row identifies
+the `action_id`, `component`, zero-based `index`, readable `rule` and current
+declaration/group `source` (its key as `id`, and `line`). A `detected` removal has
+`first_failure` with the kind and ID of the first failing example. A `missed`
+removal passed all relevant examples, and `untested` means there were none.
+The terminal previews missed and untested removals. A missed removal may be
+redundant. Invalid structure or failed original examples skip the stage with
+a reason. Original property verdicts do not gate replay. The trials are
+informational and run without new property exploration, solver or witness
+search.
+
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when
-current checks pass. The static inventory has limited coverage of Python source and cannot
-establish whether an edit actually weakens a rule. No mutation or additional
-reachability analysis is performed. Identical source and changes limited to
-formatting, comments or line shifts leave review closed.
+current checks pass. The static inventory has limited coverage of Python source
+and cannot establish whether an edit actually weakens a rule. Identical source
+and changes limited to formatting, comments or line shifts leave review closed.
 
 An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
 check fails or `--strict` finds warnings (exit 1). Engine selection, locks and
@@ -534,8 +553,9 @@ analint check ./my-spec --fast --deadline 50 --coverage-seconds 10 --explain-wor
 ```
 
 Both limits are optional and take finite positive seconds. The deadline runs
-from model loading through change-rule checks. The coverage allowance counts
-only sliced action coverage and counts nested fallback time once. When both
+from model loading through change-rule checks and full-review example trials.
+The coverage allowance counts only sliced action coverage and counts nested
+fallback time once. When both
 apply, the first exhausted limit stops validation. Reserve extra time for
 startup, printing the report and cleanup. The CLI uses the POSIX real-time
 interval timer and rejects these options if the timer is unavailable or in use.
@@ -544,7 +564,12 @@ On interruption, JSON includes `interruption` with the limit, active stage,
 location, engine attempts, pending work and provisional decisions for individual
 invariant root sets. A partial report cannot pass. It returns exit 4 unless a
 failure already takes precedence. An interrupted obligation cannot create a
-decisive route. The first fallback notice goes to stderr, leaving JSON on stdout.
+decisive route. Full-review example trials start after normal exploration work
+reporting and route-lock saving. An interruption during replay identifies the
+active trial and retains completed rows and the pending count. Earlier
+interruptions leave the example stage as `not_run`. The trials do not write
+routes or charge exploration work. The first fallback notice goes to stderr,
+leaving JSON on stdout.
 
 ### Account for exploration work
 

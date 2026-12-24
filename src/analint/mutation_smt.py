@@ -16,7 +16,7 @@ from analint.validator.kernel import build_plan
 from analint.validator.slicing import Slice, SliceAnalysis
 
 if TYPE_CHECKING:
-    from analint.mutation import Trial
+    from analint.example_trials import Trial
 
 
 class _ComparisonFrame(Frame):

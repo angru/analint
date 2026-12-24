@@ -656,6 +656,17 @@ identity, values, lines and occurrence indices in the existing restoration
 inventories. Historical source is inspected as syntax. Restoration evidence
 alone leaves static open reasons in place.
 
+Record deletion and restoration solver outcomes under `comparison` on each
+eligible missed occurrence. Keep joint guard comparisons in
+`rule_deletions.groups`, and `pending_comparisons` per inventory and
+`rule_deletions.pending_groups` independent of replay completion. Derive
+actionable flags from individual and joint outcomes, keeping equal guards
+actionable while potentially related comparisons are pending. Partial review
+finalizes the existing evidence, preserving completed outcomes. Guard rewrite
+resolution requires completed replay, no pending individual or joint deletion
+comparisons, no actionable deletions and the exact restoration evidence
+(including the existing solver-unavailable exception).
+
 Full review can resolve one exact extraction into a fresh, single-use module
 name immediately before a directly registered action. It covers simple guards
 in explicit `pre` lists and integer literal operands of `Set`, `Add` or

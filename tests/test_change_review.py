@@ -29,6 +29,18 @@ spec = Spec(id="approval", name="Approval", actions=[approve], scenarios=[exampl
 """
 NO_GUARD = MODEL.replace("pre=[Approval.eligible], ", "")
 
+EMPTY_DELETIONS = {
+    "status": "completed",
+    "example_stage": "completed",
+    "property_stage": "completed",
+    "missed": [],
+    "unresolved": [],
+    "pending_examples": 0,
+    "pending_comparisons": 0,
+    "pending_groups": 0,
+    "groups": [],
+}
+
 
 def baseline(tmp_path, source=MODEL, *, package_files=None):
     def git(*args):
@@ -50,6 +62,15 @@ def baseline(tmp_path, source=MODEL, *, package_files=None):
     git("add", ".")
     git("commit", "-m", "baseline", "--no-gpg-sign")
     return path, git("rev-parse", "HEAD")
+
+
+def review_json_formats(path, *, code=4):
+    for compact in ((), ("--compact",)):
+        yield json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *compact, code=code))
+
+
+def unexpected_solver():
+    pytest.fail("No solver should load for this review")
 
 
 def check(path, *args, code=0):
@@ -954,14 +975,7 @@ def test_identical_source_or_formatting_only_is_pass(tmp_path, source):
         "pending": 0,
         "rows": [],
     }
-    assert report["change_review"]["rule_deletions"] == {
-        "status": "completed",
-        "example_stage": "completed",
-        "property_stage": "completed",
-        "missed": [],
-        "unresolved": [],
-        "pending_examples": 0,
-    }
+    assert report["change_review"]["rule_deletions"] == EMPTY_DELETIONS
     assert validate(path, base="HEAD", full=True).is_successful
 
 
@@ -1053,12 +1067,11 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
     }
     assert report["change_review"]["property_trials"]["status"] == "skipped"
     assert report["change_review"]["rule_deletions"] == {
+        **EMPTY_DELETIONS,
         "status": "incomplete",
         "example_stage": "not_run",
         "property_stage": "skipped",
         "property_skip_code": "examples_incomplete",
-        "missed": [],
-        "unresolved": [],
         "pending_examples": 1,
     }
     (execution,) = report["change_review"]["action_execution"]
@@ -1201,9 +1214,7 @@ def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monke
     assert result_to_dict(report, compact=True)["change_review"]["example_trials"] == expected
     inventory = report.change_review["rule_deletions"]
     assert inventory == {
-        "status": "completed",
-        "example_stage": "completed",
-        "property_stage": "completed",
+        **EMPTY_DELETIONS,
         "missed": [
             {
                 "action_id": "approve",
@@ -1213,10 +1224,10 @@ def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monke
                 "source": {"id": "spec.py:approve", "line": 8},
                 "example_status": "missed",
                 "property_status": "passed",
+                "comparison": inventory["missed"][0]["comparison"],
+                "actionable": True,
             }
         ],
-        "unresolved": [],
-        "pending_examples": 0,
     }
     for compact in (False, True):
         assert (
@@ -1707,6 +1718,8 @@ spec = Spec(id="s", name="S", actions=actions)
             **{k: row[k] for k in ("action_id", "component", "index", "rule", "source")},
             "example_status": "untested",
             "property_status": "no_obligations",
+            "comparison": inventory["missed"][0]["comparison"],
+            "actionable": True,
         }
     ]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
@@ -1769,13 +1782,14 @@ def test_property_trials_check_only_example_survivors(tmp_path, compact):
     # The join is by occurrence identity, even when the recorded order differs.
     trials["rows"].reverse()
     report_rule_deletions(review)
-    assert review["rule_deletions"] == inventory
+    replay_miss = {k: v for k, v in miss.items() if k not in ("comparison", "actionable")}
+    assert review["rule_deletions"]["missed"] == [replay_miss]
     # Missing evidence must stay open even when the stage claims completion.
     trials["rows"].remove(next(r for r in trials["rows"] if r["status"] == "passed"))
     report_rule_deletions(review)
     assert review["rule_deletions"]["status"] == "incomplete"
     assert not review["rule_deletions"]["missed"]
-    assert review["rule_deletions"]["unresolved"] == [{**miss, "property_status": "missing"}]
+    assert review["rule_deletions"]["unresolved"] == [{**replay_miss, "property_status": "missing"}]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert (
         "Property trials: completed (2 detected, 1 passed, 0 inconclusive, 0 invalid, 0 pending)"
@@ -1913,7 +1927,7 @@ spec = Spec(id="s", name="S", actions=[open_gate], queries=[recovery])
     )
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "Unresolved deletions (1)" in terminal and "properties invalid" in terminal
-    assert not result.change_review["deletion_comparison"]["rows"]
+    assert "comparison" not in unresolved
 
 
 def test_property_trials_preserve_concrete_bindings_and_enabled(tmp_path, monkeypatch):
@@ -2406,7 +2420,7 @@ def test_covered_identical_guard_rewrite(
         "reason": "The isolated replacement produces the identical runtime predicate.",
     }
     assert restored["status"] == "missed"
-    (decision,) = review["restoration_comparison"]["rows"]
+    decision = restored["comparison"]
     if with_solver:
         assert decision["status"] == "same_transition" and decision["never_accepted"] is False
     else:
@@ -2419,8 +2433,7 @@ def test_covered_identical_guard_rewrite(
     (execution,) = review["action_execution"]
     assert execution["accepted_scenarios"] == [accepted]
     assert execution["refused_scenarios"] == [refused]
-    for args in ((), ("--compact",)):
-        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args))
+    for report in review_json_formats(path, code=0):
         assert report["verdict"] == "PASS" and report["passed"]
         assert report["change_review"] == review
     terminal = " ".join(check(path, "--base", "HEAD", "--full").split())
@@ -2526,7 +2539,7 @@ def test_equivalent_guard_rewrite_review_stays_open(tmp_path, monkeypatch, gap):
     (restored,) = review["guard_restorations"]["rows"]
     assert restored["status"] == "missed"
     if gap in ("refusal", "effect"):
-        (miss,) = review["deletion_comparison"]["rows"]
+        (miss,) = review["rule_deletions"]["missed"]
         assert miss["actionable"] and miss["component"] == ("pre" if gap == "refusal" else "effect")
     if gap == "impossible":
         (execution,) = review["action_execution"]
@@ -2961,7 +2974,8 @@ def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch)
     )
     review = report["change_review"]
     assert report["interruption"]["stage"] == "restoration_comparison"
-    assert review["restoration_comparison"]["status"] == "completed"
+    assert review["guard_restorations"]["pending_comparisons"] == 0
+    assert review["guard_restorations"]["rows"][0]["comparison"]["status"] == "unknown"
     assert review["open_reasons"].keys() == {"changed", "source_edits", "changed_action_rules"}
     assert "resolved_guard_rewrite" not in review
 
@@ -3030,8 +3044,7 @@ spec = Spec""",
 
     if detected_by in (None, "scenario"):
         args = ("--base", "HEAD", "--full")
-        for compact in ((), ("--compact",)):
-            report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+        for report in review_json_formats(path):
             assert report["change_review"]["guard_restorations"] == inventory
         terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
         if named:
@@ -3309,8 +3322,7 @@ def test_restore_threshold_inside_compound_guard(tmp_path, detected_by):
     else:
         assert (row["status"], row["example_status"]) == ("missed", "missed")
         args = ("--base", "HEAD", "--full")
-        for compact in ((), ("--compact",)):
-            report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+        for report in review_json_formats(path):
             assert report["change_review"]["guard_restorations"] == inventory
         terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
         for age in (18, 16):
@@ -3780,8 +3792,7 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
         assert (row["example_status"], row["property_status"]) == ("missed", "no_obligations")
         assert "first_failure" not in row
         args = ("--base", "HEAD", "--full")
-        for compact in ((), ("--compact",)):
-            report = json.loads(check(path, *args, "-f", "json", *compact, code=4))
+        for report in review_json_formats(path):
             assert report["change_review"]["effect_restorations"] == inventory
         terminal = " ".join(check(path, *args, code=4).split()).split("Effect restorations", 1)[1]
         if named:
@@ -4201,7 +4212,12 @@ def test_effect_addition_has_no_restoration(tmp_path, omitted):
     path, _ = baseline(tmp_path, old)
     path.write_text(new)
     review = validate(path, base="HEAD", full=True).change_review
-    assert review["effect_restorations"] == {"status": "completed", "rows": [], "pending": 0}
+    assert review["effect_restorations"] == {
+        "status": "completed",
+        "rows": [],
+        "pending": 0,
+        "pending_comparisons": 0,
+    }
     assert review["open_reasons"]["changed_action_rules"]
 
 
@@ -4297,17 +4313,16 @@ def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
     result = validate(path, base="HEAD", full=True, fast=False)
     assert len(calls) == 1
     review = result.change_review
-    comparison = review["deletion_comparison"]
-    rows = comparison["rows"]
+    comparison = review["rule_deletions"]
+    rows = comparison["missed"]
     assert comparison["status"] == "completed"
-    assert not comparison["pending"] and not comparison["pending_groups"]
-    assert [
-        {key: row[key] for key in miss}
-        for row, miss in zip(rows, review["rule_deletions"]["missed"], strict=True)
-    ] == review["rule_deletions"]["missed"]
+    assert not comparison["pending_comparisons"] and not comparison["pending_groups"]
+    assert "deletion_comparison" not in review and "restoration_comparison" not in review
 
     def decisions(action):
-        return [(r["status"], r["actionable"]) for r in rows if r["action_id"] == action]
+        return [
+            (r["comparison"]["status"], r["actionable"]) for r in rows if r["action_id"] == action
+        ]
 
     assert decisions("blocked") == [("never_accepted", True)] * 4
     crossed_effect = next(
@@ -4317,19 +4332,12 @@ def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
     for action in ("duplicate", "untested", "mutual", "nested"):
         assert all(r == ("same_transition", True) for r in decisions(action))
         assert {r["group"] for r in rows if r["action_id"] == action} == {action}
-    assert [g["action_id"] for g in comparison["groups"]] == [
-        "duplicate",
-        "joint_equal",
-        "mutual",
-        "nested",
-        "untested",
-    ]
-    assert [g["status"] for g in comparison["groups"]] == [
-        "different",
-        "same_transition",
-        "different",
-        "different",
-        "different",
+    assert [(g["action_id"], g["status"]) for g in comparison["groups"]] == [
+        ("duplicate", "different"),
+        ("joint_equal", "same_transition"),
+        ("mutual", "different"),
+        ("nested", "different"),
+        ("untested", "different"),
     ]
     nested = next(g for g in comparison["groups"] if g["action_id"] == "nested")
     assert nested["members"] == [
@@ -4340,28 +4348,18 @@ def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
         {"index": 0, "path": "exprs.1"},
         {"index": 1},
     ]
-    assert decisions("redundant") == [
-        ("different", True),
-        ("same_transition", False),
-        ("same_transition", False),
-    ]
-    assert decisions("joint_equal") == [
-        ("same_transition", False),
-        ("different", True),
-        ("same_transition", False),
-    ]
-    assert decisions("conditional") == [
-        ("different", True),
-        ("different", True),
-        ("same_transition", False),
-    ]
-    assert decisions("family(n=0)") == [("same_transition", False)] * 2
-    assert decisions("family(n=1)") == [("same_transition", False), ("different", True)]
+    cleared = ("same_transition", False)
+    different = ("different", True)
+    assert decisions("redundant") == [different, cleared, cleared]
+    assert decisions("joint_equal") == [cleared, different, cleared]
+    assert decisions("conditional") == [different, different, cleared]
+    assert decisions("family(n=0)") == [cleared] * 2
+    assert decisions("family(n=1)") == [cleared, different]
     for compact in (False, True):
         assert result_to_dict(result, compact=compact)["change_review"] == review
         args = ("--compact",) if compact else ()
         report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
-        assert report["change_review"]["deletion_comparison"] == comparison
+        assert report["change_review"] == review
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     inventory = terminal.split("Rule deletion inventory:", 1)[1]
     assert "duplicate pre[0]" in inventory and "needs joint coverage review" in inventory
@@ -4449,13 +4447,13 @@ def test_deletion_comparison_unknown(tmp_path, monkeypatch, reason):
             lambda spec: (None, "no complete inputs"),
         )
     result = validate(path, base="HEAD", full=True)
-    comparison = result.change_review["deletion_comparison"]
-    (row,) = comparison["rows"]
-    assert row["actionable"] and row["status"] == "unknown"
+    comparison = result.change_review["rule_deletions"]
+    (row,) = comparison["missed"]
+    assert row["actionable"] and row["comparison"]["status"] == "unknown"
     assert {"solver": "Z3", "roots": "no complete inputs", "unsupported": "declared type"}[
         reason
-    ] in row["reason"]
-    assert not comparison["pending"] and comparison["status"] == "completed"
+    ] in row["comparison"]["reason"]
+    assert not comparison["pending_comparisons"]
 
 
 def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
@@ -4530,25 +4528,22 @@ def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
 def test_deletion_comparison_only_loads_solver_for_full_review_misses(tmp_path, monkeypatch):
     from analint import deletion_comparison
 
-    def unexpected():
-        pytest.fail("No deletion comparison should load the solver")
-
-    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected)
+    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected_solver)
     path, _ = baseline(tmp_path)
     assert validate(path).change_review is None
     assert validate(path, base="HEAD").change_review is None
-    assert not validate(path, base="HEAD", full=True).change_review["deletion_comparison"]["rows"]
+    assert not validate(path, base="HEAD", full=True).change_review["rule_deletions"]["missed"]
     fresh = tmp_path / "edited"
     fresh.mkdir()
     path, _ = baseline(fresh)
     path.write_text(NO_GUARD)
     review = validate(path, base="HEAD", full=True).change_review
     assert review["example_trials"]["rows"][0]["status"] == "detected"
-    assert not review["deletion_comparison"]["rows"]
+    assert not review["rule_deletions"]["missed"]
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
-@pytest.mark.parametrize("stop", ["restoration", "occurrence", "joint", "local"])
+@pytest.mark.parametrize("stop", ["restoration", "occurrence", "joint", "local", "completed"])
 def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, stop):
     from analint import deletion_comparison, guard_restorations
     from analint.validator.run_budget import current_budget, run_bounded
@@ -4594,36 +4589,54 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
             return "same_transition" if variant.effect else "different"
 
     monkeypatch.setattr(guard_restorations, "replay_restoration_properties", properties)
+    inventory = []
+    compare = deletion_comparison.compare_deletions
+
+    def comparisons(spec, review):
+        inventory.append(review["rule_deletions"])
+        compare(spec, review)
+        if stop == "completed":
+            signal.raise_signal(signal.SIGALRM)
+
+    monkeypatch.setattr(deletion_comparison, "compare_deletions", comparisons)
     monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: Solver)
     result = run_bounded(lambda: validate(path, base="HEAD", full=True, fast=False), 3, None)
     review = result.change_review
-    comparison = review["deletion_comparison"]
+    comparison = review["rule_deletions"]
     assert review["example_trials"]["status"] == "completed"
-    assert review["rule_deletions"]["status"] == "completed"
-    assert len(review["rule_deletions"]["missed"]) == 3
+    assert comparison["status"] == "completed"
+    assert len(comparison["missed"]) == 3
     assert not review["guard_restorations"]["pending"]
     assert not review["effect_restorations"]["pending"]
     assert review["guard_restorations"]["rows"]
     assert review["effect_restorations"]["rows"]
-    assert all(row["actionable"] for row in comparison["rows"])
+    assert [row["actionable"] for row in comparison["missed"]] == (
+        [False, False, True] if stop == "completed" else [True] * 3
+    )
+    if inventory:
+        assert comparison is inventory[0]
     expected = {
         "restoration": (["pending"] * 3, 3, 0),
         "occurrence": (["same_transition", "pending", "pending"], 2, 0),
         "joint": (["same_transition", "same_transition", "different"], 0, 1),
         "local": (["same_transition", "same_transition", "different"], 0, 0),
+        "completed": (["same_transition", "same_transition", "different"], 0, 0),
     }
     assert (
-        [r["status"] for r in comparison["rows"]],
-        comparison["pending"],
+        [r["comparison"]["status"] for r in comparison["missed"]],
+        comparison["pending_comparisons"],
         comparison["pending_groups"],
     ) == expected[stop]
-    if stop == "local":
-        assert comparison["status"] == "completed"
-        assert not result.interruption
+    if stop in ("local", "completed"):
         (group,) = comparison["groups"]
-        assert group["status"] == "unknown" and "time limit" in group["reason"]
+        assert group["members"] == [{"index": 0}, {"index": 1}]
+        if stop == "local":
+            assert not result.interruption
+            assert group["status"] == "unknown" and "time limit" in group["reason"]
+        else:
+            assert result.interruption and group["status"] == "same_transition"
+            assert review["open_reasons"]
     else:
-        assert comparison["status"] == "interrupted"
         assert result.interruption
         if stop != "restoration":
             assert result.interruption["stage"] == "deletion_comparison"
@@ -4638,10 +4651,7 @@ def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, s
 def test_compare_restored_last_guard_without_deletion_misses(tmp_path, monkeypatch, with_solver):
     from analint import deletion_comparison, restoration_comparison
 
-    def unexpected():
-        pytest.fail("No deletion comparison should load the solver")
-
-    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected)
+    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected_solver)
     if with_solver:
         pytest.importorskip("z3")
     else:
@@ -4654,22 +4664,21 @@ def test_compare_restored_last_guard_without_deletion_misses(tmp_path, monkeypat
     assert raw["status"] == raw["example_status"] == "missed"
     assert raw["property_status"] == "passed" and raw["after"] is None
     assert raw["before"]["expression"] == "Approval.eligible"
-    assert not review["rule_deletions"]["missed"] and not review["deletion_comparison"]["rows"]
+    assert not review["rule_deletions"]["missed"]
     assert review["open_reasons"]["changed_action_rules"] and result.verdict == "INCONCLUSIVE"
-    decision = {"component": "pre", "row_index": 0, "action_id": "approve"}
-    decision.update(
+    decision = (
         {"status": "current_only", "never_accepted": False}
         if with_solver
         else {"status": "unknown", "reason": "Optional Z3 solver is unavailable"}
     )
-    comparison = {"status": "completed", "rows": [decision], "pending": 0}
-    assert review["restoration_comparison"] == comparison
-    for args in ((), ("--compact",)):
-        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
-        assert report["change_review"]["restoration_comparison"] == comparison
-        assert report["change_review"]["guard_restorations"] == review["guard_restorations"]
+    assert raw["comparison"] == decision
+    assert review["guard_restorations"]["pending_comparisons"] == 0
+    assert "restoration_comparison" not in review and "deletion_comparison" not in review
+    for report in review_json_formats(path):
+        assert report["change_review"] == review
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
-    assert "approve pre[0] (spec.py:approve, base line 8)" in terminal
+    detail = "approve (spec.py:approve) Approval.eligible (line 8, pre[0]) → absent: missed"
+    assert terminal.count(detail) == 1 and f"{detail}; comparison:" in terminal
     assert ("current only" if with_solver else "Optional Z3 solver is unavailable") in terminal
     assert json.loads(check(path, "--base", "HEAD", "-f", "json"))["verdict"] == "PASS"
 
@@ -4693,8 +4702,9 @@ def test_compare_restored_threshold(tmp_path, current, blocked, expected):
     path, _ = baseline(tmp_path, original)
     path.write_text(original.replace("Person.age >= 18", current))
     review = validate(path, base="HEAD", full=True, fast=False).change_review
-    (decision,) = review["restoration_comparison"]["rows"]
-    assert review["guard_restorations"]["rows"][decision["row_index"]]["status"] == "missed"
+    (row,) = review["guard_restorations"]["rows"]
+    assert row["status"] == "missed"
+    decision = row["comparison"]
     pytest.importorskip("z3")
     assert decision["status"] == expected
     assert decision["never_accepted"] is blocked
@@ -4722,36 +4732,25 @@ spec = Spec(id="fee", name="Fee", entities=[Account], actions=[charge], scenario
     review = validate(path, base="HEAD", full=True, fast=False).change_review
     (raw,) = review["effect_restorations"]["rows"]
     assert raw["status"] == "missed" and raw["after"] is None
-    (decision,) = review["restoration_comparison"]["rows"]
     pytest.importorskip("z3")
     # The restored effect cannot change fee, but touching Account adds the lock.
-    assert decision == {
-        "component": "effect",
-        "row_index": 0,
-        "action_id": "charge",
-        "status": "current_only",
-        "never_accepted": False,
-    }
+    assert raw["comparison"] == {"status": "current_only", "never_accepted": False}
 
 
 def test_compare_changed_effect_outputs(tmp_path):
     path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
     path.write_text(FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7"))
     review = validate(path, base="HEAD", full=True, fast=False).change_review
-    (decision,) = review["restoration_comparison"]["rows"]
-    assert decision["component"] == "effect"
-    assert review["effect_restorations"]["rows"][decision["row_index"]]["status"] == "missed"
+    (row,) = review["effect_restorations"]["rows"]
+    assert row["status"] == "missed"
     pytest.importorskip("z3")
-    assert decision["status"] == "both_directions"
+    assert row["comparison"]["status"] == "both_directions"
 
 
 def test_restoration_comparison_skips_detected_rows(tmp_path, monkeypatch):
     from analint import restoration_comparison
 
-    def unexpected():
-        pytest.fail("A detected restoration should not load the solver")
-
-    monkeypatch.setattr(restoration_comparison, "_load_solver", unexpected)
+    monkeypatch.setattr(restoration_comparison, "_load_solver", unexpected_solver)
     path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
     path.write_text(
         FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7").replace(
@@ -4761,7 +4760,8 @@ def test_restoration_comparison_skips_detected_rows(tmp_path, monkeypatch):
     review = validate(path, base="HEAD", full=True, fast=False).change_review
     (raw,) = review["effect_restorations"]["rows"]
     assert raw["status"] == "detected" and raw["first_failure"]["id"] == "example"
-    assert review["restoration_comparison"] == {"status": "completed", "rows": [], "pending": 0}
+    assert "comparison" not in raw
+    assert review["effect_restorations"]["pending_comparisons"] == 0
 
 
 @pytest.mark.parametrize("stop", ["none", "local", "deadline"])
@@ -4820,21 +4820,18 @@ def test_compare_repeated_and_shared_restoration_rows(tmp_path, monkeypatch, sto
         expected_calls.append(("review", 0, "exprs.1"))
     assert [call[:3] for call in calls] == expected_calls
     assert calls[0][3] == calls[1][3]
-    comparison = review["restoration_comparison"]
-    rows = comparison["rows"]
-    assert [(row["component"], row["row_index"], row["action_id"]) for row in rows] == [
-        ("pre", index, source["action_id"]) for index, source in enumerate(raw)
-    ]
+    rows = [row["comparison"] for row in raw]
     assert [row["status"] for row in rows] == {
         "none": ["current_only", "current_only", "same_transition"],
         "local": ["current_only", "unknown", "same_transition"],
         "deadline": ["current_only", "pending", "pending"],
     }[stop]
+    assert review["guard_restorations"]["pending"] == 0
+    assert review["guard_restorations"]["pending_comparisons"] == (2 if stop == "deadline" else 0)
     if stop == "deadline":
-        assert comparison["pending"] == 2 and comparison["status"] == "interrupted"
         assert result.interruption["stage"] == "restoration_comparison"
         assert result.interruption["location"] == "action:approve pre restoration row 1"
     else:
-        assert comparison["pending"] == 0 and not result.interruption
+        assert not result.interruption
         if stop == "local":
             assert "time limit" in rows[1]["reason"]

@@ -737,11 +737,10 @@ exploration.
   were absent after a passing baseline) and no work remains unresolved.
   Otherwise it is `incomplete`, even when no individual rows are available.
 
-After example, property and restoration replays, `change_review.deletion_comparison`
-classifies only the individual misses in the inventory. Both JSON formats and
-the library expose ordered `rows` with the original occurrence and evidence,
-the comparison `status` and an `actionable` flag. The optional Z3 solver compares
-accepted transitions on complete inputs that satisfy field constraints and
+After example, property and restoration replays, each row in
+`change_review.rule_deletions.missed` receives a `comparison` with its solver
+`status` and any reason, alongside the occurrence evidence and an `actionable`
+flag. The optional Z3 solver compares accepted transitions on complete inputs that satisfy field constraints and
 pre-state invariants. It ignores exploration limits and proves no reachability.
 Diagnostics and results on partial fixtures may differ even when the accepted
 transitions are equal.
@@ -753,25 +752,29 @@ transitions are equal.
 - `same_transition` records a proof of equality. If two or more precondition
   removals on the same bound action are individually equal, the solver also
   compares their simultaneous removal. Each member's `group` links to an entry
-  in `groups` by `action_id`. Members stay actionable unless their joint
-  comparison proves equality. A joint difference needs joint coverage review.
+  in `rule_deletions.groups` by `action_id`, with the member indices and
+  paths. Members stay actionable unless their joint comparison proves equality.
+  An individually pending guard also keeps potentially related equal guards
+  actionable. A joint difference needs joint coverage review.
   The combined deletion had no example or property replay.
 - `unknown` includes a reason, such as a missing solver, unusable roots,
   unsupported inputs, inconsistent assumptions or a solver time limit.
   `pending` marks unfinished comparisons after an interruption. Counts of
-  pending individual and joint comparisons are reported separately.
+  pending individual and joint comparisons are reported as `pending_comparisons`
+  and `pending_groups` in the inventory, independent of replay completion.
 
 Terminal output lists actionable and unresolved rows with their indexed paths,
 expressions and source locations when available. It summarizes cleared
 equalities and unfinished work. Completed evidence survives deadline
-interruption. The raw inventory, review verdict and open reasons remain
-independent of the comparison. Standalone `mutate` retains its existing behavior.
+interruption. Replay evidence, review verdict and open reasons retain their
+existing semantics. Standalone `mutate` retains its existing behavior.
 
-After deletion comparison, `change_review.restoration_comparison` classifies
-each guard or effect restoration marked `missed`. In the library and both JSON
-formats, each row's `component` (`pre` or `effect`) and zero-based `row_index`
-identify its evidence in `guard_restorations.rows` or `effect_restorations.rows`.
-Terminal output shows the action, rule location and decision.
+After deletion comparison, each missed row in `guard_restorations.rows` or
+`effect_restorations.rows` receives its solver outcome under `comparison`.
+Both JSON formats and the library retain the replay status on the row.
+Each restoration section reports `pending_comparisons` independently of its
+replay `pending` count. Terminal output shows each restoration together with
+its decision.
 
 The optional Z3 solver compares the current action with one restored rule at a
 time, using the fields needed by either version and the same legal pre-state

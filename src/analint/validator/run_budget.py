@@ -158,7 +158,8 @@ class RunBudget:
                     properties.update(
                         total=total, pending=total, reason="Property trials did not start."
                     )
-            report_rule_deletions(result.change_review)
+            if "rule_deletions" not in result.change_review:
+                report_rule_deletions(result.change_review)
             for section in RESTORATION_SECTIONS.values():
                 finish_restorations(result.change_review[section])
             finish_deletion_comparison(result.change_review)

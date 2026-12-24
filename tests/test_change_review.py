@@ -733,8 +733,8 @@ def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monke
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "Missed by relevant examples (1)" in terminal
     assert "approve pre[0]: Approval.eligible" in terminal
-    assert "Missed removals may be redundant" in terminal
-    assert "Missed by all applicable checks (1)" in terminal
+    assert "Equality covers accepted transitions on complete legal inputs" in terminal
+    assert "Actionable deletions (1)" in terminal
     assert "approve pre[0]: Approval.eligible == True (spec.py:approve, line 8)" in terminal
     ordinary = validate(path, fast=False)
     assert ordinary.change_review is None and ordinary.is_successful
@@ -1109,7 +1109,7 @@ def test_properties_check_nested_and_survivors(tmp_path, monkeypatch, interrupte
         assert report["interruption"]["location"] == "action:open_gate.pre.0.expr.expr.exprs.1"
         calls.clear()
         terminal = " ".join(check(path, *args, code=4).split())
-        assert "Missed by all applicable checks (1)" in terminal
+        assert "Actionable deletions (1)" in terminal
         assert "Unresolved deletions (1)" in terminal
         assert "open_gate pre[0].expr.expr.exprs.1: Gate.a == True" in terminal
     else:
@@ -1284,7 +1284,7 @@ def test_property_trials_check_only_example_survivors(tmp_path, compact):
         in terminal
     )
     actionable = terminal.split("Rule deletion inventory:", 1)[1]
-    assert "Missed by all applicable checks (1)" in actionable
+    assert "Actionable deletions (1)" in actionable
     assert "approve pre[1]: Gate.opened == False (spec.py:approve, line 7)" in actionable
     assert "approve pre[0]" not in actionable and "approve effect[1]" not in actionable
 
@@ -1415,6 +1415,7 @@ spec = Spec(id="s", name="S", actions=[open_gate], queries=[recovery])
     )
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "Unresolved deletions (1)" in terminal and "properties invalid" in terminal
+    assert not result.change_review["deletion_comparison"]["rows"]
 
 
 def test_property_trials_preserve_concrete_bindings_and_enabled(tmp_path, monkeypatch):
@@ -1642,7 +1643,7 @@ def test_conditional_fee_branch_review(tmp_path, detected_by):
     if detected_by is None:
         terminal = " ".join(check(path, *args, code=4).split())
         actionable = terminal.split("Rule deletion inventory:", 1)[1]
-        assert "Missed by all applicable checks (1)" in actionable
+        assert "Actionable deletions (1)" in actionable
         assert "charge effect[0].value.else_value: Replace 5 with 1" in actionable
 
 
@@ -2900,3 +2901,318 @@ def test_interrupted_effect_restorations_keep_completed_evidence(tmp_path, monke
     assert report["interruption"]["stage"] == f"effect_restoration_{stage}"
     assert report["interruption"]["location"] == "action:charge.effect.3"
     assert all(r["passed"] for r in report["scenarios"])
+
+
+COMPARISON_MODEL = """
+from analint import Action, And, Entity, Field, Flow, If, Not, Param, Refused, Set, Spec
+class Gate(Entity):
+    ready: bool = True
+    enabled: bool = False
+    count: int = Field(0, ge=0, le=2)
+
+blocked = Action(pre=[Gate.ready, Not(Gate.ready), Gate.enabled],
+                 effect=[Set(Gate.enabled, False)])
+duplicate = Action(pre=[Gate.ready, Gate.ready])
+untested = Action(pre=[Gate.ready, Gate.ready])
+dup_denied = Flow(given=[Gate(ready=False)], steps=[Refused(duplicate)])
+blocked_denied = Flow(given=[Gate()], steps=[Refused(blocked)])
+mutual = Action(pre=[Gate.count != 0, Gate.count > 0])
+redundant = Action(pre=[Gate.ready, Gate.count >= 0],
+                   effect=[Set(Gate.enabled, Gate.enabled)], explore_pre=[Not(True)])
+joint_equal = Action(pre=[Gate.count >= 0, Gate.ready, Gate.count <= 2])
+guard = And(Gate.ready, Gate.ready)
+nested = Action(pre=[And(guard, Gate.ready), Gate.ready])
+conditional = Action(effect=[Set(Gate.count, If(Gate.count >= 0, 1, 2))])
+n = Param("n", 0, 1)
+family = Action(params=[n], pre=[Gate.count >= 0], effect=[Set(Gate.count, Gate.count + n)])
+spec = Spec(id="s", name="S",
+            actions=[blocked, duplicate, untested, mutual, redundant, nested, conditional,
+                     family, joint_equal],
+            flows=[dup_denied, blocked_denied])
+"""
+
+
+def test_compare_deletions_on_legal_inputs(tmp_path, monkeypatch):
+    pytest.importorskip("z3")
+    from analint import deletion_comparison
+    from analint.reporter.json_reporter import result_to_dict
+
+    path, _ = baseline(tmp_path, '"""Previous model."""\n')
+    path.write_text(COMPARISON_MODEL)
+    build_roots = deletion_comparison.build_canonical_initials
+    calls = []
+
+    def roots(spec):
+        calls.append(spec)
+        return build_roots(spec)
+
+    monkeypatch.setattr(deletion_comparison, "build_canonical_initials", roots)
+    result = validate(path, base="HEAD", full=True, fast=False)
+    assert len(calls) == 1
+    review = result.change_review
+    comparison = review["deletion_comparison"]
+    rows = comparison["rows"]
+    assert comparison["status"] == "completed"
+    assert not comparison["pending"] and not comparison["pending_groups"]
+    assert [
+        {key: row[key] for key in miss}
+        for row, miss in zip(rows, review["rule_deletions"]["missed"], strict=True)
+    ] == review["rule_deletions"]["missed"]
+
+    def decisions(action):
+        return [(r["status"], r["actionable"]) for r in rows if r["action_id"] == action]
+
+    assert decisions("blocked") == [("never_accepted", True)] * 4
+    crossed_effect = next(
+        r for r in rows if r["action_id"] == "blocked" and r["component"] == "effect"
+    )
+    assert crossed_effect["example_status"] == "missed"
+    for action in ("duplicate", "untested", "mutual", "nested"):
+        assert all(r == ("same_transition", True) for r in decisions(action))
+        assert {r["group"] for r in rows if r["action_id"] == action} == {action}
+    assert [g["action_id"] for g in comparison["groups"]] == [
+        "duplicate",
+        "joint_equal",
+        "mutual",
+        "nested",
+        "untested",
+    ]
+    assert [g["status"] for g in comparison["groups"]] == [
+        "different",
+        "same_transition",
+        "different",
+        "different",
+        "different",
+    ]
+    nested = next(g for g in comparison["groups"] if g["action_id"] == "nested")
+    assert nested["members"] == [
+        {"index": 0},
+        {"index": 0, "path": "exprs.0"},
+        {"index": 0, "path": "exprs.0.exprs.0"},
+        {"index": 0, "path": "exprs.0.exprs.1"},
+        {"index": 0, "path": "exprs.1"},
+        {"index": 1},
+    ]
+    assert decisions("redundant") == [
+        ("different", True),
+        ("same_transition", False),
+        ("same_transition", False),
+    ]
+    assert decisions("joint_equal") == [
+        ("same_transition", False),
+        ("different", True),
+        ("same_transition", False),
+    ]
+    assert decisions("conditional") == [
+        ("different", True),
+        ("different", True),
+        ("same_transition", False),
+    ]
+    assert decisions("family(n=0)") == [("same_transition", False)] * 2
+    assert decisions("family(n=1)") == [("same_transition", False), ("different", True)]
+    for compact in (False, True):
+        assert result_to_dict(result, compact=compact)["change_review"] == review
+        args = ("--compact",) if compact else ()
+        report = json.loads(check(path, "--base", "HEAD", "--full", "-f", "json", *args, code=4))
+        assert report["change_review"]["deletion_comparison"] == comparison
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    inventory = terminal.split("Rule deletion inventory:", 1)[1]
+    assert "duplicate pre[0]" in inventory and "needs joint coverage review" in inventory
+    assert "conditional effect[0].value.then_value" in inventory
+    assert "conditional effect[0].value.else_value" not in inventory
+    assert "blocked effect[0]" in inventory and "never accepted" in inventory
+    assert "Proven equal and cleared from the actionable list: 8" in inventory
+
+
+def test_comparison_checks_assumptions_and_ignores_limits():
+    pytest.importorskip("z3")
+    from analint import Action, Entity, Invariant, Not, Set, Spec
+    from analint.example_trials import deletion_trial
+    from analint.mutation_smt import DeletionComparison, Unsupported
+
+    class Gate(Entity):
+        ready: bool = True
+
+    action = Action(
+        id="gate", pre=[Gate.ready], effect=[Set(Gate.ready, True)], explore_pre=[Not(True)]
+    )
+    spec = Spec(id="s", name="S", actions=[action], explore_states=[Not(True)])
+    roots = [{Gate: Gate()}]
+    solved = DeletionComparison(spec, roots, action, float("inf"))
+    assert not solved.never_accepted
+    assert solved.compare(deletion_trial(action, "pre", 0).variant) == "different"
+
+    on = Invariant(Gate.ready, id="on")
+    off = Invariant(Not(Gate.ready), id="off")
+    with pytest.raises(Unsupported, match="inconsistent"):
+        DeletionComparison(
+            spec.model_copy(update={"invariants": [on, off]}), roots, action, float("inf")
+        )
+    solved = DeletionComparison(
+        spec.model_copy(update={"invariants": [off]}), roots, action, float("inf")
+    )
+    assert solved.never_accepted
+
+
+def test_joint_deletion_preserves_original_indices_and_shared_guards():
+    from analint import Action, And, Entity
+    from analint.deletion_comparison import _joint_variant
+
+    class Gate(Entity):
+        level: int = 0
+
+    first, second, third, fourth = (Gate.level > i for i in range(4))
+    shared = And(first, second, third, fourth)
+    action = Action(id="gate", pre=[And(shared, first), second, third])
+    variant = _joint_variant(
+        action,
+        [
+            {"index": 0, "path": "exprs.0.exprs.0"},
+            {"index": 0, "path": "exprs.0.exprs.2"},
+            {"index": 1},
+        ],
+        float("inf"),
+    )
+    remaining = variant.pre[0].exprs[0].exprs
+    assert len(remaining) == 2 and remaining[0] is second and remaining[1] is fourth
+    assert variant.pre[0].exprs[1] is first and variant.pre[1] is third
+    assert action.pre[0].exprs[0] is shared and len(shared.exprs) == 4
+    assert action.pre[1] is second and action.pre[2] is third
+
+
+@pytest.mark.parametrize("reason", ["solver", "roots", "unsupported"])
+def test_deletion_comparison_unknown(tmp_path, monkeypatch, reason):
+    from analint import deletion_comparison
+
+    source = MODEL.replace("queries=[goal]", "queries=[]")
+    if reason == "unsupported":
+        pytest.importorskip("z3")
+        source = source.replace("eligible: bool = False", "eligible: float = 1.0")
+        source = source.replace("Approval.eligible]", "Approval.eligible > 0.0]")
+        source = source.replace("eligible=True", "eligible=1.0")
+    path, _ = baseline(tmp_path, source.replace("pre=[", "pre=[True, "))
+    path.write_text(source)
+    if reason == "solver":
+        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: None)
+    if reason == "roots":
+        monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: pytest.fail)
+        monkeypatch.setattr(
+            deletion_comparison,
+            "build_canonical_initials",
+            lambda spec: (None, "no complete inputs"),
+        )
+    result = validate(path, base="HEAD", full=True)
+    comparison = result.change_review["deletion_comparison"]
+    (row,) = comparison["rows"]
+    assert row["actionable"] and row["status"] == "unknown"
+    assert {"solver": "Z3", "roots": "no complete inputs", "unsupported": "declared type"}[
+        reason
+    ] in row["reason"]
+    assert not comparison["pending"] and comparison["status"] == "completed"
+
+
+def test_deletion_comparison_only_loads_solver_for_full_review_misses(tmp_path, monkeypatch):
+    from analint import deletion_comparison
+
+    def unexpected():
+        pytest.fail("No deletion comparison should load the solver")
+
+    monkeypatch.setattr(deletion_comparison, "_load_solver", unexpected)
+    path, _ = baseline(tmp_path)
+    assert validate(path).change_review is None
+    assert validate(path, base="HEAD").change_review is None
+    assert not validate(path, base="HEAD", full=True).change_review["deletion_comparison"]["rows"]
+    fresh = tmp_path / "edited"
+    fresh.mkdir()
+    path, _ = baseline(fresh)
+    path.write_text(NO_GUARD)
+    review = validate(path, base="HEAD", full=True).change_review
+    assert review["example_trials"]["rows"][0]["status"] == "detected"
+    assert not review["deletion_comparison"]["rows"]
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
+@pytest.mark.parametrize("stop", ["restoration", "occurrence", "joint", "local"])
+def test_deletion_comparison_preserves_partial_evidence(tmp_path, monkeypatch, stop):
+    from analint import deletion_comparison, guard_restorations
+    from analint.validator.run_budget import current_budget, run_bounded
+
+    source = MODEL.replace("queries=[goal]", "queries=[]").replace(
+        "pre=[Approval.eligible]", "pre=[Approval.eligible, Approval.eligible]"
+    )
+    source = source.replace("then=[Approval.approved == True]", "then=[]")
+    old = MODEL.replace("Approval.eligible],", "Approval.approved],").replace(
+        "Set(Approval.approved, True)", "Set(Approval.approved, False)"
+    )
+    old = old.replace("then=[Approval.approved == True]", "then=[]").replace(
+        "queries=[goal]", "queries=[]"
+    )
+    path, _ = baseline(tmp_path, old)
+    path.write_text(source)
+    restore = guard_restorations.replay_restoration_properties
+    seen = []
+
+    def properties(*args, **kwargs):
+        restore(*args, **kwargs)
+        seen.append(args[2])
+        if stop == "restoration" and args[2] == "effect":
+            current_budget.get().expired = True
+            current_budget.get().poll()
+
+    class Solver:
+        never_accepted = False
+
+        def __init__(self, spec, roots, action, deadline):
+            assert seen == ["pre", "effect"]
+            assert deadline == current_budget.get().until
+
+        def compare(self, variant):
+            pending = current_budget.get()
+            if stop == "occurrence" and pending.location.endswith(".pre.1"):
+                pending.expired = True
+            if not variant.pre:
+                if stop == "joint":
+                    pending.expired = True
+                if stop == "local":
+                    raise TimeoutError
+            return "same_transition" if variant.effect else "different"
+
+    monkeypatch.setattr(guard_restorations, "replay_restoration_properties", properties)
+    monkeypatch.setattr(deletion_comparison, "_load_solver", lambda: Solver)
+    result = run_bounded(lambda: validate(path, base="HEAD", full=True, fast=False), 3, None)
+    review = result.change_review
+    comparison = review["deletion_comparison"]
+    assert review["example_trials"]["status"] == "completed"
+    assert review["rule_deletions"]["status"] == "completed"
+    assert len(review["rule_deletions"]["missed"]) == 3
+    assert not review["guard_restorations"]["pending"]
+    assert not review["effect_restorations"]["pending"]
+    assert review["guard_restorations"]["rows"]
+    assert review["effect_restorations"]["rows"]
+    assert all(row["actionable"] for row in comparison["rows"])
+    expected = {
+        "restoration": (["pending"] * 3, 3, 0),
+        "occurrence": (["same_transition", "pending", "pending"], 2, 0),
+        "joint": (["same_transition", "same_transition", "different"], 0, 1),
+        "local": (["same_transition", "same_transition", "different"], 0, 0),
+    }
+    assert (
+        [r["status"] for r in comparison["rows"]],
+        comparison["pending"],
+        comparison["pending_groups"],
+    ) == expected[stop]
+    if stop == "local":
+        assert comparison["status"] == "completed"
+        assert not result.interruption
+        (group,) = comparison["groups"]
+        assert group["status"] == "unknown" and "time limit" in group["reason"]
+    else:
+        assert comparison["status"] == "interrupted"
+        assert result.interruption
+        if stop != "restoration":
+            assert result.interruption["stage"] == "deletion_comparison"
+            assert result.interruption["location"] == (
+                "action:approve.pre.1"
+                if stop == "occurrence"
+                else "action:approve (joint guard deletions)"
+            )

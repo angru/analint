@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from analint.example_trials import Trial, deletion_trial
+from analint.example_trials import Trial, deletion_id, deletion_trial
 from analint.models.root import Spec
 from analint.reporter.base import Code, QueryStatus, Severity, ValidationResult, Verdict
 from analint.validator.run_budget import current_budget, isolated_budget
@@ -149,10 +149,13 @@ def replay_property_trials(
     section["status"] = "running"
     actions = {a.id: a for a in spec.actions}
     for row in survivors:
+        path = row.get("path", "")
         if timer is not None:
-            timer.focus(f"action:{row['action_id']}.{row['component']}.{row['index']}")
+            timer.focus(
+                f"action:{deletion_id(row['action_id'], row['component'], row['index'], path)}"
+            )
             timer.poll()
-        trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"])
+        trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         model = property_model(spec, trial)
         if all(a is not trial.action for a in spec._declared_actions):
             # A concrete parameter binding can itself be the target of Enabled.

@@ -520,15 +520,25 @@ misses and unavailable property evidence. The inventory is informational.
 the same concrete affected actions. After every original scenario and flow has
 completed and passed, each current top-level `pre` and `effect` occurrence is
 removed from a copy of its action in turn, including unchanged and duplicate
-rules. Only examples directly using that concrete action are replayed, including
+rules. Full review also tries removing each operand of every `And` and `Or`
+with at least two operands in `Action.pre`. It descends through `And`, `Or`,
+`Not` and both sides of `Implies`, stopping at other node kinds, including
+`Enabled` references and conditional value expressions. Each trial starts from
+the original guard and keeps the remaining operands in order and the enclosing
+operators intact. Operand trials run independently of the whole-guard result.
+
+Only examples directly using that concrete action are replayed, including
 all its appearances in a flow and `Refused` steps. All other declarations and
 checks retain their original meaning. An empty example set is valid.
 
 The section contains `status` (`not_run`, `skipped`, `completed` or
 `interrupted`), `total`, `pending` and completed `rows`. Each row identifies
-the `action_id`, `component`, zero-based `index`, readable `rule` and current
-declaration/group `source` (its key as `id`, and `line`). A `detected` removal has
-`first_failure` with the kind and ID of the first failing example. A `missed`
+the `action_id`, `component`, zero-based `index`, readable removed `rule` and
+current declaration/group `source` (its key as `id`, and `line`). Nested rows
+also have a `path` relative to the top-level item. For example, `expr.right.exprs.1`
+identifies the second operand of a group on the right of an implication
+inside a negation. A `detected` removal has `first_failure` with the kind and ID
+of the first failing example. A `missed`
 removal passed all relevant examples, and `untested` means there were none.
 The terminal previews missed and untested removals. A missed removal may be
 redundant. Invalid structure or failed original examples skip the stage with
@@ -559,7 +569,8 @@ execution evidence intact.
 
 The section uses the same `status`, `total`, `pending` and completed `rows`
 structure. Its total counts survivors of the completed example stage. Each
-row retains the action, component, index, rule and source from that stage.
+row retains the action, component, index, rule, source and any nested path
+from that stage.
 `detected` includes a `first_failure` finding with its code, location and
 message for a definite property violation or transition defect. `passed`
 means the variant passed validation. `inconclusive` or `invalid` includes a
@@ -572,9 +583,9 @@ outcomes.
 
 `change_review.rule_deletions` is the combined inventory in the library result,
 both JSON formats and terminal output. It joins the recorded example and
-property trials by concrete `action_id`, `component` and zero-based `index`,
-preserving the order of occurrences in the example stage. It performs no
-additional validation or exploration.
+property trials by concrete `action_id`, `component`, zero-based `index` and
+optional nested `path`, preserving the order of occurrences in the example
+stage. It performs no additional validation or exploration.
 
 - `missed` lists deletions that survived every applicable check. An example
   survivor qualifies when its property trial passed, or when the original
@@ -584,9 +595,10 @@ additional validation or exploration.
 - `unresolved` lists known example survivors without a conclusive property
   outcome. Invalid, inconclusive, missing and unfinished trials remain open,
   as do survivors of a skipped property stage other than `no_obligations`.
-- Both lists retain `action_id`, `component`, `index`, `rule` and `source`
-  (declaration or group ID and line when known). `example_status` is `missed`
-  or `untested`, distinguishing passed relevant examples from their absence.
+- Both lists retain `action_id`, `component`, `index`, any nested `path`,
+  `rule` and `source` (declaration or group ID and line when known).
+  `example_status` is `missed` or `untested`, distinguishing passed relevant
+  examples from their absence.
   `property_status` is `passed`, `no_obligations`, `invalid`, `inconclusive`,
   `skipped`, `pending` or `missing`. A recorded variant reason is available
   as `property_reason`.
@@ -602,12 +614,14 @@ additional validation or exploration.
   were absent after a passing baseline) and no work remains unresolved.
   Otherwise it is `incomplete`, even when no individual rows are available.
 
-Each recorded miss has a terminal line with its action, indexed rule, readable
-expression, source location when available and example/property status.
+Each recorded miss has a terminal line with its action, indexed rule, any
+nested path, readable expression, source location when available and
+example/property status.
 Unresolved rows and unfinished example work are also shown. Completed evidence
 survives deadline interruption. A surviving deletion may be redundant, and
-equivalence requires separate analysis. The inventory does not affect the
-review verdict or open reasons.
+equivalence and attribution to the source change require separate analysis.
+The inventory does not affect the review verdict or open reasons. Standalone
+`mutate` retains its existing selection.
 
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when

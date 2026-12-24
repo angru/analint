@@ -926,6 +926,193 @@ def test_interrupted_examples_without_property_obligations(tmp_path, monkeypatch
     assert miss["component"] == "pre" and miss["property_status"] == "no_obligations"
 
 
+COMPOUND_GUARD_MODEL = """
+from analint import Action, And, AlwaysHolds, Entity, Expect, Implies, Not, Or, Scenario, Set, Spec
+class Gate(Entity):
+    a: bool = False
+    b: bool = False
+    opened: bool = False
+open_gate = Action(pre=[Gate.a], effect=[Set(Gate.opened, True)])
+accepted = Scenario(action=open_gate, given=[Gate(a=True, b=True)], then=[Gate.opened])
+refused = Scenario(action=open_gate, given=[Gate()], expected=Expect.FAIL)
+spec = Spec(id="s", name="S", actions=[open_gate], scenarios=[accepted, refused])
+"""
+
+
+@pytest.mark.parametrize("compact", [(), ("--compact",)])
+@pytest.mark.parametrize("b_only", [False, True])
+def test_full_review_checks_each_or_alternative(tmp_path, compact, b_only):
+    source = COMPOUND_GUARD_MODEL.replace("b=True", "b=False")
+    path, _ = baseline(tmp_path, source)
+    alternative = source.replace("pre=[Gate.a]", "pre=[Or(Gate.a, Gate.b)]")
+    if b_only:
+        alternative = alternative.replace(
+            "spec = Spec",
+            "b_only = Scenario(action=open_gate, given=[Gate(b=True)])\nspec = Spec",
+        ).replace("scenarios=[accepted, refused]", "scenarios=[accepted, refused, b_only]")
+    path.write_text(alternative)
+    assert json.loads(check(path, "-f", "json"))["verdict"] == "PASS"
+    args = ("--base", "HEAD", "--full")
+    review = json.loads(check(path, *args, "-f", "json", *compact, code=4))["change_review"]
+    trials = review["example_trials"]
+    assert trials["status"] == "completed" and trials["total"] == 4 and trials["pending"] == 0
+    whole, first, second, effect = trials["rows"]
+    assert "path" not in whole and whole["status"] == "detected"
+    assert whole["first_failure"] == {"kind": "scenario", "id": "refused"}
+    assert (first["path"], first["status"], effect["status"]) == ("exprs.0", "detected", "detected")
+    expected = {
+        "action_id": "open_gate",
+        "component": "pre",
+        "index": 0,
+        "path": "exprs.1",
+        "rule": "Gate.b == True",
+        "source": whole["source"],
+        "status": "missed",
+    }
+    inventory = review["rule_deletions"]
+    assert not inventory["unresolved"]
+    if b_only:
+        assert second == {
+            **expected,
+            "status": "detected",
+            "first_failure": {"kind": "scenario", "id": "b_only"},
+        }
+        assert not inventory["missed"]
+        return
+    assert second == expected
+    (miss,) = inventory["missed"]
+    assert (miss["path"], miss["property_status"]) == ("exprs.1", "no_obligations")
+    terminal = " ".join(check(path, *args, code=4).split())
+    assert "open_gate pre[0].exprs.1: Gate.b == True (spec.py:open_gate, line 7)" in terminal
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_properties_check_nested_and_survivors(tmp_path, monkeypatch, interrupted):
+    from analint.validator import engine
+
+    if interrupted and not hasattr(signal, "setitimer"):
+        pytest.skip("POSIX timers")
+    source = COMPOUND_GUARD_MODEL.replace(
+        "spec = Spec",
+        "safe = AlwaysHolds(Implies(Gate.opened, Gate.a), given=[Gate(b=True)])\nspec = Spec",
+    ).replace("scenarios=[accepted, refused]", "scenarios=[accepted, refused], queries=[safe]")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[Gate.a]", "pre=[Not(Not(And(Gate.b, Gate.a)))]"))
+    validate_spec = engine.validate_spec
+    calls = []
+
+    def replay(model, **kwargs):
+        calls.append(model)
+        if interrupted and len(calls) == 2:
+            signal.raise_signal(signal.SIGALRM)
+        return validate_spec(model, **kwargs)
+
+    monkeypatch.setattr(engine, "validate_spec", replay)
+    args = ("--base", "HEAD", "--full", *(("--deadline", "10") if interrupted else ()))
+    report = json.loads(check(path, *args, "-f", "json", "--compact", code=4))
+    assert report["queries"][0]["status"] == "PASS"
+    review = report["change_review"]
+    examples = review["example_trials"]["rows"]
+    assert [(r.get("path"), r["status"]) for r in examples] == [
+        (None, "detected"),
+        ("expr.expr.exprs.0", "missed"),
+        ("expr.expr.exprs.1", "missed"),
+        (None, "detected"),
+    ]
+    assert len(calls) == 2
+    properties = review["property_trials"]
+    assert properties["total"] == 2 and properties["pending"] == int(interrupted)
+    first, *rest = properties["rows"]
+    assert first == {**examples[1], "status": "passed"}
+    inventory = review["rule_deletions"]
+    (miss,) = inventory["missed"]
+    assert (miss["path"], miss["property_status"]) == ("expr.expr.exprs.0", "passed")
+    if interrupted:
+        assert not rest and properties["status"] == "interrupted"
+        assert inventory["status"] == "incomplete" and inventory["pending_examples"] == 0
+        (unresolved,) = inventory["unresolved"]
+        assert (unresolved["path"], unresolved["property_status"]) == (
+            "expr.expr.exprs.1",
+            "pending",
+        )
+        assert report["interruption"]["stage"] == "property_trials"
+        assert report["interruption"]["location"] == "action:open_gate.pre.0.expr.expr.exprs.1"
+        calls.clear()
+        terminal = " ".join(check(path, *args, code=4).split())
+        assert "Missed by all applicable checks (1)" in terminal
+        assert "Unresolved deletions (1)" in terminal
+        assert "open_gate pre[0].expr.expr.exprs.1: Gate.a == True" in terminal
+    else:
+        (second,) = rest
+        assert properties["status"] == "completed"
+        assert second["path"] == examples[2]["path"] and second["status"] == "detected"
+        assert second["first_failure"]["location"] == "query:safe"
+        assert inventory["status"] == "completed" and not inventory["unresolved"]
+
+
+def test_nested_deletions_keep_shared_guards_and_other_bindings_intact(tmp_path, monkeypatch):
+    from analint.example_trials import first_failure
+    from analint.validator import engine
+
+    source = """
+from analint import Action, And, Enabled, Entity, If, Implies, Not, Or, Param, Spec
+class Gate(Entity):
+    a: bool = False
+    b: bool = False
+a = Gate.a == True
+b = Gate.b == True
+shared = Not(Implies(Or(a, a), And(b, a, b)))
+other = Action(pre=[shared])
+probe = Action(pre=[Or(a, b)])
+family = Action(params=[Param("n", 1, 2)], pre=[a, If(a, Or(a, b), And(a, b)), Enabled(probe)])
+spec = Spec(id="s", name="S", actions=[family, other, probe])
+"""
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[a, If", "pre=[And(shared), If"))
+    prepared = engine.prepare_model(path)
+    spec = prepared.spec
+    originals = {a.id: a.pre for a in spec.actions}
+    family, other, _ = spec._declared_actions
+    shared = other.pre[0]
+    assert family.pre[0].exprs[0] is shared
+    seen = []
+
+    def replay(model, examples, trial):
+        if trial.path:
+            seen.append((trial.action.id, trial.path))
+            pre = originals[trial.action.id]
+            assert trial.variant is not trial.action and trial.variant.pre is not pre
+            assert trial.variant.pre[1] is pre[1] and trial.variant.pre[2] is pre[2]
+            original = pre[0].exprs[0].expr
+            edited = trial.variant.pre[0].exprs[0].expr
+            assert edited is not original
+            if trial.path == "exprs.0.expr.right.exprs.1":
+                assert edited.left is original.left
+                assert len(edited.right.exprs) == 2
+                assert edited.right.exprs[0] is original.right.exprs[0]
+                assert edited.right.exprs[1] is original.right.exprs[2]
+        assert all(a.pre is originals[a.id] for a in spec.actions)
+        return first_failure(model, examples, trial)
+
+    monkeypatch.setattr(engine, "prepare_model", lambda *args, **kwargs: prepared)
+    monkeypatch.setattr("analint.example_trials.first_failure", replay)
+    result = validate(path, base="HEAD", full=True, fast=False)
+    trials = result.change_review["example_trials"]
+    assert trials["status"] == "completed" and trials["total"] == 16
+    paths = [
+        *(f"exprs.0.expr.left.exprs.{i}" for i in range(2)),
+        *(f"exprs.0.expr.right.exprs.{i}" for i in range(3)),
+    ]
+    assert seen == [(f"family(n={n})", p) for n in (1, 2) for p in paths]
+    nested = [r for r in trials["rows"] if "path" in r]
+    rules = ["Gate.a == True"] * 2 + ["Gate.b == True", "Gate.a == True", "Gate.b == True"]
+    assert [r["rule"] for r in nested] == rules * 2
+    assert all(r["source"]["id"] == "spec.py:family" and r["status"] == "untested" for r in nested)
+    assert all(a.pre is originals[a.id] for a in spec.actions)
+    assert family.pre[0].exprs[0] is shared is other.pre[0]
+    assert len(shared.expr.left.exprs) == 2 and len(shared.expr.right.exprs) == 3
+
+
 def test_group_source_for_current_deletion_trials(tmp_path):
     source = """
 from analint import Action, Entity, Spec

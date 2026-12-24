@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format is based on
 - `impact --base REV` reports changed scenario expectations and flow checkpoints
   in `changed_checks`, using source evidence without executing either revision.
 
+### Changed
+
+- The agent guide and skill recommend `check --base REV --full` for final
+  change review against the original local revision.
+
 ## [0.18.0] — 2026-12-23
 
 ### Added

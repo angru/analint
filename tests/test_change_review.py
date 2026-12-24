@@ -3486,6 +3486,71 @@ def test_deletion_comparison_unknown(tmp_path, monkeypatch, reason):
     assert not comparison["pending"] and comparison["status"] == "completed"
 
 
+def test_ordinary_and_base_checks_skip_full_review_work(tmp_path, monkeypatch):
+    from analint import (
+        deletion_comparison,
+        example_trials,
+        guard_restorations,
+        property_trials,
+        restoration_comparison,
+        source_refs,
+    )
+    from analint.validator import engine
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Only a full review should run this stage")
+
+    for module, names in (
+        (source_refs, ("review_changes",)),
+        (example_trials, ("prepare_example_trials", "replay_example_trials")),
+        (property_trials, ("record_property_baseline", "replay_property_trials")),
+        (
+            guard_restorations,
+            ("prepare_restorations", "replay_restoration_examples", "replay_restoration_properties"),
+        ),
+        (deletion_comparison, ("compare_deletions",)),
+        (restoration_comparison, ("compare_restorations",)),
+    ):
+        for name in names:
+            monkeypatch.setattr(module, name, unexpected)
+
+    collect_firings = engine.collect_firings
+
+    def without_review_scope(scope):
+        assert scope is None, "Ordinary checks must not collect per-action review evidence"
+        return collect_firings(scope)
+
+    monkeypatch.setattr(engine, "collect_firings", without_review_scope)
+
+    source = (
+        MODEL.replace("Action, Entity, Reachable", "Action, Entity, AlwaysHolds, Implies")
+        .replace(
+            "Reachable(Approval.approved == True,",
+            "AlwaysHolds(Implies(Approval.approved, Approval.eligible),",
+        )
+        .replace(
+            "example = Scenario",
+            "blocked = Action(pre=[Approval.eligible == False], "
+            "effect=[Set(Approval.approved, True)])\nexample = Scenario",
+        )
+        .replace("actions=[approve]", "actions=[approve, blocked]")
+    )
+    path, commit = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[Approval.eligible], ", ""))
+
+    plain = validate(path)
+    focused = validate(path, base=commit)
+    assert plain.verdict == focused.verdict == "PASS"
+    assert plain.change_review is focused.change_review is None
+    assert focused.never_fired_scope == {"base": commit, "actions": ["approve"]}
+    (plain_query,) = plain.query_results
+    (focused_query,) = focused.query_results
+    assert not plain_query.exact_firings and not focused_query.exact_firings
+    assert plain_query.never_fired == {"query:goal": ["blocked"]}
+    assert focused_query.never_fired == {}
+    assert focused_query.never_fired_outside_scope == plain_query.never_fired
+
+
 def test_deletion_comparison_only_loads_solver_for_full_review_misses(tmp_path, monkeypatch):
     from analint import deletion_comparison
 

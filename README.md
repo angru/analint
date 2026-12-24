@@ -693,7 +693,8 @@ analint refs TARGET -p PATH       # model references or named Python declaration
 analint refs --actions NAME -p PATH # load the model and trace a rule to actions and examples
 analint refs --source NAME -p PATH # definition, dependencies and use sites without loading the model
 analint refs NAME --to RULE -p PATH # one source path from consumer to dependency
-analint check PATH --base main     # focus never_fired notes on affected actions
+analint check PATH --base REV      # focus never_fired notes on affected actions
+analint check PATH --base REV --full -f json # final review against the original local revision
 analint impact --base main -p PATH # compare source and review lost shared references (JSON)
 
 analint trace PROPERTY_ID -p PATH # query witness or invariant counterexample, with state changes
@@ -716,7 +717,7 @@ provisional until all required roots finish. An interrupted check never learns
 an unfinished route. A known failure still takes priority over an incomplete
 result. Unsupported platforms reject these options.
 
-Exit codes: `0` ok · `1` findings (errors, failed scenarios, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (verification did not finish within its budget). JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
+Exit codes: `0` ok · `1` findings (errors, failed checks, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (incomplete verification or [open change review](docs/cli.md#full-change-review)). Current failures take precedence over an open review. JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
 
 ### What-if: check a hypothesis without touching the spec
 

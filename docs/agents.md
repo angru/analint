@@ -66,16 +66,11 @@ An empty list of writers alone cannot establish that an input is external.
 
 ## Review each changed action
 
-Run `analint check PATH --base main -f json` with the actual base revision.
-It runs the same checks and focuses `never_fired` notes on actions linked
-to edited declarations. Review `never_fired_outside_scope` for other gaps,
-including unchanged downstream actions. Gaps can predate the change.
-Compare `never_fired_scope.actions` with the diff. The source graph can miss
-registration changes, generated actions and downstream effects. If edits
-cannot be linked to any registered actions, `never_fired_scope_note` reports
-that limitation. Report the action and root set for each gap in either
-group. Even a passing flow can start somewhere the property's exploration
-never reached.
+During iteration, `analint check PATH --base REV -f json` keeps the ordinary
+checks and verdict and focuses firing notes on affected actions. Compare
+`never_fired_scope.actions` with the diff. The source graph can miss generated
+actions and downstream effects. `never_fired_scope_note` flags detected edits
+without a link to registered actions.
 
 Write a multi-step flow for each changed action, even after a full PASS.
 Start one step earlier. Try closing, archiving or cancelling the surrounding
@@ -94,8 +89,40 @@ refunds could produce this report:
 
 ### Finish with evidence
 
-Use `analint impact --base main` and the source diff as a checklist. Report
-the tested flows, verdict and any unresolved conflicts. End even a short
+Run `analint check PATH --base REV --full -f json` as the final check. Use the
+original local revision from before the change, including across retries.
+Follow `change_review.open_reasons` to the evidence that needs review.
+
+- Compare `changed_checks` with the diff and `membership_review` and
+  `action_membership_review` with the loaded IDs. Inspect
+  `check_dependency_review` and `unresolved_check_review` for indirect edits,
+  including changes behind opaque inputs or registrations.
+- Inspect `rule_deletions.missed` for trial removals or replacements that
+  survived the current checks and `rule_deletions.unresolved` for trials without
+  a decision. Read `guard_restorations` and `effect_restorations` to see whether
+  current checks catch the previous rule and where restoration was unavailable.
+  Use `deletion_comparison` and `restoration_comparison` to prioritize misses.
+- Read `action_execution` for accepted and refused examples and exact
+  property firings or misses. Report action IDs and root sets from both
+  `never_fired` and `never_fired_outside_scope`, including gaps on unchanged
+  downstream actions. Gaps can predate the change.
+
+An open review returns exit `4` (`INCONCLUSIVE`) even when current checks pass.
+Current failures, including warnings under `--strict`, take precedence with
+exit `1`. For an observed firing, identify which branch and inputs it exercised.
+A solver difference gives a legal input. Check whether a flow or trace reaches
+that input from a relevant root. Use independent boundary cases for each changed
+path.
+See the [full change review reference](cli.md#full-change-review).
+
+Use standalone [`mutate --base REV --full`](cli.md#mutate) for a separate experiment
+on all rules of affected actions, or select an action with `--action ID`. Verify
+any suggested witness against the source before adding a check, then rerun the
+final review. On older versions, use the available focused check, `impact` and
+mutation commands with the source diff. If local history is unavailable, run an
+unfiltered check and compare with any saved inventory. Report the missing history.
+
+Report the tested flows, verdict and any unresolved conflicts. End even a short
 answer with **Changed checks**. List each weakened, removed or reversed
 expectation by ID, with its previous meaning, replacement and reason. Include
 approved changes under the same ID, removed flow steps, invariants, queries,
@@ -109,14 +136,6 @@ if nothing qualifies. A report after an approved exception might end like this.
 >   The original trace still reaches a positive balance.
 > - `refund_pending` expected refusal. It now expects acceptance under the
 >   same exception. The example still verifies the credited amount.
-
-As a final review of changed rules, run [mutate](cli.md#mutate) when available.
-Use `analint mutate --base main -p PATH -f json` or select a specific action
-with `--action ID`. Use `--base main --full` to check all rules in the affected
-actions when a refactor obscures which items changed. Inspect the scenario
-or flow behind each witness. Verify the outcome
-against its source before adding a check, then rerun the experiment and the
-full model. A solver difference alone does not establish a reachable case.
 
 ## MCP server (optional)
 
@@ -270,6 +289,7 @@ Then inspect the witness by passing this to `trace`:
    entity imports as the model.
 4. Apply the accepted change and list its behaviour on Spec or Contract.
 5. Run `check` again and read the overall verdict and per-property findings.
+   Use the CLI for [final change review](#finish-with-evidence) against Git.
 
 The check response uses `analint.check/v1`. Treat only `verdict: "PASS"` and
 `passed: true` as success; FAIL, INCONCLUSIVE and individual NOT_CHECKED results

@@ -129,15 +129,15 @@ by the entry. Reuse those loaded objects rather than recreating their classes.
    then test the action and a way out. A full PASS can miss the whole path.
    Report a broken invariant with its trace **before editing it**. Confirm
    the replacement rule with the owner unless already explicitly approved.
-5. Review source changes against a local Git revision when available.
+5. Review source changes against the original local Git revision (`REV`).
    Inspect lost references alongside unchanged consumers. Independent copies
    may have no shared reference. Keep boundary examples independent of the
    formula being tested. Run focused checks, then verify the full model.
 
 ```bash
-analint impact --base main -p PATH
+analint impact --base REV -p PATH
 analint check PATH --only scenario:SCENARIO_ID --only flow:FLOW_ID --format json
-analint check PATH --base main --format json
+analint check PATH --base REV --full -f json
 ```
 
 Compare the loaded inventory again using the same entry and analint version.
@@ -150,13 +150,32 @@ membership. Compare generated scenarios by `given`, `action`, `then` and
 examples that now match even if both IDs survive. Explain intended changes
 and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
-When available, finish a rule change with `analint mutate --base main -p PATH -f json`.
-This focuses on changed items. With generated rules, inspect `loop_review`
-and `statement_review`. Use `--full` for all items of affected actions or
-`--action ID` to select an action missing from the source graph.
-Check the fixture and expected
-outcome before trying `flow.python` via `--what-if`. A missing chain leaves
-reachability open. Rerun mutation and full validation after adding a check.
+Use the full check above as the final review. Follow `change_review.open_reasons`
+to the source inventories. Compare `changed_checks` with the diff and
+`membership_review` and `action_membership_review` with the loaded IDs. Inspect
+`check_dependency_review` and `unresolved_check_review` for indirect edits,
+including changes behind opaque inputs or registrations. Inspect
+`rule_deletions.missed` for trials that passed the current checks and
+`rule_deletions.unresolved` for trials without a decision. Read
+`guard_restorations` and `effect_restorations` to see whether checks distinguish
+the previous rules, and report unavailable trials.
+Use `deletion_comparison` and `restoration_comparison` to prioritize misses.
+Check `action_execution` for accepted and refused examples and exact property
+firings or misses. Identify the branch and inputs exercised by a firing.
+A solver difference gives a legal input. Confirm that a flow or trace reaches
+it from a relevant root, and test each changed path with independent boundary
+examples. See the [full change review reference](https://angru.github.io/analint/cli/#full-change-review).
+
+During iteration, `analint check PATH --base REV -f json` keeps the ordinary
+checks and verdict and focuses firing notes. Standalone
+`analint mutate --base REV -p PATH -f json` tries changed rules. Add `--full`
+to try all rules of affected actions or use `--action ID` for an action missing
+from the source graph. Check the fixture and expected outcome before trying
+`flow.python` via `--what-if`. Rerun the final review after adding a check.
+On older versions, use the available focused
+check, `impact` and mutation commands with the diff. If local history is
+unavailable, run an unfiltered check and compare with any saved inventory.
+Report the missing history.
 
 From 0.10.0, inspect `model.shared_example_boundary` and
 `model.shared_example_constant` in full JSON. A check using the rule's own
@@ -197,7 +216,9 @@ For `check`:
 - Exit `1`: findings or failed checks.
 - Exit `2`: invalid command usage.
 - Exit `3`: specification load failure.
-- Exit `4`: `INCONCLUSIVE`; the exploration budget proved nothing.
+- Exit `4`: `INCONCLUSIVE` because verification is incomplete or full review
+  remains open despite passing current checks. Current failures, including
+  warnings under `--strict`, take precedence with exit `1`.
 
 When `exploration_limited` is true, report the scope of the PASS. It gives
 no guarantee about transitions excluded by `explore_pre` or `explore_states`.
@@ -213,8 +234,7 @@ Try a missing helper invariant with `--what-if` and check its own proof.
 The [CLI guide](https://angru.github.io/analint/cli/#inductive-safety-proofs)
 explains the proof scope and lock inventory.
 
-When reviewing a Git change, use `analint check PATH --base main -f json`
-with the actual base revision. Review the focused `never_fired` and remaining
+In full review and focused `--base` reports, inspect the `never_fired` and
 `never_fired_outside_scope` groups for each property and root set. Gaps can
 predate the change or affect unchanged downstream actions. Check
 `never_fired_scope.actions` against the diff, including shared rules,
@@ -311,7 +331,7 @@ Summarize:
 - what model behavior changed;
 - which declaration changed, where it is used and which paths were checked;
 - added or removed IDs and any previously distinct examples that now match;
-- the final `check` verdict;
+- the final `check` verdict and any open review reasons;
 - relevant query completeness and trace;
 - any remaining `INCONCLUSIVE`, excluded, or unassessed behavior.
 

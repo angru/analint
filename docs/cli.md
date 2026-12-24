@@ -485,6 +485,37 @@ inventory, changed source modules and `open_reasons`. Both firing-note groups
 are retained. Full review also focuses newly explicit current action registrations
 by their loaded declaration identity, including their concrete parameter bindings.
 The terminal previews the affected rules, checks, registrations and declarations.
+
+`change_review.action_execution` lists one row per concrete
+`never_fired_scope.actions` ID, including individual parameter bindings,
+in both full and compact JSON. Its evidence is collected during the same
+check:
+
+- `action_id` identifies the registered action.
+- `accepted_scenarios` and `accepted_flows` list passing examples that
+  completed the action. `refused_scenarios` and `refused_flows` list passing
+  examples that verified rejection using `Expect.FAIL` or `Refused`. A flow
+  can appear in both lists. Failed or unfinished examples contribute no evidence.
+- `property_firings` and `property_misses` list observations on completed,
+  exact graphs for passing property decisions, restricted to the actions
+  in that property's model. Each observation has `kind` (`invariant` or
+  `query`), `id` and `root_group` (`canonical` or `query:ID`). Firing
+  means at least one admitted edge in the root group. A miss means there
+  was no firing anywhere in that group. Invariant observations from
+  individual root groups are retained when their results are combined.
+- `property_evidence` is `exact` when at least one such observation was
+  available for the action, and `unavailable` otherwise. This includes
+  actions outside the checked property slices, incomplete or excluded
+  graphs, and proofs without exact firing data. Coverage work only
+  contributes when the property itself reports exact firing statistics.
+
+An accepted example or a firing in one root group cannot erase a miss
+in another. These observations describe execution and refusal, without
+establishing whether an individual rule, branch or input was tested.
+The terminal previews affected actions with neither an accepted example
+nor an observed property firing, indicating refusal-only examples, exact
+misses and unavailable property evidence. The inventory is informational.
+
 For now, business rule changes, changes to checks, action or check registration
 changes, and other detected syntax edits all keep the review open, even when
 current checks pass. The static inventory has limited coverage of Python source and cannot

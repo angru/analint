@@ -451,4 +451,68 @@ def test_interrupted_check_retains_prepared_review(tmp_path, monkeypatch):
     )
     assert report["interruption"]["pending_checks"]
     assert report["change_review"]["changed_action_rules"][0]["classification"] == "removed"
+    (execution,) = report["change_review"]["action_execution"]
+    assert execution["action_id"] == "approve"
+    assert not execution["accepted_scenarios"] and not execution["refused_scenarios"]
+    assert execution["property_evidence"] == "unavailable"
     assert report["verdict"] == "INCONCLUSIVE" and report["passed"] is False
+
+
+@pytest.mark.parametrize(
+    "flags, excluded",
+    [(["--no-slice", "--max-states", "1"], False), (["--no-slice"], True), (["--fast"], True)],
+)
+def test_full_execution_ignores_failed_examples_and_incomplete_graphs(tmp_path, flags, excluded):
+    source = (
+        NO_GUARD.replace(
+            "from analint import Action, Entity, Reachable, Scenario, Set, Spec",
+            "from analint import Action, Assert, Entity, Event, Expect, Flow, Reachable, Scenario, Set, Spec",
+        )
+        .replace(
+            "goal = Reachable(Approval.approved == True, given=[Approval(eligible=True)])",
+            "goal = Reachable(Approval.approved == False, given=[Approval(eligible=True)])",
+        )
+        .replace(
+            "spec = Spec",
+            """
+bad = Scenario(action=approve, given=[Approval()], then=[Approval.approved == False])
+bad_refusal = Scenario(action=approve, given=[Approval()], expected=Expect.FAIL)
+bad_flow = Flow(given=[Approval()], steps=[approve, Assert(Approval.approved == False)])
+spec = Spec""",
+        )
+        .replace("scenarios=[example]", "scenarios=[bad, bad_refusal], flows=[bad_flow]")
+    )
+    if excluded:
+        source = source.replace(
+            "spec = Spec",
+            """
+class Signal(Event):
+    ready: bool
+
+event_action = Action(pre=[Signal.ready], effect=[Set(Approval.approved, True)])
+spec = Spec""",
+        ).replace("actions=[approve]", "actions=[approve, event_action]")
+    path, _ = baseline(tmp_path)
+    path.write_text(source)
+    result = validate(
+        path,
+        base="HEAD",
+        full=True,
+        fast="--fast" in flags,
+        sliced="--fast" in flags,
+        max_states=None if excluded else 1,
+    )
+    report = json.loads(check(path, *flags, "--base", "HEAD", "--full", "-f", "json", code=1))
+    assert report["queries"][0]["status"] == "PASS"
+    assert "never_fired" not in report["queries"][0]
+    assert all(not item["passed"] for item in report["scenarios"] + report["flows"])
+    inventory = report["change_review"]["action_execution"]
+    assert [row["action_id"] for row in inventory] == (
+        ["approve", "event_action"] if excluded else ["approve"]
+    )
+    assert result.change_review["action_execution"] == inventory
+    for row in inventory:
+        assert row["property_evidence"] == "unavailable"
+        assert not row["property_firings"] and not row["property_misses"]
+        assert not row["accepted_scenarios"] and not row["refused_scenarios"]
+        assert not row["accepted_flows"] and not row["refused_flows"]

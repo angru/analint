@@ -2002,7 +2002,7 @@ def test_deadline_during_later_property_trial_preserves_baseline(tmp_path, monke
         else [("effect", 1, "pending")]
     )
     assert report["interruption"]["stage"] == "property_trials"
-    assert report["interruption"]["elapsed_seconds"] == 5
+    assert report["interruption"]["elapsed_seconds"] == pytest.approx(5)
     assert report["interruption"]["location"] == (
         "action:approve.pre.1" if stop_at == 2 else "action:approve.effect.1"
     )

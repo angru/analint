@@ -169,7 +169,7 @@ def test_full_review_default_and_overrides(monkeypatch, args, seconds):
         if seconds is None:
             assert budget is None
         else:
-            assert budget.end - budget.started == seconds
+            assert budget.end - budget.started == pytest.approx(seconds)
             assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
             assert budget.remaining == (2 if "--coverage-seconds" in args else None)
         return ValidationResult("done", "Done")

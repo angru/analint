@@ -663,8 +663,11 @@ survivors, using the same baseline gates, budgets and engine isolation as
 the deletion trials. A `detected` row identifies the first failing check.
 A `missed` row survived every applicable check. The stage statuses distinguish
 `untested` examples, `no_obligations` for properties and `pending` work.
-Unavailable and unresolved rows give a reason. Interrupted runs retain
-completed rows. Detection establishes that at least one check distinguishes
+Unavailable and unresolved rows give a reason. Deletion and restoration rows
+use the same evidence classification. Interrupted runs retain completed
+outcomes and recover their row statuses and pending counts, including when a
+property outcome has been recorded just before interruption. Detection establishes
+that at least one check distinguishes
 the variants. The trials leave the current verdict and static review open
 reasons as they were.
 

@@ -32,7 +32,9 @@ from analint.example_trials import (
     _trial_occurrences,
     example_outcome,
     example_skip_reason,
+    record_example_outcome,
     relevant_examples,
+    trial_status,
 )
 from analint.impact import (
     _MEMBERSHIP_KINDS,
@@ -73,7 +75,7 @@ from analint.models.predicate import (
 )
 from analint.models.root import Spec
 from analint.models.scenario import Scenario
-from analint.property_trials import property_outcome, property_skip
+from analint.property_trials import property_outcome, property_skip, record_property_outcome
 from analint.reporter.base import ValidationResult
 from analint.validator.model_memo import ModelMemo
 from analint.validator.run_budget import current_budget
@@ -1989,6 +1991,9 @@ def _restore_effect(
 
 def finish_restorations(report: dict) -> None:
     rows = report["rows"]
+    for row in rows:
+        if row["status"] != "unavailable":
+            row["status"] = trial_status(row)
     report["pending"] = sum(
         row.get("example_status") == "pending" or row.get("property_status") == "pending"
         for row in rows
@@ -2030,16 +2035,13 @@ def replay_restoration_examples(
         _focus(f"{section.removesuffix('s')}_examples", "stock", trial)
         with ModelMemo().activate():
             outcome = example_outcome(spec, relevant_examples(spec, trial.action), trial)
-        row = {**row, "example_status": outcome["status"]}
-        if outcome["status"] == "detected":
-            row.update(outcome, property_status="not_needed", reason=None)
+        row = dict(row)
+        record_example_outcome(row, outcome)
+        if row["status"] == "detected":
+            row["reason"] = None
         elif skip:
-            code, detail = skip
-            row.update(
-                status="missed" if code == "no_obligations" else "unresolved",
-                property_status=code,
-                reason=detail,
-            )
+            row.update(property_status=skip[0], reason=skip[1])
+            row["status"] = trial_status(row)
         else:
             row["reason"] = "Property trials have not completed."
         rows[index] = row
@@ -2068,12 +2070,5 @@ def replay_restoration_properties(
             continue
         _focus(f"{section.removesuffix('s')}_properties", "auto" if fast else "stock", trial)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
-        status = outcome["status"]
-        rows[index] = {
-            **row,
-            **outcome,
-            "property_status": status,
-            "reason": outcome.get("reason"),
-            "status": {"detected": "detected", "passed": "missed"}.get(status, "unresolved"),
-        }
+        record_property_outcome(row, outcome)
     finish_restorations(report)

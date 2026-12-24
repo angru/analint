@@ -1563,13 +1563,13 @@ def test_properties_check_nested_and_survivors(tmp_path, monkeypatch, interrupte
         return validate_spec(model, **kwargs)
 
     if interrupted == "recorded":
-        classify = property_trials.deletion_status
+        classify = property_trials.trial_status
 
         def interrupt(row):
-            monkeypatch.setattr(property_trials, "deletion_status", classify)
+            monkeypatch.setattr(property_trials, "trial_status", classify)
             signal.raise_signal(signal.SIGALRM)
 
-        monkeypatch.setattr(property_trials, "deletion_status", interrupt)
+        monkeypatch.setattr(property_trials, "trial_status", interrupt)
     monkeypatch.setattr(engine, "validate_spec", replay)
     args = ("--base", "HEAD", "--full", *(("--deadline", "10") if interrupted else ()))
     report = json.loads(check(path, *args, "-f", "json", "--compact", code=4))
@@ -1598,7 +1598,7 @@ def test_properties_check_nested_and_survivors(tmp_path, monkeypatch, interrupte
             report["interruption"]["location"] == f"action:open_gate.pre.0.expr.expr.exprs.{index}"
         )
         if interrupted == "recorded":
-            monkeypatch.setattr(property_trials, "deletion_status", interrupt)
+            monkeypatch.setattr(property_trials, "trial_status", interrupt)
         calls.clear()
         terminal = " ".join(check(path, *args, code=4).split())
         assert "Actionable deletions (1)" in terminal
@@ -2985,6 +2985,38 @@ def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch)
     assert "resolved_guard_rewrite" not in review
 
 
+def assert_restoration_outcome(inventory, detected_by, failure_id):
+    assert inventory["status"] == "completed" and inventory["pending"] == 0
+    (row,) = inventory["rows"]
+    if detected_by is None:
+        assert (row["status"], row["example_status"], row["property_status"]) == (
+            "missed",
+            "missed",
+            "no_obligations",
+        )
+        assert "first_failure" not in row
+    elif detected_by == "property":
+        assert (row["status"], row["example_status"], row["property_status"]) == (
+            "detected",
+            "missed",
+            "detected",
+        )
+        assert row["first_failure"]["location"] == f"query:{failure_id}"
+        assert row["first_failure"]["code"] == "query.not_reachable"
+    else:
+        assert row["status"] == row["example_status"] == "detected"
+        assert row["property_status"] == "not_needed"
+        assert row["first_failure"] == {"kind": detected_by, "id": failure_id}
+    return row
+
+
+def restoration_terminal(path, section, inventory):
+    for report in review_json_formats(path):
+        assert report["change_review"][section] == inventory
+    heading = section.replace("_", " ").capitalize()
+    return " ".join(check(path, "--base", "HEAD", "--full", code=4).split()).split(heading, 1)[1]
+
+
 @pytest.mark.parametrize("named", [False, True])
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
 def test_restore_previous_age_threshold(tmp_path, detected_by, named):
@@ -3025,8 +3057,7 @@ spec = Spec""",
         "id": "child",
     }
     inventory = review["guard_restorations"]
-    assert inventory["status"] == "completed" and inventory["pending"] == 0
-    (row,) = inventory["rows"]
+    row = assert_restoration_outcome(inventory, detected_by, "newly_eligible")
     assert row["action_id"] == "approve"
     assert row["source"] == {"id": "spec.py:approve", "line": 12 if named else 11}
     if named:
@@ -3034,24 +3065,8 @@ spec = Spec""",
     assert row["before"] == {"expression": "Person.age >= 18", "index": 0, "line": 11}
     assert row["after"] == {"expression": "Person.age >= 16", "index": 0, "line": 11}
     assert row["target_index"] == 0
-    if detected_by is None:
-        assert row["status"] == "missed"
-        assert (row["example_status"], row["property_status"]) == ("missed", "no_obligations")
-        assert "first_failure" not in row
-    elif detected_by == "property":
-        assert row["status"] == "detected" and row["example_status"] == "missed"
-        assert row["property_status"] == "detected"
-        assert row["first_failure"]["location"] == "query:newly_eligible"
-        assert row["first_failure"]["code"] == "query.not_reachable"
-    else:
-        assert row["status"] == "detected" and row["property_status"] == "not_needed"
-        assert row["first_failure"] == {"kind": detected_by, "id": "newly_eligible"}
-
     if detected_by in (None, "scenario"):
-        args = ("--base", "HEAD", "--full")
-        for report in review_json_formats(path):
-            assert report["change_review"]["guard_restorations"] == inventory
-        terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
+        terminal = restoration_terminal(path, "guard_restorations", inventory)
         if named:
             assert "spec.py:approve, line 12, guard spec.py:eligible" in terminal
         assert "Person.age >= 18 (line 11, pre[0])" in terminal
@@ -3248,7 +3263,7 @@ def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkey
     ]
 
 
-def _two_replacements(tmp_path):
+def _two_replacements(tmp_path, *, properties=False):
     source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 18, Person.score >= 10")
     path, _ = baseline(tmp_path, source)
     path.write_text(
@@ -3263,6 +3278,19 @@ spec = Spec""",
         )
         .replace("scenarios=[adult, child]", "scenarios=[adult, child, younger, lower_score]")
     )
+    if properties:
+        source = path.read_text().replace(
+            "scenarios=[adult, child, younger, lower_score]",
+            "scenarios=[adult, child], queries=[goal]",
+        )
+        path.write_text(
+            source.replace(
+                "spec = Spec",
+                """
+goal = Reachable(Person.approved, given=[Person(age=16)])
+spec = Spec""",
+            )
+        )
     return path
 
 
@@ -3310,7 +3338,7 @@ def test_restore_threshold_inside_compound_guard(tmp_path, detected_by):
         if r["component"] == "pre"
     } == {None: "detected", "exprs.0": "detected", "exprs.1": "detected"}
     inventory = review["guard_restorations"]
-    (row,) = inventory["rows"]
+    row = assert_restoration_outcome(inventory, detected_by, "younger")
     for side, age in (("before", 18), ("after", 16)):
         assert row[side] == {
             "expression": f"Person.age >= {age}",
@@ -3319,17 +3347,8 @@ def test_restore_threshold_inside_compound_guard(tmp_path, detected_by):
             "path": "exprs.1",
         }
     assert (row["target_index"], row["target_path"]) == (0, "exprs.1")
-    if detected_by == "property":
-        assert (row["example_status"], row["property_status"]) == ("missed", "detected")
-        assert row["first_failure"]["location"] == "query:younger"
-    elif detected_by == "scenario":
-        assert row["first_failure"] == {"kind": "scenario", "id": "younger"}
-    else:
-        assert (row["status"], row["example_status"]) == ("missed", "missed")
-        args = ("--base", "HEAD", "--full")
-        for report in review_json_formats(path):
-            assert report["change_review"]["guard_restorations"] == inventory
-        terminal = " ".join(check(path, *args, code=4).split()).split("Guard restorations", 1)[1]
+    if detected_by is None:
+        terminal = restoration_terminal(path, "guard_restorations", inventory)
         for age in (18, 16):
             assert f"Person.age >= {age} (line {line}, pre[0].exprs.1)" in terminal
 
@@ -3650,48 +3669,6 @@ spec = Spec""",
     assert row["property_status"] == ("skipped" if examples_fail else "baseline_not_passed")
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
-@pytest.mark.parametrize("stage", ["examples", "properties"])
-def test_interrupted_restorations_keep_completed_evidence(tmp_path, monkeypatch, stage):
-    from analint import guard_restorations
-
-    path = _two_replacements(tmp_path)
-    if stage == "properties":
-        source = path.read_text().replace(
-            "scenarios=[adult, child, younger, lower_score]",
-            "scenarios=[adult, child], queries=[goal]",
-        )
-        path.write_text(
-            source.replace(
-                "spec = Spec",
-                """
-goal = Reachable(Person.approved, given=[Person(age=16)])
-spec = Spec""",
-            )
-        )
-    function = "example_outcome" if stage == "examples" else "property_outcome"
-    run = getattr(guard_restorations, function)
-
-    def interrupt(spec, *args, **kwargs):
-        trial = args[-1]
-        if trial.index == 1:
-            signal.raise_signal(signal.SIGALRM)
-        return run(spec, *args, **kwargs)
-
-    monkeypatch.setattr(guard_restorations, function, interrupt)
-    report = json.loads(
-        check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
-    )
-    inventory = report["change_review"]["guard_restorations"]
-    assert inventory["status"] == "incomplete" and inventory["pending"] == 1
-    first, second = inventory["rows"]
-    assert first["status"] == "detected" and second["status"] == "unresolved"
-    assert second["example_status" if stage == "examples" else "property_status"] == "pending"
-    assert report["interruption"]["stage"] == f"guard_restoration_{stage}"
-    assert report["interruption"]["location"] == "action:approve.pre.1"
-    assert report["scenarios"][0]["passed"]
-
-
 FEE_RESTORATION_MODEL = """
 from analint import Action, Add, Assert, Entity, Flow, If, Reachable, Scenario, Set, Spec, Subtract
 
@@ -3780,8 +3757,9 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
     else:
         assert review["open_reasons"]["changed_action_rules"]
     inventory = review["effect_restorations"]
-    assert inventory["status"] == "completed" and inventory["pending"] == 0
-    (row,) = inventory["rows"]
+    row = assert_restoration_outcome(
+        inventory, detected_by, "example" if detected_by == "scenario" else "exact"
+    )
     assert row["action_id"] == "charge"
     assert row["source"] == {"id": "spec.py:charge", "line": 11 if named else 10}
     before = "5" if named else "Set(Account.fee, 5)"
@@ -3792,13 +3770,7 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
     assert row["after"] == {"expression": after, "line": 10, "index": 0}
     assert row["target_index"] == 0
     if detected_by is None:
-        assert row["status"] == "missed"
-        assert (row["example_status"], row["property_status"]) == ("missed", "no_obligations")
-        assert "first_failure" not in row
-        args = ("--base", "HEAD", "--full")
-        for report in review_json_formats(path):
-            assert report["change_review"]["effect_restorations"] == inventory
-        terminal = " ".join(check(path, *args, code=4).split()).split("Effect restorations", 1)[1]
+        terminal = restoration_terminal(path, "effect_restorations", inventory)
         if named:
             assert "spec.py:charge, line 11, effect spec.py:FEE" in terminal
         assert f"{before} (line 10, effect[0])" in terminal
@@ -3806,20 +3778,7 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
         assert "change_review" not in json.loads(check(path, "--base", "HEAD", "-f", "json"))
         assert "effect_restorations" not in impact("HEAD", path)
     elif detected_by == "property":
-        assert (row["status"], row["example_status"], row["property_status"]) == (
-            "detected",
-            "missed",
-            "detected",
-        )
-        assert row["first_failure"]["location"] == "query:exact"
-        assert row["first_failure"]["code"] == "query.not_reachable"
         assert [r.status for r in result.query_results] == [r.status for r in plain.query_results]
-    else:
-        assert row["status"] == "detected" and row["property_status"] == "not_needed"
-        assert row["first_failure"] == {
-            "kind": detected_by,
-            "id": "exact" if detected_by == "flow" else "example",
-        }
 
 
 @pytest.mark.parametrize("import_form", ["local", "alias", "module"])
@@ -3996,7 +3955,7 @@ def test_restore_final_effect(tmp_path):
     assert row["first_failure"] == {"kind": "scenario", "id": "example"}
 
 
-def _reordered_effects(tmp_path):
+def _reordered_effects(tmp_path, *, properties=False):
     retained = "Set(Account.previous_fee, Account.fee), Set(Account.saved, If(True, 1, 0))"
     old = f"Set(Account.fee, 5), {retained}, Subtract(Account.credit, 2)"
     new = (
@@ -4021,6 +3980,17 @@ def _reordered_effects(tmp_path):
         )
         .replace("scenarios=[example]", "scenarios=[example, balance]")
     )
+    if properties:
+        path.write_text(
+            path.read_text()
+            .replace("charge = Action(", "charge = Action(pre=[Account.credit == 10], ")
+            .replace(
+                "Account.fee == 7, Account.previous_fee", "Account.fee > 0, Account.previous_fee"
+            )
+            .replace("spec = Spec", "goal = Reachable(Account.fee == 7)\nspec = Spec")
+            .replace("scenarios=[example, balance]", "scenarios=[example, balance], queries=[goal]")
+            .replace("then=[Account.credit == 9]", "then=[Account.credit < 10]")
+        )
     return path
 
 
@@ -4226,47 +4196,60 @@ def test_effect_addition_has_no_restoration(tmp_path, omitted):
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
-@pytest.mark.parametrize("stage", ["examples", "properties"])
-def test_interrupted_effect_restorations_keep_completed_evidence(tmp_path, monkeypatch, stage):
-    from analint import guard_restorations
+@pytest.mark.parametrize("stage", ["examples", "properties", "recorded"])
+@pytest.mark.parametrize(
+    ("prepare", "component", "index", "location", "failure_id"),
+    [
+        (_two_replacements, "guard", 1, "approve.pre", "younger"),
+        (_reordered_effects, "effect", 3, "charge.effect", "example"),
+    ],
+)
+def test_interrupted_restorations_keep_completed_evidence(
+    tmp_path, monkeypatch, stage, prepare, component, index, location, failure_id
+):
+    from analint import guard_restorations, property_trials
 
-    path = _reordered_effects(tmp_path)
-    if stage == "properties":
-        path.write_text(
-            path.read_text()
-            .replace("charge = Action(", "charge = Action(pre=[Account.credit == 10], ")
-            .replace(
-                "Account.fee == 7, Account.previous_fee", "Account.fee > 0, Account.previous_fee"
-            )
-            .replace("spec = Spec", "goal = Reachable(Account.fee == 7)\nspec = Spec")
-            .replace("scenarios=[example, balance]", "scenarios=[example, balance], queries=[goal]")
-            .replace("then=[Account.credit == 9]", "then=[Account.credit < 10]")
-        )
-    function = "example_outcome" if stage == "examples" else "property_outcome"
-    replay = getattr(guard_restorations, function)
+    path = prepare(tmp_path, properties=stage != "examples")
+    if stage == "recorded":
+        classify = property_trials.trial_status
 
-    def interrupt(spec, *args, **kwargs):
-        trial = args[-1]
-        if trial.index == 3:
-            signal.raise_signal(signal.SIGALRM)
-        return replay(spec, *args, **kwargs)
+        def interrupt(row):
+            if "target_index" in row:
+                monkeypatch.setattr(property_trials, "trial_status", classify)
+                signal.raise_signal(signal.SIGALRM)
+            return classify(row)
 
-    monkeypatch.setattr(guard_restorations, function, interrupt)
+        monkeypatch.setattr(property_trials, "trial_status", interrupt)
+    else:
+        function = "example_outcome" if stage == "examples" else "property_outcome"
+        replay = getattr(guard_restorations, function)
+
+        def interrupt(spec, *args, **kwargs):
+            if args[-1].index == index:
+                signal.raise_signal(signal.SIGALRM)
+            return replay(spec, *args, **kwargs)
+
+        monkeypatch.setattr(guard_restorations, function, interrupt)
     report = json.loads(
         check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
     )
-    inventory = report["change_review"]["effect_restorations"]
+    inventory = report["change_review"][f"{component}_restorations"]
     assert inventory["status"] == "incomplete" and inventory["pending"] == 1
     first, second = inventory["rows"]
+    assert (first["before"]["index"], second["before"]["index"]) == (0, index)
     assert first["status"] == "detected" and second["status"] == "unresolved"
     if stage == "examples":
-        assert first["first_failure"] == {"kind": "scenario", "id": "example"}
+        assert first["first_failure"] == {"kind": "scenario", "id": failure_id}
         assert second["example_status"] == "pending"
     else:
         assert first["first_failure"]["location"] == "query:goal"
         assert second["example_status"] == "missed" and second["property_status"] == "pending"
-    assert report["interruption"]["stage"] == f"effect_restoration_{stage}"
-    assert report["interruption"]["location"] == "action:charge.effect.3"
+    replay_stage = "properties" if stage == "recorded" else stage
+    assert report["interruption"]["stage"] == f"{component}_restoration_{replay_stage}"
+    assert (
+        report["interruption"]["location"]
+        == f"action:{location}.{0 if stage == 'recorded' else index}"
+    )
     assert all(r["passed"] for r in report["scenarios"])
 
 

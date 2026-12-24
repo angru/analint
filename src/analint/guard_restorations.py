@@ -30,6 +30,7 @@ from analint.impact import (
     _reads,
     _retained_occurrences,
     _Snapshot,
+    _syntax,
 )
 from analint.models.action import Action
 from analint.models.conditional import _If
@@ -496,6 +497,119 @@ class _SourceRestorations:
             )
         return action, old, new, _alignment(old, new)
 
+    def named_guard_edits(self) -> list[dict]:
+        """Find edited definitions at retained, explicitly written guard uses."""
+        edits = []
+        for key in sorted(self.before.definitions.keys() & self.after.definitions.keys()):
+            file, _, name = key.rpartition(":")
+            action = self.modules.get(file, {}).get(name)
+            if (
+                type(action) is not Action
+                or id(action) not in self.actions
+                or action.params
+                or action.family
+            ):
+                continue
+            try:
+                old = _guard_list(_action_call(self.before, key, "guard"))
+                new = _guard_list(_action_call(self.after, key, "guard"))
+            except _Unavailable:
+                continue
+            # Keep candidate matches even when order or duplicate occurrences
+            # will prevent verification of the alignment during planning.
+            retained = _retained_occurrences(list(map(_syntax, old)), list(map(_syntax, new)))
+            for i, j in retained.items():
+                spelling = _dotted_name(old[i])
+                if not spelling:
+                    continue
+                previous = _local_key(self.before, key, spelling)
+                current = _local_key(self.after, key, spelling)
+                a = self.before.definitions.get(previous) if previous else None
+                b = self.after.definitions.get(current) if current else None
+                if a is None and b is None:
+                    continue
+                lhs = (_direct_value(a.node) or a.node) if a else old[i]
+                rhs = (_direct_value(b.node) or b.node) if b else new[j]
+                if previous == current and _syntax(lhs) == _syntax(rhs):
+                    continue
+                before, after = _evidence(lhs, i), _evidence(rhs, j)
+                assert before is not None and after is not None
+                if a:
+                    before["line"] = a.line
+                if b:
+                    after["line"] = b.line
+                edits.append(
+                    {
+                        "key": key,
+                        "id": action.id,
+                        "classification": "review",
+                        "definition_key": current if b else previous,
+                        "before": before,
+                        "after": after,
+                    }
+                )
+        return edits
+
+    def restore_named_guard(
+        self, key: str, action: Action, old: ast.expr, new: ast.expr, position: int
+    ) -> Action:
+        spelling = _dotted_name(new)
+        file, _, _ = key.rpartition(":")
+        previous = _local_key(self.before, key, spelling)
+        ref = _local_key(self.after, key, spelling)
+        name = spelling.split(".")[0]
+        if (
+            ref is None
+            or ref != previous
+            or not self._single(ref)
+            or not self._single(f"{file}:{name}")
+        ):
+            raise _Unavailable("Named guard binding changed or is ambiguous.")
+        a = self.before.definitions.get(ref)
+        b = self.after.definitions.get(ref)
+        if a is None or b is None:
+            raise _Unavailable("Both versions need a direct named guard definition.")
+        for snapshot, use, definition in ((self.before, old, a), (self.after, new, b)):
+            binding: ast.stmt | None = definition.node
+            imports = snapshot.definitions[key].imports
+            if name in imports or spelling.rpartition(".")[0] in imports:
+                binding = next(
+                    (
+                        stmt
+                        for stmt in snapshot.module_nodes[file].body
+                        if isinstance(stmt, (ast.Import, ast.ImportFrom))
+                        and any(
+                            (alias.asname or alias.name.split(".")[0]) == name
+                            for alias in stmt.names
+                        )
+                    ),
+                    None,
+                )
+            if binding is None or (binding.lineno, binding.col_offset) >= (
+                use.lineno,
+                use.col_offset,
+            ):
+                raise _Unavailable("Named guard must be bound before its use.")
+        desc, restored = self.simple(ref, _direct_value(a.node), named=False)
+        current_desc, expected = self.simple(ref, _direct_value(b.node), named=False)
+        origin, _, binding_name = ref.rpartition(":")
+        loaded = self.modules.get(origin, {}).get(binding_name, _MISSING)
+        actual = action.pre[position]
+        matches = (
+            _same_value(expected, actual) if type(loaded) is FieldDescriptor else actual is loaded
+        )
+        if (
+            self._read(file, new) is not loaded
+            or not _same_value(expected, _normalize(loaded))
+            or not matches
+        ):
+            raise _Unavailable("Named guard does not match the loaded value at this occurrence.")
+        if current_desc is not desc:
+            raise _Unavailable("Replacement must match the loaded guard on the same field.")
+        pre = list(action.pre)
+        pre[position] = restored
+        return action.model_copy(update={"pre": pre})
+
     def _effect_parts(
         self, snapshot: _Snapshot, key: str, node: ast.expr
     ) -> tuple[type[Set] | type[Add] | type[Subtract], ast.expr, ast.expr]:
@@ -645,12 +759,6 @@ def prepare_restorations(
             if previous is not None and not _opaque_action_arguments(previous.call):
                 continue  # The old action truly omitted its effects.
         edits[part].append(row)
-    if not any(edits.values()):
-        return {
-            section: {"rows": [], "pending": 0, "status": "completed"}
-            for section in RESTORATION_SECTIONS.values()
-        }, {}
-
     bindings = {}
     for module in modules:
         names = vars(module)
@@ -659,6 +767,18 @@ def prepare_restorations(
             if path.is_relative_to(root):
                 bindings[str(path.relative_to(root))] = names
     source = _SourceRestorations(before, after, spec, bindings)
+    named_edits = source.named_guard_edits()
+    # Impact also reports reordered occurrences. A named restoration already
+    # accounts for that pair, with the alignment failure as its reason.
+    named_pairs = {
+        (row["key"], row["before"]["index"], row["after"]["index"]) for row in named_edits
+    }
+    edits["pre"] = [
+        row
+        for row in edits["pre"]
+        if (row["key"], (row["before"] or {}).get("index"), (row["after"] or {}).get("index"))
+        not in named_pairs
+    ] + named_edits
     reports, plans = {}, {}
     for part, section in RESTORATION_SECTIONS.items():
         reports[section], plans[part] = _prepare_trials(source, edits[part], part)
@@ -671,13 +791,15 @@ def _prepare_trials(
     rows, plans, actions = [], {}, {}
     for change in edits:
         key = change["key"]
-        row = {
+        row: dict = {
             "action_id": change["id"],
             "source": {"id": key, "line": source.after.definitions[key].line},
             "classification": change["classification"],
             "before": change["before"],
             "after": change["after"],
         }
+        if "definition_key" in change:
+            row["definition_key"] = change["definition_key"]
         index = (row["before"] or {}).get("index")
         if part == "effect" and index is not None:
             # Impact pairs unmatched occurrences by order. Show only target-based pairs here.
@@ -695,7 +817,17 @@ def _prepare_trials(
             row["action_id"] = action.id
             if index is None:
                 raise _Unavailable("No unambiguous removed or replaced occurrence.")
-            if part == "pre":
+            if "definition_key" in row:
+                _, old, new, (retained, _, _) = prepared
+                after = row["after"]
+                assert after is not None
+                position = after["index"]
+                if retained.get(index) != position:
+                    raise _Unavailable("No unambiguous retained guard occurrence.")
+                variant = source.restore_named_guard(
+                    key, action, old[index], new[position], position
+                )
+            elif part == "pre":
                 position, variant = _restore_guard(source, key, prepared, row, index)
             else:
                 position, variant = _restore_effect(source, key, prepared, row, index)

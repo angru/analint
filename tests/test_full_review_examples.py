@@ -372,7 +372,7 @@ def apply_edits(path, edits):
     return originals
 
 
-def check(path, env, *args):
+def check(path, env, *args, allow_interruption=False):
     start = perf_counter()
     run = subprocess.run(
         [
@@ -396,7 +396,8 @@ def check(path, env, *args):
     report = json.loads(run.stdout)
     assert report["schema"] == "analint.check/v1"
     assert not report["load_errors"]
-    assert "interruption" not in report
+    if not allow_interruption:
+        assert "interruption" not in report
     assert not any(row["severity"] == "ERROR" for row in report["structural"])
     verdict = report["verdict"]
     assert run.returncode == {"PASS": 0, "FAIL": 1, "INCONCLUSIVE": 4}[verdict]
@@ -408,14 +409,27 @@ def assert_failed_scenarios(report, failed):
     assert {row["id"] for row in report["scenarios"] if not row["passed"]} == set(failed)
 
 
-def run_case(tmp_path, case):
+def run_case(tmp_path, case, *, extended=False):
     path, env = isolated_example(tmp_path, case.example)
     apply_edits(path, case.edits)
     ordinary, ordinary_seconds = check(path, env)
-    full, full_seconds = check(path, env, "--base", "HEAD", "--full")
+    full_args = ("--base", "HEAD", "--full")
+    if extended:
+        default, default_seconds = check(path, env, *full_args, allow_interruption=True)
+        print(f"{case.name}: default full {default['verdict']} ({default_seconds:.3f}s)")
+        if "interruption" in default:
+            assert default["verdict"] == case.target_full
+            assert default["interruption"]["limit"] == "deadline"
+            assert default["interruption"]["elapsed_seconds"] >= 5
+        else:
+            assert default["verdict"] == case.target_full
+            assert_failed_scenarios(default, case.failed)
+            assert "change_review" in default
+        full_args += ("--deadline", "120")
+    full, full_seconds = check(path, env, *full_args)
     print(
         f"{case.name}: ordinary {ordinary['verdict']} ({ordinary_seconds:.3f}s), "
-        f"full {full['verdict']} ({full_seconds:.3f}s)"
+        f"{'extended-budget ' if extended else ''}full {full['verdict']} ({full_seconds:.3f}s)"
     )
     assert ordinary["verdict"] == case.observed[0], ordinary
     assert_failed_scenarios(ordinary, case.failed)
@@ -455,4 +469,4 @@ def test_full_review_examples(tmp_path, case):
 
 @pytest.mark.benchmark
 def test_full_review_oauth(tmp_path):
-    run_case(tmp_path, OAUTH)
+    run_case(tmp_path, OAUTH, extended=True)

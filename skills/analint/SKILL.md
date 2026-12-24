@@ -150,7 +150,12 @@ membership. Compare generated scenarios by `given`, `action`, `then` and
 examples that now match even if both IDs survive. Explain intended changes
 and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
-Use the full check above as the final review. Follow `change_review.open_reasons`
+Use the full check above as the final review. It shares a five-second default
+deadline across the entire command. If `interruption` is present, inspect
+completed evidence and pending work; rerun against the same base with a larger
+`--deadline` on POSIX (for example `--deadline 60`). Unfinished work gives
+INCONCLUSIVE unless a failure already takes precedence.
+Follow `change_review.open_reasons`
 to the source inventories. Compare `changed_checks` with the diff and
 `membership_review` and `action_membership_review` with the loaded IDs. Inspect
 `check_dependency_review` and `unresolved_check_review` for indirect edits,

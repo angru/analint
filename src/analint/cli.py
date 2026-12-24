@@ -95,7 +95,7 @@ def check(
         None, "--base", help="Focus never_fired notes on actions affected since a Git revision."
     ),
     full: bool = typer.Option(
-        False, "--full", help="With --base, review source changes as part of the full check."
+        False, "--full", help="With --base, review source changes (5-second default deadline)."
     ),
     checks: list[str] | None = typer.Option(
         None,
@@ -121,7 +121,9 @@ def check(
         help="Also load this .py file into the model (hypothesis check, spec files untouched)",
     ),
     deadline: float | None = typer.Option(
-        None, "--deadline", help="Wall seconds for the entire check, including coverage (POSIX)."
+        None,
+        "--deadline",
+        help="Wall seconds for the entire check and review (POSIX; overrides default).",
     ),
     coverage_seconds: float | None = typer.Option(
         None, "--coverage-seconds", help="Shared wall seconds for sliced action coverage (POSIX)."
@@ -225,6 +227,7 @@ def check(
             ),
             deadline,
             coverage_seconds,
+            default_seconds=5 if full and base is not None else None,
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

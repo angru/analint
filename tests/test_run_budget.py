@@ -145,10 +145,39 @@ def test_coverage_seconds_are_shared_across_calls_and_nested_fallback(monkeypatc
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "0", "-2"])
-def test_invalid_deadline(value):
-    cli = CliRunner().invoke(app, ["check", "--deadline", value, "-f", "json"])
+@pytest.mark.parametrize("args", [[], ["--base", "HEAD", "--full"]])
+def test_invalid_deadline(value, args):
+    cli = CliRunner().invoke(app, ["check", *args, "--deadline", value, "-f", "json"])
     assert cli.exit_code == 2
     assert json.loads(cli.stdout)["kind"] == "usage"
+
+
+@pytest.mark.parametrize(
+    ("args", "seconds"),
+    [
+        ([], None),
+        (["--base", "HEAD"], None),
+        (["--base", "HEAD", "--full"], 5),
+        (["--base", "HEAD", "--full", "--deadline", "2"], 2),
+        (["--base", "HEAD", "--full", "--deadline", "20"], 20),
+        (["--base", "HEAD", "--full", "--coverage-seconds", "2"], 5),
+    ],
+)
+def test_full_review_default_and_overrides(monkeypatch, args, seconds):
+    def validate(*_args, **_kwargs):
+        budget = current_budget.get()
+        if seconds is None:
+            assert budget is None
+        else:
+            assert budget.end - budget.started == seconds
+            assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
+            assert budget.remaining == (2 if "--coverage-seconds" in args else None)
+        return ValidationResult("done", "Done")
+
+    monkeypatch.setattr("analint.cli.validate", validate)
+    result = CliRunner().invoke(app, ["check", *args, "-f", "json"])
+    assert result.exit_code == 0, result.exception
+    assert current_budget.get() is None
 
 
 def test_swallowed_alarm_cannot_turn_into_pass():

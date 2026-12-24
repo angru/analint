@@ -227,6 +227,17 @@ def validate(
                 "--full is incompatible with --only/--check, --scenario, --tag and --what-if"
             )
     prepared = prepare_model(path, what_if=extra)
+    if full and (timer := current_budget.get()) is not None:
+        # Source comparison can be expensive. Preserve the completed structural
+        # check and known obligations even if the review inventory is unfinished.
+        timer.result.structural_findings = prepared.structural_findings
+        timer.result.load_errors = [str(error) for error in prepared.load_errors]
+        if prepared.spec is not None:
+            timer.result.spec_id = prepared.spec.id
+            timer.result.spec_name = prepared.spec.name
+            if not prepared.load_errors and not prepared.has_structural_errors:
+                timer.selection = select_checks(prepared.spec, None, None, None)
+        timer.focus("change review preparation")
     entry = resolve_entry(path) if prepared.spec is not None else None
     if (
         base is not None
@@ -415,6 +426,7 @@ def _validate_prepared(
 
     if prepared.change_review is not None and (timer := current_budget.get()) is not None:
         timer.result = result
+        timer.poll()
     selection = (
         select_checks(spec, checks, scenario_ids, tags)
         if spec is not None and not prepared.load_errors and not prepared.has_structural_errors

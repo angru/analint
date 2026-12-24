@@ -671,7 +671,7 @@ analint check [PATH]              # validate: structural checks + scenario runs
                                   # run only — test a hypothesis without editing the spec
   --max-states N                  # override every exploration budget for this run
                                   # (canonical invariant check and each query)
-  --deadline SECONDS              # wall time for the whole check (POSIX)
+  --deadline SECONDS              # wall time for the whole check (POSIX; full review defaults to 5s)
   --coverage-seconds SECONDS      # shared wall time for sliced action coverage (POSIX)
   --no-slice                      # explore the whole model for every check
                                   # instead of each check's slice
@@ -707,15 +707,19 @@ analint PATH                      # shorthand for `analint check PATH`
 ```
 
 Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -f json`
-to budget a CI run on POSIX. The deadline covers loading, engine attempts,
-action coverage and change rules. The coverage allowance is shared across
+to budget a CI run on POSIX. Full change review (`--base REV --full`) shares
+a five-second default deadline across loading, Git comparison, validation
+and all review trials and comparisons. Override it with `--deadline SECONDS`.
+The coverage allowance is shared across
 sliced action checks, including nested fallback calls. Reporting and process
 shutdown take additional time. A partial report includes `interruption` with
 the active stage, engine, location, attempts and unfinished work. Completed
 checks remain visible. Invariant decisions for individual root sets are
 provisional until all required roots finish. An interrupted check never learns
 an unfinished route. A known failure still takes priority over an incomplete
-result. Unsupported platforms reject these options.
+result. Rerun against the same base with a larger deadline to finish the review.
+Explicit timer options require an available POSIX main-thread timer. The
+implicit full-review deadline uses cooperative polling when unavailable.
 
 Exit codes: `0` ok · `1` findings (errors, failed checks, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (incomplete verification or [open change review](docs/cli.md#full-change-review)). Current failures take precedence over an open review. JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
 

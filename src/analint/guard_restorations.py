@@ -105,16 +105,16 @@ def _direct_value(node: ast.stmt) -> ast.expr | None:
     return None
 
 
+def _opaque_action_arguments(call: ast.Call) -> bool:
+    return bool(call.args) or any(kw.arg is None for kw in call.keywords)
+
+
 def _action_call(snapshot: _Snapshot, key: str, kind: str) -> ast.Call:
     constructor = _named_call(snapshot, key)
     if constructor is None or constructor.kind != "Action":
         raise _Unavailable("Both versions need a direct Action declaration.")
     call = constructor.call
-    if (
-        _direct_value(snapshot.definitions[key].node) is not call
-        or call.args
-        or any(kw.arg is None for kw in call.keywords)
-    ):
+    if _direct_value(snapshot.definitions[key].node) is not call or _opaque_action_arguments(call):
         raise _Unavailable("Action declarations must be direct and use explicit keywords.")
     for kw in call.keywords:
         if kw.arg in ("params", "family") and not (
@@ -564,12 +564,20 @@ class _SourceRestorations:
             raise _Unavailable("Current effect list length does not match the loaded action.")
         current_targets = []
         for node, loaded in zip(new, action.effect, strict=True):
-            factory, field, operand = self._effect_parts(self.after, key, node)
+            expression = ast.unparse(node)
+            try:
+                factory, field, operand = self._effect_parts(self.after, key, node)
+            except _Unavailable as exc:
+                raise _Unavailable(f"Cannot verify current effect {expression}: {exc}") from exc
             desc = self._read(file, field)
-            expected = factory(desc, self._current(file, operand, effect=True))
+            value = self._current(file, operand, effect=True)
+            if value is _MISSING:
+                raise _Unavailable(f"Cannot verify the operand of current effect {expression}.")
+            expected = factory(desc, value)
             if not _same_value(expected, loaded, effect=True):
                 raise _Unavailable(
-                    "Current effect list order or values do not match the loaded action."
+                    f"Current effect list order or values do not match the loaded action "
+                    f"at {expression}."
                 )
             current_targets.append(id(desc))
         previous_targets = []
@@ -630,12 +638,13 @@ def prepare_restorations(
     edits = {part: [] for part in RESTORATION_SECTIONS}
     for row in changes:
         part = row["component"]
-        if (
-            part in edits
-            and row["classification"] != "added"
-            and (part == "pre" or row["before"] is not None)
-        ):
-            edits[part].append(row)
+        if part not in edits or row["classification"] == "added":
+            continue
+        if part == "effect" and row["before"] is None:
+            previous = _named_call(before, row["key"])
+            if previous is not None and not _opaque_action_arguments(previous.call):
+                continue  # The old action truly omitted its effects.
+        edits[part].append(row)
     if not any(edits.values()):
         return {
             section: {"rows": [], "pending": 0, "status": "completed"}
@@ -669,6 +678,10 @@ def _prepare_trials(
             "before": change["before"],
             "after": change["after"],
         }
+        index = (row["before"] or {}).get("index")
+        if part == "effect" and index is not None:
+            # Impact pairs unmatched occurrences by order. Show only target-based pairs here.
+            row["after"] = None
         try:
             if key not in actions:
                 try:
@@ -680,7 +693,6 @@ def _prepare_trials(
                 raise _Unavailable(prepared)
             action = prepared[0]
             row["action_id"] = action.id
-            index = (row["before"] or {}).get("index")
             if index is None:
                 raise _Unavailable("No unambiguous removed or replaced occurrence.")
             if part == "pre":
@@ -735,20 +747,24 @@ def _restore_effect(
     index: int,
 ) -> tuple[int, Action]:
     action, old, new, previous_targets, current_targets = prepared
-    restored = source._simple_effect(source.before, key, old[index])
-    target = id(restored.field)
-    if previous_targets.count(target) != 1 or current_targets.count(target) > 1:
+    target = previous_targets[index]
+    if target is not None and (
+        previous_targets.count(target) != 1 or current_targets.count(target) > 1
+    ):
         raise _Unavailable("Multiple writes make effect target correspondence ambiguous.")
-    effects = list(action.effect)
-    if target in current_targets:
-        position = current_targets.index(target)
+    position = (
+        current_targets.index(target) if target is not None and target in current_targets else None
+    )
+    if position is not None:
         row.update(classification="review", after=_evidence(new[position], position))
+    restored = source._simple_effect(source.before, key, old[index])
+    effects = list(action.effect)
+    if position is not None:
         expected = source._simple_effect(source.after, key, new[position])
         if not _same_value(expected, effects[position], effect=True):
             raise _Unavailable("Replacement must match the loaded effect on the same field.")
         effects[position] = restored
     else:
-        row.update(classification="removed", after=None)
         retained = set(
             _retained_occurrences(
                 [ast.dump(node) for node in old], [ast.dump(node) for node in new]
@@ -760,6 +776,7 @@ def _restore_effect(
             raise _Unavailable(
                 "A removed target and newly written targets make the edit ambiguous."
             )
+        row.update(classification="removed", after=None)
         position = len(effects)
         effects.append(restored)
     return position, action.model_copy(update={"effect": effects})

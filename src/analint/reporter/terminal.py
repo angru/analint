@@ -521,6 +521,11 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
             else "absent"
             for item in (before, after)
         ]
+        if component == "effect" and row["status"] == "unavailable":
+            if before is None:
+                sides[0] = "unknown"
+            if after is None:
+                sides[1] = "unmatched"
         detail = f"{row['action_id']} ({row['source']['id']}) {' → '.join(sides)}: {row['status']}"
         if failure := row.get("first_failure"):
             check = (

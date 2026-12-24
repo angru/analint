@@ -2322,39 +2322,122 @@ def test_unavailable_effect_restorations(tmp_path, old, new, old_tail, new_tail,
     assert row["status"] == "unavailable" and reason in row["reason"]
 
 
-def test_effect_addition_has_no_restoration(tmp_path):
-    path, _ = baseline(tmp_path, FEE_RESTORATION_MODEL)
+@pytest.mark.parametrize(
+    "arguments",
+    ['**{"effect": [Set(Account.fee, 5)]}', "*[Set(Account.fee, 5)]"],
+)
+def test_unavailable_effect_restoration_with_opaque_base_arguments(tmp_path, arguments):
+    source = FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", arguments)
+    path, _ = baseline(tmp_path, source)
+    path.write_text(FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7"))
+
+    inventory = validate(path, base="HEAD", full=True).change_review["effect_restorations"]
+    assert inventory["pending"] == 0 and inventory["status"] == "incomplete"
+    (row,) = inventory["rows"]
+    assert row["before"] is None and row["after"]["expression"] == "[Set(Account.fee, 7)]"
+    assert row["status"] == "unavailable" and "explicit keywords" in row["reason"]
+    terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
+    assert "unknown → [Set(Account.fee, 7)]" in terminal
+
+
+@pytest.mark.parametrize(
+    ("old", "matched"),
+    [("Set(Account.fee, 5.0)", "Set(Account.fee, 7)"), ("history(Account.fee)", None)],
+)
+def test_unavailable_effect_evidence_uses_field_correspondence(tmp_path, old, matched):
+    path, _ = baseline(
+        tmp_path,
+        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", f"{old}, Set(Account.saved, 1)"),
+    )
     path.write_text(
         FEE_RESTORATION_MODEL.replace(
-            "Set(Account.fee, 5)", "Set(Account.fee, 5), Set(Account.saved, 1)"
+            "Set(Account.fee, 5)", "Set(Account.saved, 2), Set(Account.fee, 7)"
         )
     )
+    first, second = validate(path, base="HEAD", full=True).change_review["effect_restorations"][
+        "rows"
+    ]
+    assert first["status"] == "unavailable"
+    if matched is None:
+        assert first["after"] is None
+    else:
+        assert first["after"]["expression"] == matched and first["after"]["index"] == 1
+    assert second["after"]["index"] == 0
+
+
+@pytest.mark.parametrize("retained", ["Set(Account.saved, abs(-1))", 'Create(slots["new"])'])
+def test_unavailable_effect_restoration_names_unverified_current_effect(tmp_path, retained):
+    source = FEE_RESTORATION_MODEL.replace(
+        "charge = Action",
+        "from analint import Create, Scope\n\n"
+        "class Slot(Entity):\n    value: int = 0\n\n"
+        'slots = Scope(Slot, keys=["new"], initially_present=False)\n\n'
+        "charge = Action",
+    ).replace("Set(Account.fee, 5)", f"Set(Account.fee, 5), {retained}")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("Account.fee, 5", "Account.fee, 7"))
+    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    assert row["status"] == "unavailable" and retained.replace('"', "'") in row["reason"]
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_effect_addition_has_no_restoration(tmp_path, omitted):
+    if omitted:
+        old = FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", "")
+        new = FEE_RESTORATION_MODEL.replace(
+            "charge = Action(effect=[Set(Account.fee, 5)])",
+            "fees = [Set(Account.fee, 7)]\ncharge = Action(effect=fees)",
+        )
+    else:
+        old = FEE_RESTORATION_MODEL
+        new = old.replace("Set(Account.fee, 5)", "Set(Account.fee, 5), Set(Account.saved, 1)")
+    path, _ = baseline(tmp_path, old)
+    path.write_text(new)
     review = validate(path, base="HEAD", full=True).change_review
     assert review["effect_restorations"] == {"status": "completed", "rows": [], "pending": 0}
     assert review["open_reasons"]["changed_action_rules"]
 
 
 @pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="POSIX timers")
-def test_interrupted_effect_restorations_keep_completed_evidence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stage", ["examples", "properties"])
+def test_interrupted_effect_restorations_keep_completed_evidence(tmp_path, monkeypatch, stage):
     from analint import guard_restorations
 
     path = _reordered_effects(tmp_path)
-    replay = guard_restorations.example_outcome
+    if stage == "properties":
+        path.write_text(
+            path.read_text()
+            .replace("charge = Action(", "charge = Action(pre=[Account.credit == 10], ")
+            .replace(
+                "Account.fee == 7, Account.previous_fee", "Account.fee > 0, Account.previous_fee"
+            )
+            .replace("spec = Spec", "goal = Reachable(Account.fee == 7)\nspec = Spec")
+            .replace("scenarios=[example, balance]", "scenarios=[example, balance], queries=[goal]")
+            .replace("then=[Account.credit == 9]", "then=[Account.credit < 10]")
+        )
+    function = "example_outcome" if stage == "examples" else "property_outcome"
+    replay = getattr(guard_restorations, function)
 
-    def interrupt(spec, examples, trial):
+    def interrupt(spec, *args, **kwargs):
+        trial = args[-1]
         if trial.index == 3:
             signal.raise_signal(signal.SIGALRM)
-        return replay(spec, examples, trial)
+        return replay(spec, *args, **kwargs)
 
-    monkeypatch.setattr(guard_restorations, "example_outcome", interrupt)
+    monkeypatch.setattr(guard_restorations, function, interrupt)
     report = json.loads(
         check(path, "--base", "HEAD", "--full", "--deadline", "10", "-f", "json", code=4)
     )
     inventory = report["change_review"]["effect_restorations"]
     assert inventory["status"] == "incomplete" and inventory["pending"] == 1
     first, second = inventory["rows"]
-    assert first["first_failure"] == {"kind": "scenario", "id": "example"}
-    assert second["status"] == "unresolved" and second["example_status"] == "pending"
-    assert report["interruption"]["stage"] == "effect_restoration_examples"
+    assert first["status"] == "detected" and second["status"] == "unresolved"
+    if stage == "examples":
+        assert first["first_failure"] == {"kind": "scenario", "id": "example"}
+        assert second["example_status"] == "pending"
+    else:
+        assert first["first_failure"]["location"] == "query:goal"
+        assert second["example_status"] == "missed" and second["property_status"] == "pending"
+    assert report["interruption"]["stage"] == f"effect_restoration_{stage}"
     assert report["interruption"]["location"] == "action:charge.effect.3"
     assert all(r["passed"] for r in report["scenarios"])

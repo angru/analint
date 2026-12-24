@@ -650,9 +650,11 @@ boolean literals and members of a matching local `Enum` or `StrEnum`. Both
 revisions need direct action declarations with explicit effect lists,
 direct singleton effects or omitted effects. The current action must be
 registered without parameters, and its loaded effect list must match the
-current source. The base is inspected as syntax. Effect restorations use
-the same evidence, replay order, deadlines and statuses as guard
-restorations.
+current source. Effects supplied through action argument unpacking are
+unavailable. When an edited write cannot be matched by field, its restoration
+row leaves the replacement unspecified. The base is inspected as syntax.
+Effect restorations use the same evidence, replay order, deadlines and
+statuses as guard restorations.
 
 `change_review.rule_deletions` is the combined inventory in the library result,
 both JSON formats and terminal output, including branch replacements. It joins

@@ -1,94 +1,10 @@
-"""Compare the accepted transitions for each missed single-rule restoration."""
+"""Resolve source edits using completed full-review evidence."""
 
 from __future__ import annotations
 
-from time import monotonic
-from typing import TYPE_CHECKING
-
-from analint.backends.fast.native import Unsupported
-from analint.deletion_comparison import _check_time, _unknown
+from analint.deletion_comparison import SOLVER_UNAVAILABLE
 from analint.example_trials import deletion_id, occurrence, trial_status
-from analint.guard_restorations import GUARD_REWRITE_REASONS, RESTORATION_SECTIONS
-from analint.validator.explorer import build_canonical_initials
-from analint.validator.run_budget import bounded_deadline, current_budget
-
-if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
-
-    from analint.example_trials import Trial
-    from analint.models.root import Spec
-
-_SOLVER_UNAVAILABLE = "Optional Z3 solver is unavailable"
-
-
-def _load_solver() -> Callable[[Spec, list[dict], Trial, float], dict] | None:
-    try:
-        from analint.mutation_smt import compare_restoration
-    except (ImportError, OSError):
-        return None
-    return compare_restoration
-
-
-def _focus(location: str) -> None:
-    if (timer := current_budget.get()) is not None:
-        timer.stage = "restoration_comparison"
-        timer.backend = "z3"
-        timer.focus(location)
-        timer.poll()
-
-
-def _misses(review: dict) -> Iterator[tuple[str, int, dict]]:
-    for component, section in RESTORATION_SECTIONS.items():
-        for index, row in enumerate(review[section]["rows"]):
-            if row["status"] == "missed":
-                yield component, index, row
-
-
-def compare_restorations(spec: Spec, review: dict, trials: dict[str, dict[int, Trial]]) -> None:
-    timer = current_budget.get()
-    misses = list(_misses(review))
-    if misses:
-        _focus("restoration comparison setup")
-        solver = _load_solver()
-        roots, error = None, _SOLVER_UNAVAILABLE
-        if solver is not None:
-            roots, error = build_canonical_initials(spec.model_copy(update={"explore_states": []}))
-
-        candidates: dict[str, list[tuple[str, int, dict]]] = {}
-        for component, index, row in misses:
-            candidates.setdefault(row["action_id"], []).append((component, index, row))
-        for action_rows in candidates.values():
-            deadline = bounded_deadline(monotonic() + 5)
-            assert deadline is not None
-            for component, index, row in action_rows:
-                trial = trials.get(component, {}).get(index)
-                _focus(f"action:{row['action_id']} {component} restoration row {index}")
-                try:
-                    if solver is None or not roots:
-                        raise Unsupported(error or "No usable canonical roots")
-                    if trial is None:
-                        raise Unsupported("Prepared restoration is unavailable")
-                    _check_time(deadline)
-                    outcome = solver(spec, roots, trial, deadline)
-                except (Unsupported, TimeoutError) as exc:
-                    if timer is not None:
-                        timer.poll()
-                    outcome = _unknown(exc)
-                row["comparison"] = outcome
-                if timer is not None:
-                    timer.poll()
-    finish_restoration_comparison(review)
-
-
-def finish_restoration_comparison(review: dict) -> None:
-    """Keep completed decisions and show which eligible misses remain pending."""
-    for section in RESTORATION_SECTIONS.values():
-        report = review[section]
-        report["pending_comparisons"] = sum(
-            row.setdefault("comparison", {"status": "pending"})["status"] == "pending"
-            for row in report["rows"]
-            if row["status"] == "missed"
-        )
+from analint.guard_restorations import GUARD_REWRITE_REASONS
 
 
 def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
@@ -263,7 +179,7 @@ def _resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:
     decision = row["comparison"]
     if review["open_reasons"].keys() != GUARD_REWRITE_REASONS or not (
         (decision["status"] == "same_transition" and decision.get("never_accepted") is False)
-        or (decision["status"] == "unknown" and decision.get("reason") == _SOLVER_UNAVAILABLE)
+        or (decision["status"] == "unknown" and decision.get("reason") == SOLVER_UNAVAILABLE)
     ):
         return None
     return {

@@ -6,7 +6,7 @@ import ast
 import builtins
 from bisect import bisect_left
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
 from enum import Enum, EnumType, StrEnum
@@ -870,37 +870,51 @@ def _explicit_membership(
     return registrations
 
 
-def _registered_once(snapshot: _Snapshot, key: str, *, all_members: bool = False) -> bool:
-    registrations = _explicit_membership(snapshot, all_members=all_members)
-    return (
-        registrations is not None and sum(key in reg.targets for reg in registrations.values()) == 1
-    )
+def _registered_in_both(source: _SourceRestorations, key: str, *, all_members: bool) -> bool:
+    for snapshot in (source.before, source.after):
+        registrations = _explicit_membership(snapshot, all_members=all_members)
+        if registrations is None or sum(key in reg.targets for reg in registrations.values()) != 1:
+            return False
+    return True
 
 
-def _identical_substitution(
-    before: _Snapshot,
-    after: _Snapshot,
+def _reconstructs_base(
+    source: _SourceRestorations,
     module: str,
-    use: ast.expr,
-    expression: ast.expr,
+    substitution: tuple[ast.expr, ast.expr] | None = None,
     *,
-    assignment: ast.stmt | None = None,
+    assignments: Sequence[ast.stmt] = (),
+    root_calls: tuple[ast.Call, ast.Call] | None = None,
+    registrations: Sequence[tuple[str, ast.Name]] = (),
 ) -> bool:
-    # Substitute by node identity and compare the entire module, including imports.
-    copies: dict = {id(use): expression}
-    restored = deepcopy(after.module_nodes[module], copies)
-    if assignment is not None:
+    """Undo verified edits by node identity, then compare the entire module."""
+    copies: dict = {}
+    if substitution is not None:
+        current, previous = substitution
+        copies[id(current)] = previous
+    restored = deepcopy(source.after.module_nodes[module], copies)
+    for assignment in assignments:
         restored.body.remove(copies[id(assignment)])
-    return ast.dump(restored) == before.module_syntax[module]
+    if root_calls is not None:
+        old, current = root_calls
+        for field in ("actions", "scenarios"):
+            removals = [use for member, use in registrations if member == field]
+            if removals:
+                keyword = next(kw for kw in current.keywords if kw.arg == field)
+                if not isinstance(keyword.value, ast.List):
+                    return False
+                items = copies[id(keyword.value)].elts
+                for use in removals:
+                    items.remove(copies[id(use)])
+                if not items and not any(kw.arg == field for kw in old.keywords):
+                    copies[id(current)].keywords.remove(copies[id(keyword)])
+    return ast.dump(restored) == source.before.module_syntax[module]
 
 
 def _identity_action(
     source: _SourceRestorations, key: str, action_ids: list[str], kind: str
 ) -> tuple[Action, ast.Call, ast.Call]:
-    if not all(
-        _registered_once(snapshot, key, all_members=True)
-        for snapshot in (source.before, source.after)
-    ):
+    if not _registered_in_both(source, key, all_members=True):
         raise _Unavailable("Registration must be explicit and unambiguous.")
     old = _action_call(source.before, key, kind)
     new = _action_call(source.after, key, kind)
@@ -1178,18 +1192,13 @@ def _safe_source(
     return True
 
 
-def exact_description_edit(
-    source: _SourceRestorations, review: dict, action_ids: list[str]
+def _description_edit(
+    source: _SourceRestorations, review: dict, module: str, action_ids: list[str]
 ) -> dict | None:
     """Prove an isolated literal description change with declarative uses only."""
-    before, after = source.before, source.after
-    if (
-        review["open_reasons"].keys() != {"changed", "source_edits"}
-        or len(review["changed"]) != 1
-        or len(review["source_edits"]) != 1
-    ):
+    if review["open_reasons"].keys() != {"changed", "source_edits"} or len(review["changed"]) != 1:
         return None
-    (key,), (module,) = review["changed"], review["source_edits"]
+    (key,) = review["changed"]
     if key.rpartition(":")[0] != module:
         return None
     try:
@@ -1199,14 +1208,14 @@ def exact_description_edit(
         return None
     if (
         not _same_value(new.value, action.description)
-        or not _identical_substitution(before, after, module, new, old)
+        or not _reconstructs_base(source, module, (new, old))
         or not _safe_source(source, registration_uses=True, namespace_independence=False)
     ):
         return None
     return {
         "action_id": action.id,
         "component": "description",
-        "source": {"id": key, "line": after.definitions[key].line},
+        "source": {"id": key, "line": source.after.definitions[key].line},
         "before": _evidence(old),
         "after": _evidence(new),
     }
@@ -1328,21 +1337,21 @@ def _scenario_members(
 def _scenario_addition_proof(
     source: _SourceRestorations,
     review: dict,
+    module: str,
     substitution: tuple[str, ast.expr, ast.expr] | None = None,
-) -> tuple[list[str], Action | None] | None:
+) -> dict | None:
     """Remove fresh declarations and registrations, optionally restoring one verified operand."""
     before, after = source.before, source.after
-    if len(review["source_edits"]) != 1 or (not review["added"] and substitution is None):
+    if not review["added"] and substitution is None:
         return None
-    (module,) = review["source_edits"]
     changed = set(review["changed"])
-    copies: dict = {}
+    replacement = None
     if substitution is not None:
         key, current, previous = substitution
         if key not in changed or key.rpartition(":")[0] != module:
             return None
         changed.remove(key)
-        copies[id(current)] = previous
+        replacement = (current, previous)
     if any(k.rpartition(":")[0] != module for k in (*review["added"], *changed)):
         return None
     if not _safe_source(source, registration_uses=True, namespace_independence=True):
@@ -1361,7 +1370,6 @@ def _scenario_addition_proof(
     if key not in before.definitions or changed != ({key} if review["added"] else set()):
         return None
     root_module = key.rpartition(":")[0]
-    restored = deepcopy(after.module_nodes[module], copies)
     try:
         call, loaded = _loaded_declaration(source, key, Spec)
         old = _direct_value(before.definitions[key].node)
@@ -1369,7 +1377,7 @@ def _scenario_addition_proof(
             return None
         scenarios, domains = _scenario_members(source, root_module, call)
         if not review["added"]:
-            return ([], None) if ast.dump(restored) == before.module_syntax[module] else None
+            return {"scenario_ids": []} if _reconstructs_base(source, module, replacement) else None
         if root_module != module:
             return None
         definitions = list(review["added"])
@@ -1458,20 +1466,14 @@ def _scenario_addition_proof(
     except _Unavailable:
         return None
 
-    for assignment in assignments:
-        restored.body.remove(copies[id(assignment)])
-    for field in ("actions", "scenarios"):
-        removals = [use for member, use in uses if member == field]
-        if not removals:
-            continue
-        keyword = next(kw for kw in call.keywords if kw.arg == field)
-        if not isinstance(keyword.value, ast.List):
-            return None
-        for use in removals:
-            copies[id(keyword.value)].elts.remove(copies[id(use)])
-        if not any(kw.arg == field for kw in old.keywords) and not copies[id(keyword.value)].elts:
-            copies[id(call)].keywords.remove(copies[id(keyword)])
-    if ast.dump(restored) != before.module_syntax[module]:
+    if not _reconstructs_base(
+        source,
+        module,
+        replacement,
+        assignments=assignments,
+        root_calls=(old, call),
+        registrations=uses,
+    ):
         return None
 
     # Reclose the unchanged model using its original explicit domain lists.
@@ -1489,26 +1491,23 @@ def _scenario_addition_proof(
         for field in domains
     ):
         return None
-    return [item.id for item in added], new_action
-
-
-def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict | None:
-    proof = _scenario_addition_proof(source, review)
-    if proof is None:
-        return None
-    scenario_ids, action = proof
-    if action is not None:
+    scenario_ids = [item.id for item in added]
+    if new_action is not None:
         return {
             "component": "action",
-            "action_id": action.id,
-            "occurrences": [(action.id, *occurrence) for occurrence in _trial_occurrences(action)],
+            "action_id": new_action.id,
+            "occurrences": [(new_action.id, *item) for item in _trial_occurrences(new_action)],
             "scenario_ids": scenario_ids,
         }
     return {"component": "scenarios", "scenario_ids": scenario_ids}
 
 
-def exact_integer_effect_edit(
-    source: _SourceRestorations, review: dict, action_ids: list[str], plans: dict[int, Trial]
+def _integer_effect_edit(
+    source: _SourceRestorations,
+    review: dict,
+    module: str,
+    action_ids: list[str],
+    plans: dict[int, Trial],
 ) -> dict | None:
     """Use the verified restoration to identify the sole edited integer operand."""
     rows = review["effect_restorations"]["rows"]
@@ -1516,7 +1515,8 @@ def exact_integer_effect_edit(
         return None
     (row,) = rows
     key = row["source"]["id"]
-    module = key.rpartition(":")[0]
+    if key.rpartition(":")[0] != module:
+        return None
     index = row["target_index"]
     if row["after"] is None or index != trial.index:
         return None
@@ -1552,26 +1552,25 @@ def exact_integer_effect_edit(
             return None
     except _Unavailable:
         return None
-    proof = _scenario_addition_proof(source, review, (key, current, previous))
+    proof = _scenario_addition_proof(source, review, module, (key, current, previous))
     if proof is None:
         return None
-    scenario_ids, _ = proof
     return {
         "component": "effect",
         "action_id": action.id,
         "index": index,
-        "scenario_ids": scenario_ids,
+        "scenario_ids": proof["scenario_ids"],
     }
 
 
-def exact_name_extraction(
-    source: _SourceRestorations, review: dict, action_ids: list[str]
+def _name_extraction(
+    source: _SourceRestorations, review: dict, module: str, action_ids: list[str]
 ) -> dict | None:
     """Prove one fresh assignment and direct guard or integer operand substitution."""
     before, after = source.before, source.after
-    if len(review["source_edits"]) != 1 or len(review["added"]) != 1 or len(review["changed"]) != 1:
+    if len(review["added"]) != 1 or len(review["changed"]) != 1:
         return None
-    (module,), (definition,), (key,) = review["source_edits"], review["added"], review["changed"]
+    (definition,), (key,) = review["added"], review["changed"]
     if any(k.rpartition(":")[0] != module for k in (definition, key)):
         return None
     assignment = after.definitions[definition].node
@@ -1588,9 +1587,7 @@ def exact_name_extraction(
     use = _single_use(source, module, assignment)
     if (
         use is None
-        or not _identical_substitution(
-            before, after, module, use, assignment.value, assignment=assignment
-        )
+        or not _reconstructs_base(source, module, (use, assignment.value), assignments=[assignment])
         or not _safe_source(source, registration_uses=False, namespace_independence=True)
     ):
         return None
@@ -1652,10 +1649,10 @@ def exact_name_extraction(
     }
 
 
-def equivalent_guard_rewrite(
-    before: _Snapshot,
-    after: _Snapshot,
+def _guard_rewrite(
+    source: _SourceRestorations,
     review: dict,
+    module: str,
     action_ids: list[str],
     plans: dict[int, Trial],
 ) -> dict | None:
@@ -1671,12 +1668,12 @@ def equivalent_guard_rewrite(
         return None
     change, row = changes[0], restorations[0]
     key, index, action_id = change["key"], trial.index, trial.action.id
-    module = key.rpartition(":")[0]
+    before, after = source.before, source.after
     if (
         change["component"] != "pre"
         or change["classification"] != "review"
         or review["changed"] != [key]
-        or review["source_edits"] != [module]
+        or key.rpartition(":")[0] != module
         or action_ids != [action_id]
         or change["id"] != action_id
         or row["source"]["id"] != key
@@ -1686,7 +1683,7 @@ def equivalent_guard_rewrite(
         or not _same_value(trial.variant.pre[index], trial.action.pre[index])
     ):
         return None
-    if not all(_registered_once(snapshot, key) for snapshot in (before, after)):
+    if not _registered_in_both(source, key, all_members=False):
         return None
 
     old = _guard_list(_action_call(before, key, "guard"))
@@ -1697,10 +1694,29 @@ def equivalent_guard_rewrite(
         or not all(_literal_guard(node) for node in (old[index], new[index]))
     ):
         return None
-    # source_edits already compared every other module, including added/removed ones.
-    if not _identical_substitution(before, after, module, new[index], old[index]):
+    if not _reconstructs_base(source, module, (new[index], old[index])):
         return None
     return {"action_id": action_id, "component": "pre", "index": index, "source": row["source"]}
+
+
+def prove_source_rewrite(
+    source: _SourceRestorations,
+    review: dict,
+    action_ids: list[str],
+    trials: dict[str, dict[int, Trial]],
+) -> dict | None:
+    # Every proof reconstructs the sole edited module. Other compared modules
+    # already agree, including their imports and statement order.
+    if len(review["source_edits"]) != 1:
+        return None
+    (module,) = review["source_edits"]
+    return (
+        _name_extraction(source, review, module, action_ids)
+        or _description_edit(source, review, module, action_ids)
+        or _scenario_addition_proof(source, review, module)
+        or _integer_effect_edit(source, review, module, action_ids, trials["effect"])
+        or _guard_rewrite(source, review, module, action_ids, trials["pre"])
+    )
 
 
 def _prepare_trials(

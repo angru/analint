@@ -789,6 +789,14 @@ changes, diagnostic differences, partial fixtures and revision-wide equivalence
 are outside their scope. The restoration evidence, open reasons and verdict
 are unchanged.
 
+All source resolutions below require complete coverage of the loaded source
+and exactly one edited module. Full review reconstructs that module from the
+verified edits and compares its complete syntax, including imports and
+statement order, while checking that every other compared module agrees.
+The previous revision is inspected as syntax. Resolution requires a passing
+current baseline with checks, and any required trial evidence must match the
+exact action and occurrence (including nested paths).
+
 Changes limited to formatting, comments or line shifts leave review closed.
 Review can also close for one isolated replacement in an action's explicit
 `pre` list, such as `Gate.ready` to `Gate.ready == True` or

@@ -169,12 +169,8 @@ def review_changes(
     """Keep the source inventory and registered-action scope on the same revision pair."""
     from analint.guard_restorations import (
         _SourceRestorations,
-        equivalent_guard_rewrite,
-        exact_description_edit,
-        exact_integer_effect_edit,
-        exact_name_extraction,
-        exact_scenario_additions,
         prepare_restorations,
+        prove_source_rewrite,
     )
 
     loaded_files = [
@@ -236,16 +232,7 @@ def review_changes(
         (filename := vars(module).get("__file__")) and Path(filename).resolve() in compared_files
         for module in modules
     ):
-        action_ids = sorted(concrete)
-        rewrite = exact_name_extraction(source, report, action_ids)
-        if rewrite is None:
-            rewrite = exact_description_edit(source, report, action_ids)
-        if rewrite is None:
-            rewrite = exact_scenario_additions(source, report)
-        if rewrite is None and trials["effect"]:
-            rewrite = exact_integer_effect_edit(source, report, action_ids, trials["effect"])
-        if rewrite is None and trials["pre"]:
-            rewrite = equivalent_guard_rewrite(before, after, report, action_ids, trials["pre"])
+        rewrite = prove_source_rewrite(source, report, sorted(concrete), trials)
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite
 
 

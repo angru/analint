@@ -799,7 +799,15 @@ immediately before the registered action and have exactly one use. Substituting
 its expression back and removing the assignment must reproduce the complete
 base module syntax, and all other compared sources must agree. Bindings and
 the loaded occurrence must match, with explicit registration and no supplemental
-source uncertainty. The current validation must pass and complete. This identity
+source uncertainty. All compared modules must use a restricted declarative
+subset: direct imports of local declarations or modules, the public Analint
+API, plain enums and future annotations, scalar builtins, plain entity, event
+and enum classes, and simple single-return helpers. Module bindings must be
+unique and cannot shadow builtins. Calls must name supported
+constructors or helpers directly, and attribute reads must name known module
+declarations or class members. Reflective namespace reads, dynamic calls and
+unsupported imports or syntax leave review open, even in unchanged modules.
+The current validation must pass and complete. This identity
 proof needs no solver or deletion coverage, and existing missed deletions remain
 visible. Terminal and both JSON formats report the extraction, with the original
 source evidence retained in `resolved_name_extraction`.

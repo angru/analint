@@ -157,7 +157,7 @@ completed evidence and pending work; rerun against the same base with a larger
 INCONCLUSIVE unless a failure already takes precedence.
 Full review executes trusted historical Python in a separate process; process
 separation does not sandbox side effects. Follow `change_review.open_reasons`
-to `changes`, `unsupported`, `source_edits` and `new_diagnostics`. Inspect
+to `changes`, `unsupported`, `source_locations`, `read_edits` and `new_diagnostics`. Inspect
 `rule_deletions.rows` for missed, untested, interrupted and unresolved trials.
 Detection identifies the first failing current check. It cannot establish that
 the check distinguishes the previous value or authorizes a weakening. Test
@@ -241,11 +241,13 @@ actions. When the option is unavailable, inspect the unfiltered report. For
 each gap, name the action and root set, then try a multi-step flow with the
 relevant inputs. A missing note cannot prove the changed branch ran.
 
-Full review can pass only when current verification completes successfully and
-loaded model identity and source independence are established. Comments,
-formatting, literal display edits and fresh single-use guard naming in simple
-declarative sources may qualify. Changed checks, rule values, registrations,
-opaque execution and unverified origins leave review open. See the [full change
+Full review can pass when current verification completes successfully, supported
+loaded models agree, no diagnostics are new, and loaded project modules have
+identical syntax apart from comments, formatting and verified display metadata.
+Unchanged functions, loops and generated declarations can pass. Changed files
+read during loading or checking and unverified inputs keep review open. Equal
+loaded models with other source edits return INCONCLUSIVE with file and line
+locations. Changed rules and checks stay open even when current checks pass. See the [full change
 review reference](https://angru.github.io/analint/cli/#full-change-review).
 
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.

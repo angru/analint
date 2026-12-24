@@ -147,7 +147,7 @@ CASES = [
             ("spec.py", "        Product.stock > 0,", "        in_stock,"),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "named-constant",
@@ -538,3 +538,126 @@ def test_named_stock_constant_change(
     restored, _ = check(path, env)
     assert restored["verdict"] == ("FAIL" if restored_status == "detected" else "PASS")
     assert_failed_scenarios(restored, ("checkout/stock",) if restored_status == "detected" else ())
+
+
+def test_restock_breaks_distant_compensations(tmp_path):
+    path, env = isolated_example(tmp_path, "fulfillment")
+    apply_edits(path, (("actions.py", "Warehouse.stock < 1", "Warehouse.stock < 2"),))
+    ordinary, _ = check(path, env, "--no-fast")
+    full, _ = check(path, env, "--no-fast", "--base", "HEAD", "--full")
+    for report in (ordinary, full):
+        assert report["verdict"] == "FAIL"
+        for action in ("compensate_failed_payment", "release_after_cancel"):
+            findings = [f for f in report["exploration"] if f["location"] == f"action:{action}"]
+            assert findings and any(
+                all(
+                    step in f["message"]
+                    for step in ("supplier_restock →", "reserve_stock →", f"→ {action}")
+                )
+                for f in findings
+            )
+        query = next(q for q in report["queries"] if q["id"] == "settlement_always_reachable")
+        assert query["status"] == "FAIL" and "supplier_restock" in query["trace"]
+    (guard,) = [
+        row
+        for row in full["change_review"]["changes"]
+        if row["id"] == "Action:supplier_restock" and row["component"] == "pre"
+    ]
+    assert guard["before"][-1]["right"] == ["int", 1]
+    assert guard["after"][-1]["right"] == ["int", 2]
+
+
+def test_removed_stock_effect_has_no_current_failure(tmp_path):
+    path, env = isolated_example(tmp_path, "ecommerce")
+    apply_edits(path, (REMOVE_STOCK,))
+    ordinary, _ = check(path, env)
+    full, _ = check(path, env, "--base", "HEAD", "--full")
+    assert ordinary["verdict"] == "PASS" and full["verdict"] == "INCONCLUSIVE"
+    review = full["change_review"]
+    assert review["current_checks"] == "No current check failed because of these changes."
+    (effect,) = [
+        row
+        for row in review["changes"]
+        if row["id"] == "Action:checkout"
+        and row["component"] == "effect"
+        and row["change"] == "removed"
+    ]
+    assert effect["before"][-1]["field"][-1] == "stock"
+
+
+@pytest.mark.parametrize(
+    "example", ["ecommerce", "taskboard", "fulfillment", "mafia", "k8s_replicaset", "oauth"]
+)
+@pytest.mark.parametrize("edit", ["comment", "description"])
+def test_example_display_identity(tmp_path, example, edit):
+    path, env = isolated_example(tmp_path, example)
+    contributor = {
+        "taskboard": "flows.py",
+        "oauth": "protocol.py",
+        "fulfillment": "actions.py" if edit == "comment" else "spec.py",
+    }
+    file = path / contributor.get(example, "spec.py")
+    source = file.read_text()
+    if edit == "comment":
+        source = "# A review comment\n" + source
+    else:
+        assert 'description="' in source
+        source = source.replace('description="', 'description="Updated: ', 1)
+    file.write_text(source)
+    report, _ = check(path, env, "--no-fast", "--base", "HEAD", "--full")
+    assert report["verdict"] == "PASS", report["change_review"]
+
+
+@pytest.mark.parametrize("dependency", ["json", "module"])
+def test_example_external_limit_and_unread_file(tmp_path, dependency):
+    path = tmp_path / "shop"
+    shutil.copytree(
+        EXAMPLES / "ecommerce", path, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
+    )
+    file = path / "spec.py"
+    if dependency == "json":
+        input_file = tmp_path / "limits.json"
+        input_file.write_text('{"limit": 0}')
+        prefix = 'import json\nfrom pathlib import Path\nLIMIT = json.loads((Path(__file__).parent.parent / "limits.json").read_text())["limit"]\n'
+        changed = '{"limit": 1}'
+    else:
+        input_file = tmp_path / "limits.py"
+        input_file.write_text("LIMIT = 0\n")
+        prefix = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent.parent))\nfrom limits import LIMIT\n"
+        changed = "LIMIT = 1\n"
+    file.write_text(
+        prefix + file.read_text().replace("Product.stock > 0,", "Product.stock > LIMIT,")
+    )
+    notes = tmp_path / "unrelated.txt"
+    notes.write_text("old")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "Parameterized stock limit")):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    notes.write_text("unrelated edit")
+    file.write_text("# comment\n" + file.read_text())
+    report, _ = check(path, env, "--base", "HEAD", "--full", "--no-fast")
+    assert report["verdict"] == "PASS"
+    input_file.write_text(changed)
+    report, _ = check(path, env, "--base", "HEAD", "--full", "--no-fast")
+    assert report["verdict"] == "INCONCLUSIVE"
+    review = report["change_review"]
+    assert any(r["id"] == "Action:checkout" and r["component"] == "pre" for r in review["changes"])
+    if dependency == "json":
+        assert review["read_edits"] == ["limits.json"]
+    else:
+        assert "limits.py:1" in review["source_locations"]

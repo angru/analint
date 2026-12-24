@@ -188,11 +188,10 @@ def test_review_guide_detects_independent_defects_and_masked_refusal(tmp_path):
         ]
         assert row["change"] == "removed" and row["after"] is None
 
-    # Generated registrations are opaque to the identity gate, even when their
-    # loaded values agree. The independent ordinary examples still pass.
-    assert check("original", source, set(), review_exit=4)["unsupported"]
+    # Generated registrations with identical syntax and loaded values pass.
+    assert not check("original", source, set(), review_exit=0)["open_reasons"]
     formatted = "# Comment\n" + source.replace("CAPACITY = 3", "CAPACITY=3")
-    assert check("formatted", formatted, set(), review_exit=4)["unsupported"]
+    assert not check("formatted", formatted, set(), review_exit=0)["open_reasons"]
     result = runner.invoke(app, ["refs", "--actions", "CAPACITY", "-p", str(tmp_path / "original")])
     assert result.exit_code == 0, result.output
     assert {row["id"] for row in json.loads(result.output)["actions"]} == {"desk_sale", "web_sale"}

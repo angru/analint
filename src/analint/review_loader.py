@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import dis
+import hashlib
 import importlib.abc
 import importlib.machinery
+import inspect
 import os
 import pickle
 import signal
@@ -12,11 +15,12 @@ import sys
 import sysconfig
 import tempfile
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence, Set
 from importlib.machinery import ModuleSpec
 from pathlib import Path
+from threading import Thread
 from time import monotonic
-from types import CodeType, ModuleType
+from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from analint.loader.python_loader import resolve_entry
@@ -28,6 +32,7 @@ if TYPE_CHECKING:
 
 _RUNTIME_ROOTS: list[Path] | None = None
 _LOADED_SOURCES: dict[Path, bytes] = {}
+_CALLS: dict[str, dict] = {}
 
 
 def git(root: Path, *args: str, data: bytes | None = None, timeout: float | None = None) -> bytes:
@@ -59,16 +64,15 @@ def git(root: Path, *args: str, data: bytes | None = None, timeout: float | None
 
 
 def revision(path: Path, base: str) -> tuple[Path, Path, str]:
-    entry = resolve_entry(path)
     root = Path(
-        os.fsdecode(git(entry.parent, "rev-parse", "--show-toplevel").rstrip(b"\n"))
+        os.fsdecode(git(path.parent, "rev-parse", "--show-toplevel").rstrip(b"\n"))
     ).resolve()
     commit = (
         git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
         .decode()
         .strip()
     )
-    return root, entry.relative_to(root), commit
+    return root, path.relative_to(root), commit
 
 
 def materialize(root: Path, commit: str, target: Path) -> None:
@@ -170,18 +174,198 @@ class HistoricalFinder(importlib.abc.MetaPathFinder):
         return None
 
 
-def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
-    from analint.reporter.base import Code
-    from analint.review_snapshot import snapshot
-    from analint.review_source import sources
-    from analint.validator.engine import _unloaded_file_warnings
+class Observation:
+    """Record file inputs and uncertainty while trusted project code runs."""
 
-    if prepared.load_errors or prepared.spec is None:
-        raise SelectionError(
-            "--base: historical model could not load: " + "; ".join(map(str, prepared.load_errors))
-        )
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.active = False
+        self.reads: dict[str, str | None] = {}
+        self.direct_reads: set[str] = set()
+        self.reasons: set[str] = set()
+        self.codes: set[CodeType] = set()
+        self.filenames: set[str] = set()
+        self.observed_display = False
+        from analint import Field
+        from analint.review_snapshot import DISPLAY
+
+        metadata: dict[Any, set] = {Field: {"description"}, **DISPLAY}
+        for cls, fields in metadata.items():
+            positional = [
+                p
+                for p in inspect.signature(cls).parameters.values()
+                if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+            ]
+            fields = set(fields)
+            fields.update(i for i, parameter in enumerate(positional) if parameter.name in fields)
+            metadata[cls] = fields
+        monitoring = sys.monitoring
+        monitoring.use_tool_id(4, "analint review")
+
+        def call(code: CodeType, offset: int, target: Any, arg: Any) -> None:
+            if isinstance(target, MethodType) and target.__func__ is Thread.start:
+                self.reasons.add("Cannot track all file reads in project threads")
+            if (target is getattr or target is vars) and type(arg) in DISPLAY:
+                self.observed_display = True
+            site = tuple(list(code.co_positions())[offset // 2])
+            fields = next((fields for cls, fields in metadata.items() if target is cls), set())
+            calls = _CALLS.setdefault(code.co_filename, {})
+            calls[site] = calls.get(site, fields) & fields
+
+        monitoring.register_callback(4, monitoring.events.CALL, call)
+
+        def equality(code: CodeType, offset: int) -> None:
+            if self.active and self.project_caller():
+                self.observed_display = True
+
+        monitoring.register_callback(4, monitoring.events.PY_START, equality)
+        for cls in DISPLAY:
+            eq = getattr(cls, "__eq__", None)
+            if isinstance(eq, FunctionType):
+                monitoring.set_local_events(4, eq.__code__, monitoring.events.PY_START)
+        self.runtime = runtime_bindings()
+
+        sys.addaudithook(self.audit)
+
+        def observe(method: Callable) -> Callable:
+            def read(*args: Any, **kwargs: Any) -> Any:
+                if self.active and self.project_caller():
+                    self.reasons.add("Environment variable read during loading or checking")
+                return method(*args, **kwargs)
+
+            return read
+
+        for name in ("__getitem__", "__iter__", "__len__"):
+            setattr(os._Environ, name, observe(getattr(os._Environ, name)))
+
+    def register_code(self, code: CodeType) -> None:
+        events = sys.monitoring.events.CALL
+        if any(
+            i.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR")
+            and i.argval in ("name", "description", "label", "__dict__")
+            for i in dis.get_instructions(code)
+        ):
+            events |= sys.monitoring.events.PY_START
+        sys.monitoring.set_local_events(4, code, events)
+        for child in code.co_consts:
+            if isinstance(child, CodeType):
+                self.register_code(child)
+
+    def project_caller(self) -> bool:
+        frame = sys._getframe(1)
+        while frame:
+            if frame.f_code.co_filename in self.filenames:
+                return True
+            frame = frame.f_back
+        return False
+
+    def audit(self, event: str, args: tuple) -> None:
+        if not self.active:
+            return
+        if event == "open":
+            if not isinstance(args[0], (str, bytes)):
+                if self.project_caller():
+                    self.reasons.add("Cannot identify an opened file descriptor")
+                return
+            file = Path(os.path.abspath(os.fsdecode(args[0])))
+            resolved = file.resolve()
+            if runtime_path(resolved):
+                return
+            direct = self.project_caller()
+            if not resolved.is_relative_to(self.root):
+                if direct:
+                    self.reasons.add(f"File outside project: {file}")
+                return
+            name = str(resolved.relative_to(self.root))
+            if resolved != file and direct:
+                self.reasons.add(f"Unverified file alias: {file}")
+            if direct:
+                self.direct_reads.add(name)
+            if args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+                if direct:
+                    self.reasons.add(f"Project file written during review: {name}")
+                return
+            self.active = False
+            try:
+                digest = file_digest(resolved)
+                if digest is None and resolved.exists():
+                    self.reasons.add(f"Cannot verify read file: {name}")
+                if name in self.reads and self.reads[name] != digest:
+                    self.reasons.add(f"File changed during review: {name}")
+                self.reads[name] = digest
+            finally:
+                self.active = True
+        elif event.startswith(
+            ("subprocess.", "ctypes.", "_thread.", "sqlite3.", "socket.", "mmap.")
+        ) or event in ("os.system", "os.posix_spawn", "os.fork"):
+            if self.project_caller():
+                detail = args[0] if event == "sqlite3.connect" else event
+                self.reasons.add(f"Cannot track all file reads ({detail})")
+        elif event.startswith(("os.", "sys.set")) and self.project_caller():
+            if event == "os.listdir" and sys._getframe(1).f_globals.get("__name__", "").startswith(
+                "importlib."
+            ):
+                return  # Import discovery is covered by the verified module origins.
+            self.reasons.add(f"Unverified external input or side effect ({event})")
+        elif event == "exec":
+            code = args[0]
+            if code in self.codes:
+                return
+            filename = Path(code.co_filename)
+            if (filename.is_absolute() and not runtime_path(filename.resolve())) or (
+                not filename.is_absolute() and self.project_caller()
+            ):
+                self.reasons.add(f"Unverified executed code: {code.co_filename}")
+
+    def finish(self, snapshot: dict, root: Path, other_reads: Set[str] = frozenset()) -> None:
+        modules = set(snapshot["syntax"])
+        reads = (self.reads.keys() - modules) | self.direct_reads | other_reads
+        reads |= modules - snapshot["loading_sources"]
+        snapshot["reads"] = {name: file_digest(root / name) for name in reads}
+        for name in reads & self.reads.keys():
+            if snapshot["reads"][name] != self.reads[name]:
+                self.reasons.add(f"File changed during review: {name}")
+        for key, _ in self.runtime.items() - runtime_bindings().items():
+            self.reasons.add(f"Runtime binding changed: {'.'.join(key)}")
+        snapshot["source_reasons"].extend(sorted(self.reasons))
+
+
+def runtime_bindings() -> dict:
+    def fingerprint(obj: Any) -> tuple[int, int]:
+        if isinstance(obj, (classmethod, staticmethod)):
+            obj = obj.__func__
+        return id(obj), id(getattr(obj, "__code__", None))
+
+    bindings = {}
+    for name, module in list(sys.modules.items()):
+        if module is None or not (name == "analint" or name.startswith("analint.")):
+            continue
+        for attr, obj in vars(module).items():
+            if isinstance(obj, (FunctionType, type)):
+                bindings[name, attr] = fingerprint(obj)
+                if isinstance(obj, type) and obj.__module__ == name:
+                    for member, value in vars(obj).items():
+                        if isinstance(value, (FunctionType, classmethod, staticmethod)):
+                            bindings[name, attr, member] = fingerprint(value)
+    return bindings
+
+
+def file_digest(path: Path) -> str | None:
+    try:
+        if path.is_file() and path.resolve() == path:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        pass
+    return None
+
+
+def describe_sources(prepared: PreparedModel, root: Path, observation: Observation) -> dict:
+    from analint.review_source import sources
+
     modules = project_modules(root)
-    syntax, reasons = sources(root, modules, _LOADED_SOURCES)
+    syntax, reasons = sources(
+        root, modules, _LOADED_SOURCES, {} if observation.observed_display else _CALLS
+    )
     local_names = {module.__name__ for module in modules}
     for module in prepared.modules:
         if module not in modules:
@@ -194,28 +378,48 @@ def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
             if package not in local_names:
                 reasons.append(f"Unverified package origin: {package}")
             package = package.rpartition(".")[0]
+    return {"syntax": syntax, "source_reasons": reasons}
+
+
+def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
+    from analint.reporter.base import Code
+    from analint.review_snapshot import snapshot
+    from analint.validator.engine import _unloaded_file_warnings
+
+    if prepared.load_errors or prepared.spec is None:
+        raise SelectionError(
+            "--base: historical model could not load: " + "; ".join(map(str, prepared.load_errors))
+        )
+    # Use the resolved entry because the ordinary report preserves path spelling.
+    warnings = [f for f in prepared.structural_findings if f.code == Code.ORPHAN]
+    warnings.extend(_unloaded_file_warnings(entry.parent, prepared.modules))
     return {
         **snapshot(prepared.spec, root),
-        "syntax": syntax,
-        "source_reasons": reasons,
-        "warnings": sorted(
-            {
-                (str(f.code), f.location, f.message.replace(str(root) + os.sep, ""))
-                for f in [
-                    # The ordinary report keeps the requested path spelling.
-                    # Compare unloaded warnings only from the resolved entry.
-                    *(f for f in prepared.structural_findings if f.code == Code.ORPHAN),
-                    *_unloaded_file_warnings(entry.parent, prepared.modules),
-                ]
-            }
-        ),
+        "warnings": diagnostic_rows(warnings, root),
+        "loading_sources": {str(path.relative_to(root)) for path in _LOADED_SOURCES},
     }
 
 
-def loaded_snapshot(entry: Path, root: Path) -> dict:
-    from analint.validator.engine import prepare_model
+def diagnostic_rows(findings: list, root: Path) -> list[tuple]:
+    return sorted(
+        {(str(f.code), f.location, f.message.replace(str(root) + os.sep, "")) for f in findings}
+    )
 
-    return describe_prepared(prepare_model(entry), root, resolve_entry(entry))
+
+def diagnostics(result: ValidationResult, root: Path) -> list[tuple]:
+    findings = [*result.structural_findings, *result.exploration_findings]
+    for check in (
+        *result.scenario_results,
+        *result.flow_results,
+        *result.query_results,
+        *result.invariant_results,
+    ):
+        findings.extend(check.findings)
+    from analint.reporter.base import Code, Severity
+
+    return diagnostic_rows(
+        [f for f in findings if f.severity != Severity.INFO and f.code != Code.UNLOADED_FILE], root
+    )
 
 
 def run_worker(directory: Path, payload: dict, cwd: Path, timeout: float) -> Any:
@@ -284,14 +488,31 @@ def worker(request: str) -> None:
     _RUNTIME_ROOTS = payload["runtime_roots"]
     # Record the source seen by the normal loader before executing it. A spec
     # that rewrites its own source cannot establish declarative identity.
+
+    from analint.validator.engine import _validate_prepared, prepare_model
+
+    observation = Observation(root)
     get_code = importlib.machinery.SourceFileLoader.get_code
 
     def recorded_code(self: importlib.machinery.SourceFileLoader, fullname: str) -> CodeType | None:
         source = Path(self.path).absolute()
         if source.is_relative_to(root) and not runtime_path(source.resolve()):
-            data = source.read_bytes()
-            _LOADED_SOURCES[source] = data
-            return self.source_to_code(data, str(source))
+            active = observation.active
+            observation.active = False
+            try:
+                data = source.read_bytes()
+                if source in _LOADED_SOURCES and data != _LOADED_SOURCES[source]:
+                    observation.reasons.add(
+                        f"Source changed during loading: {source.relative_to(root)}"
+                    )
+                _LOADED_SOURCES[source] = data
+                code = self.source_to_code(data, str(source))
+                observation.codes.add(code)
+                observation.register_code(code)
+                observation.filenames.add(str(source))
+                return code
+            finally:
+                observation.active = active
         return get_code(self, fullname)
 
     importlib.machinery.SourceFileLoader.get_code = recorded_code  # ty: ignore[invalid-assignment]
@@ -315,9 +536,25 @@ def worker(request: str) -> None:
         if "options" in payload:
             from analint.full_review import review_current
 
-            result = review_current(payload)
+            result = review_current(payload, observation)
         else:
-            result = loaded_snapshot(payload["entry"], root)
+            observation.active = True
+            prepared = prepare_model(payload["entry"])
+            observation.active = False
+            result = describe_prepared(prepared, root, payload["entry"])
+            if payload.get("check_history") and result["records"] == payload["records"]:
+                observation.active = True
+                try:
+                    history = _validate_prepared(prepared, **payload["check_history"])
+                    result["diagnostics"] = diagnostics(history, root)
+                    if not history.is_successful:
+                        observation.reasons.add("Historical validation did not pass")
+                except (SelectionError, OSError, ValueError) as exc:
+                    observation.reasons.add(f"Historical checks could not complete: {exc}")
+                finally:
+                    observation.active = False
+            result.update(describe_sources(prepared, root, observation))
+            observation.finish(result, root, set(payload["reads"]))
         response = ("ok", result)
     except (SelectionError, OSError, ValueError) as exc:
         response = ("error", str(exc))
@@ -337,7 +574,15 @@ def import_paths(root: Path, target: Path, *, historical: bool) -> list[str]:
     return paths
 
 
-def historical_snapshot(root: Path, entry: Path, commit: str, directory: Path, end: float) -> dict:
+def historical_snapshot(
+    root: Path,
+    entry: Path,
+    commit: str,
+    directory: Path,
+    end: float,
+    after: dict,
+    options: dict | None,
+) -> dict:
     # A Git root may itself be a package. Its basename participates in the
     # qualified import name and must survive the move into the disposable tree.
     tree = directory / "history" / root.name
@@ -348,6 +593,10 @@ def historical_snapshot(root: Path, entry: Path, commit: str, directory: Path, e
     historical_cwd.mkdir(parents=True, exist_ok=True)
     worker_dir = directory / "before"
     worker_dir.mkdir()
+    if options:
+        options = {**options, "lock_entry": tree / entry, "write_lock": False}
+        if (profile := options.get("profile")) and Path(profile).resolve().is_relative_to(root):
+            options["profile"] = tree / Path(profile).resolve().relative_to(root)
     try:
         return run_worker(
             worker_dir,
@@ -357,6 +606,9 @@ def historical_snapshot(root: Path, entry: Path, commit: str, directory: Path, e
                 "historical": True,
                 "paths": import_paths(root, tree, historical=True),
                 "original_root": root,
+                "reads": list(after["reads"]),
+                "records": after["records"],
+                "check_history": options,
                 "project_names": {module.__name__ for module in project_modules(root)},
             },
             historical_cwd,

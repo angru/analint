@@ -76,7 +76,8 @@ class Snapshot:
             key = self.qualified(type(key))
         label = f"{kind}:{key}"
         if label in self.identities:
-            self.unsupported(label, "distinct objects with the same identity")
+            if kind not in ("Param", "Bound"):
+                self.unsupported(label, "distinct objects with the same identity")
             index = 2
             while f"{label}#{index}" in self.identities:
                 index += 1

@@ -489,39 +489,43 @@ current project. Symlinks and submodules in the historical tree are unsupported.
 `--full` requires `--base` and is incompatible with `--only`/`--check`,
 `--scenario`, `--tag` and `--what-if`. The library also accepts
 `validate(path, base=REV, full=True, deadline=SECONDS)`. A five-second default
-wall deadline covers both loads, current validation, comparison and probes.
+wall deadline covers both loads, validation, comparison and probes.
 Use `--deadline 60` to override it. Completed failures take precedence over
 uncertainty. A historical comparison input error returns exit 2; failure to
 load the current spec returns exit 3.
-The current profile and lock govern verification. The loaded-model report
-does not inventory changes to `analint.toml`, `analint.lock` or an external profile.
+The current invocation governs verification. For a potential PASS with equal
+loaded models, the historical worker also runs checks to compare diagnostics
+and observe reads that occur during validation. No historical route lock is written.
 
-PASS requires completed passing current validation and positively established
-identity. The typed snapshot covers composed model membership, declared and
-bound actions, ordered rules, checks and fixtures, field domains, lifecycles,
-scopes, initial relations and exploration restrictions. It compares all loaded
-values without enumerating states for comparison. Tags and domain fields
-named `name` or `description` participate in comparison. Audited display
-metadata on DSL declarations does not.
+PASS requires completed passing current validation, equal supported loaded
+models, no new diagnostics, and the same project modules with equal Python
+syntax trees. The typed snapshot covers composed membership, declared and bound
+actions, ordered rules, checks and fixtures, field domains, lifecycles, scopes,
+initial relations and exploration restrictions. Tags and domain fields named
+`name` or `description` participate in comparison. Literal display metadata on
+verified DSL constructors may be ignored when the project does not observe it.
+Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
-Identity also requires a conservative source independence check on all
-contributing modules, including package initializers. Plain declarative
-assignments, direct constructor calls, explicit imports from local modules or
-supported Analint and enum names, and plain entity/event/enum classes are
-supported. Formatting, comments, literal display keywords and fresh single-use
-simple guard extractions directly before the action can preserve identity.
-Dynamic inputs, opaque execution, helpers, custom class behaviour, decorators,
-unverified origins, and unexplained source edits leave review open, even when
-the loaded snapshots agree. An external working directory can only qualify for
-identity when the source is independent of it. Added checks and actions, and
-changed rule values, always require review, even if all current checks pass.
+Project files opened during loading or checks are compared across both trees,
+including data files and untracked inputs outside the entry directory. Project
+modules first imported during checking count as read files. Changed read files, unverified origins, runtime modifications and unobservable reads
+(such as project subprocesses) keep review open. Changes to unread files alone
+do not block PASS. Full review observes trusted Python execution and is not a
+sandbox or a proof of independence from arbitrary native or external code.
+
+A different syntax tree with equal loaded values returns INCONCLUSIVE. Review
+the listed `file:line` locations, including the base line for removed syntax.
+Different code can produce different values tomorrow. Added, removed or changed
+rules and checks always require review, even if current validation passes.
+The report then states that no current check failed because of these changes.
 
 When review remains open, read these sections of regular JSON:
 
 | Field | Evidence |
 | --- | --- |
 | `changes` | Removed, changed and added loaded declarations or components, including ordered occurrences with zero-based before/after indices where applicable. Values retain their types and stable references. |
-| `unsupported`, `source_edits`, `new_diagnostics` | Unverified comparison fragments, unexplained source edits and new orphan/unloaded behaviour. |
+| `unsupported`, `source_locations`, `read_edits`, `new_diagnostics` | Unverified comparison fragments, bounded changed syntax locations, changed read files and new diagnostics. |
+| `current_checks` | Whether the changed model passed all current checks. |
 | `example_trials`, `property_trials` | Progress, pending counts and eligibility of the completed current baseline. |
 | `rule_deletions.rows` | Current guard/effect deletion trials, including unchanged siblings and concrete parameter bindings. Each records example and property outcomes and a first failing check when detected. |
 | `open_reasons` | Reasons the comparison requires an owner's review. |
@@ -529,8 +533,9 @@ When review remains open, read these sections of regular JSON:
 When all loaded differences identify action changes and the snapshot has no
 unknown fragments, probes follow those concrete actions, their bindings and
 actions that depend on them through `Enabled`, including indirect dependencies.
-Other model changes, unknown loaded values and source-only edits widen the
-probe scope. Source independence remains a separate reason to keep review open.
+Other model changes and unknown loaded values widen the probe scope. Equal
+supported models with unexplained source edits stay open with source locations
+instead of deletion trials.
 The `trial_scope` field describes this selection.
 
 Each deletion is independent. Relevant current scenarios and flows run first;
@@ -542,7 +547,7 @@ a weakening. A missed deletion may be redundant; an untested, interrupted or
 unresolved deletion needs more evidence. Accepted execution alone gives no
 deletion credit. A proven identity skips deletion trials.
 
-Terminal and compact JSON give bounded previews and counts of omitted rows.
+Terminal and compact JSON give bounded previews and counts of omitted rows. The source locations and model identity message agree across formats.
 Use regular `-f json` for all typed values and completed trials. If
 `interruption` is present, inspect completed checks and pending work. An open
 review returns exit 4 when current validation passes. Current failures and

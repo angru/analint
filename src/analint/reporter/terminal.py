@@ -527,9 +527,7 @@ def _print_change_review(review: dict) -> None:
     if not review["open_reasons"]:
         console.print("  Loaded model identity established.")
         return
-    console.print(
-        "  [yellow]OPEN[/yellow] Review changed rules and checks, then missed or pending deletions."
-    )
+    console.print("  [yellow]OPEN[/yellow]")
     for item in compact["changes"]["examples"]:
         occurrence = item.get("after_index", item.get("before_index"))
         location = f"{item['id']} {item['component']}" + (
@@ -544,10 +542,23 @@ def _print_change_review(review: dict) -> None:
         )
     if compact["changes"]["omitted"]:
         console.print(f"    … {compact['changes']['omitted']} more changes in JSON.")
-    for section in ("unsupported", "source_edits", "new_diagnostics"):
+    if message := review.get("current_checks"):
+        console.print(f"  {escape(message)}")
+    if message := review["open_reasons"].get("source_edits"):
+        console.print(f"  {escape(message)}")
+        for location in review["source_locations"]:
+            console.print(f"    {escape(location)}")
+        if omitted := review["source_locations_omitted"]:
+            console.print(f"    … {omitted} more locations.")
+    for name in review.get("read_edits", []):
+        console.print(f"  Changed file read during review: {escape(name)}")
+    for section, label in (
+        ("unsupported", "Unverified inputs or behavior"),
+        ("new_diagnostics", "New diagnostics"),
+    ):
         group = compact[section]
         if group["count"]:
-            console.print(f"  {section.replace('_', ' ')}: {group['count']}")
+            console.print(f"  {label}: {group['count']}")
             for item in group["examples"]:
                 console.print(f"    {escape(item)}")
             if group["omitted"]:
@@ -570,9 +581,10 @@ def _print_change_review(review: dict) -> None:
         console.print(f"    {inventory['omitted']} other trials in JSON.")
     if reason := review["open_reasons"].get("pending"):
         console.print(f"  {escape(reason)}")
-    console.print(
-        "  Misses may be redundant. Detection tests deletion only. See change_review in -f json."
-    )
+    if "rule_deletions" in review:
+        console.print(
+            "  Misses may be redundant. Detection tests deletion only. See change_review in -f json."
+        )
 
 
 def _print_summary(result: ValidationResult, strict: bool = False) -> None:

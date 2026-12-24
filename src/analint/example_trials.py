@@ -249,14 +249,12 @@ def replay_example_trials(spec: Spec, result: ValidationResult, *, valid: bool) 
         timer.stage = "example_trials"
         timer.backend = "stock"
         timer.focus("example trials")
-        timer.poll()
     section["status"] = "running"
     for action in review_actions(spec, result.never_fired_scope["actions"]):
         examples = relevant_examples(spec, action)
         for part, index, path in _trial_occurrences(action):
             if timer is not None:
                 timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
-                timer.poll()
             trial = deletion_trial(action, part, index, path)
             outcome = example_outcome(spec, examples, trial)
             row = {

@@ -97,12 +97,18 @@ def test_supported_identity(tmp_path, edit, package):
             "approve = Action", "adult = Applicant.age >= 18\napprove = Action"
         ).replace("pre=[Applicant.age >= 18,", "pre=[adult,")
     path.write_text(source)
+    code = 4 if edit == "guard" else 0
     for flags in ((), ("--compact",)):
-        report = full(path, *flags, code=0)
-        assert report["verdict"] == "PASS" and not report["change_review"]["open_reasons"]
-        assert "rule_deletions" not in report["change_review"]
-    assert validate(path, base="HEAD", full=True).is_successful
-    assert "Loaded model identity established" in check(path, "--base", "HEAD", "--full")
+        report = full(path, *flags, code=code)
+        review = report["change_review"]
+        assert bool(review["open_reasons"]) == bool(code)
+        assert "rule_deletions" not in review
+        if code:
+            assert review["source_locations"]
+            assert "model did not change" in review["open_reasons"]["source_edits"]
+    assert validate(path, base="HEAD", full=True).is_successful is not bool(code)
+    terminal = check(path, "--base", "HEAD", "--full", code=code)
+    assert ("model did not change" if code else "Loaded model identity established") in terminal
 
 
 def test_package_contributors_and_initializer(tmp_path):
@@ -122,7 +128,7 @@ def test_package_contributors_and_initializer(tmp_path):
         .replace("approve = Action", "adult = Applicant.age >= 18\napprove = Action")
         .replace("pre=[Applicant.age >= 18,", "pre=[adult,")
     )
-    assert full(path, code=0)["verdict"] == "PASS"
+    assert full(path)["verdict"] == "INCONCLUSIVE"
     (path.parent / "__init__.py").write_text("external = 3\n")
     r = full(path)
     assert "review_book/__init__.py" in r["change_review"]["source_edits"]
@@ -390,7 +396,7 @@ spec = Spec(id="seats", name="Seats", actions=[open_desk], scenarios=[case])
     r = full(path)
     assert changes(r, "Scope:seats", "_refs")
     assert changes(r, "Scope:seats", "initially_present")
-    assert r["change_review"]["unsupported"]
+    assert not r["change_review"]["unsupported"]
 
 
 def test_enum_base_and_name_field(tmp_path):
@@ -1072,7 +1078,7 @@ def test_default_shared_deadline_and_longer_override(tmp_path):
     assert partial["scenarios"][0]["passed"]
     complete = full(path, "--deadline", "9")
     assert not complete.get("interruption")
-    assert complete["change_review"]["unsupported"]
+    assert complete["change_review"]["source_edits"]
 
 
 def test_metadata_observed_through_record_comparison_stays_open(tmp_path):
@@ -1089,7 +1095,7 @@ def test_metadata_observed_through_record_comparison_stays_open(tmp_path):
     path.write_text(source.replace('description="First"', 'description="Second"'))
     review = full(path)["change_review"]
     assert review["changes"] == []
-    assert review["unsupported"]
+    assert review["source_locations"]
 
 
 def test_git_root_is_itself_a_package(tmp_path):
@@ -1112,7 +1118,7 @@ def test_git_root_is_itself_a_package(tmp_path):
             "pre=[Applicant.age >= 18,", "pre=[adult,"
         )
     )
-    assert full(path, code=0)["verdict"] == "PASS"
+    assert full(path)["verdict"] == "INCONCLUSIVE"
     (root / "domain.py").write_text(
         "from analint import Entity\nclass Applicant(Entity):\n    age: int = 19\n    approved: bool = False\n"
     )
@@ -1138,7 +1144,7 @@ def test_probe_scope_follows_complete_loaded_deltas(tmp_path, opaque_class):
     path = baseline(tmp_path, source)
     path.write_text(source.replace("age >= 18", "age >= 16"))
     review = full(path)["change_review"]
-    assert review["open_reasons"] and review["unsupported"]
+    assert review["open_reasons"] and bool(review["unsupported"]) is opaque_class
     assert review["trial_scope"] == (
         "all_current_actions" if opaque_class else "loaded_action_changes"
     )
@@ -1146,3 +1152,754 @@ def test_probe_scope_follows_complete_loaded_deltas(tmp_path, opaque_class):
     assert {row["action_id"] for row in review["rule_deletions"]["rows"]} == set(
         review["affected_actions"]
     )
+
+
+@pytest.mark.parametrize("invalid", [False, True])
+def test_example_trials_skip_invalid_or_failed_baseline(tmp_path, invalid):
+    path = baseline(tmp_path)
+    if invalid:
+        source = MODEL.replace(
+            "Set(Applicant.approved, True)",
+            "Set(Applicant.approved, True), Set(Applicant.approved, False)",
+        )
+    else:
+        source = MODEL.replace("Applicant.approved == True", "Applicant.approved == False")
+    path.write_text(source)
+    review = full(path, code=1)["change_review"]
+    examples = review["example_trials"]
+    assert examples["status"] == "skipped" and examples["reason"]
+    assert examples["pending"] == examples["total"] == (4 if invalid else 3)
+    assert review["property_trials"]["status"] == "skipped"
+    assert review["rule_deletions"] == {"status": "incomplete", "rows": []}
+
+
+def test_example_trials_run_despite_failed_property(tmp_path):
+    source = MODEL.replace(
+        "from analint import Action,", "from analint import AlwaysHolds, Action,"
+    )
+    source = source.replace(
+        "spec = Spec(",
+        "safe = AlwaysHolds(Applicant.approved == True)\nspec = Spec(queries=[safe], ",
+    )
+    path = baseline(
+        tmp_path,
+        source.replace("Applicant.approved == True)\nspec", "Applicant.approved == False)\nspec"),
+    )
+    path.write_text(source)
+    report = full(path, code=1)
+    assert report["queries"][0]["status"] == "FAIL"
+    review = report["change_review"]
+    assert review["example_trials"]["status"] == "completed"
+    assert review["example_trials"]["pending"] == 0
+    properties = review["property_trials"]
+    assert properties["status"] == "skipped" and "FAIL" in properties["reason"]
+    assert properties["total"] == properties["pending"] == 2
+    assert properties["skip_code"] == "baseline_not_passed"
+    assert review["rule_deletions"]["status"] == "incomplete"
+    assert [(r["status"], r["property_status"]) for r in review["rule_deletions"]["rows"]] == [
+        ("unresolved", "skipped"),
+        ("unresolved", "skipped"),
+        ("detected", "not_needed"),
+    ]
+
+
+def test_property_trials_preserve_concrete_bindings_and_enabled(tmp_path, monkeypatch):
+    from analint.example_trials import deletion_trial
+    from analint.property_trials import property_outcome
+    from analint.validator import engine
+
+    source = """
+from analint import Action, AlwaysHolds, Enabled, Entity, Initial, Not, Param, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: bool = False
+family = Action(params=[Param("n", 1, 2)], pre=[Gate.eligible], effect=[Set(Gate.opened, True)])
+first = family.bind(n=1)
+check = AlwaysHolds(Not(Enabled(first)))
+spec = Spec(id="s", name="S", actions=[family], queries=[check],
+            initial=Initial(), explore_states=[Gate.opened == False])
+"""
+    path = baseline(tmp_path, source.replace("pre=[Gate.eligible]", "pre=[Gate.opened]"))
+    path.write_text(source)
+    spec = engine.prepare_model(path).spec
+    first, second = spec.actions
+    declarations = spec._declared_actions
+    pre, effect = first.pre, first.effect
+    validate_spec = engine.validate_spec
+    seen = []
+
+    def replay(model, **kwargs):
+        assert model is not spec
+        assert model.initial is spec.initial and model.explore_states is spec.explore_states
+        assert (
+            model.queries is spec.queries
+            and model.queries[0].predicate is spec.queries[0].predicate
+        )
+        assert not model.scenarios and not model.flows
+        assert sum(a is b for a, b in zip(model.actions, spec.actions, strict=True)) == 1
+        assert any(model._declared_actions[-1] is a for a in (first, second))
+        assert all(a is b for a, b in zip(model._declared_actions[:-1], declarations, strict=True))
+        assert kwargs == {"max_states": 5, "sliced": True, "fast": False}
+        seen.append(model.actions)
+        return validate_spec(model, **kwargs)
+
+    monkeypatch.setattr(engine, "validate_spec", replay)
+    for action in (first, second):
+        for part in ("pre", "effect"):
+            outcome = property_outcome(
+                spec, deletion_trial(action, part, 0), max_states=5, sliced=True, fast=False
+            )
+            assert outcome["status"] == "passed"
+    assert len(seen) == 4
+    assert spec._declared_actions is declarations
+    assert spec.actions[0] is first and spec.actions[1] is second
+    assert first.pre is pre and first.effect is effect
+    report = full(path, "--max-states", "5")
+    inventory = report["change_review"]["rule_deletions"]
+    assert inventory["status"] == "completed"
+    assert [(r["action_id"], r["component"], r["index"]) for r in inventory["rows"]] == [
+        ("family(n=1)", "pre", 0),
+        ("family(n=1)", "effect", 0),
+        ("family(n=2)", "pre", 0),
+        ("family(n=2)", "effect", 0),
+    ]
+    assert all(
+        (r["status"], r["property_status"]) == ("missed", "passed") for r in inventory["rows"]
+    )
+    assert report["queries"][0]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "json",
+        "helper",
+        "untracked",
+        "subprocess",
+        "environment",
+        "monkeypatch",
+        "rebind",
+        "self_read",
+    ],
+)
+def test_review_input_observation(tmp_path, monkeypatch, mode):
+    source = MODEL
+    files = {"unrelated.txt": "old"}
+    if mode in ("json", "helper", "untracked"):
+        files["data.json"] = '{"limit":18,"other":0}'
+        loader = 'import json\nfrom pathlib import Path\ndef read_limit():\n    return json.loads(Path("data.json").read_text())["limit"]\n'
+        if mode == "helper":
+            files["helper.py"] = loader
+            loader = "from helper import read_limit\n"
+        source = loader + MODEL.replace("age >= 18", "age >= read_limit()")
+    elif mode == "subprocess":
+        source = (
+            "import subprocess, sys\nsubprocess.run([sys.executable, '-c', 'pass'], check=True)\n"
+            + MODEL
+        )
+    elif mode == "environment":
+        source = "import os\nLIMIT = int(os.getenv('REVIEW_LIMIT', '18'))\n" + MODEL.replace(
+            "age >= 18", "age >= LIMIT"
+        )
+    elif mode == "monkeypatch":
+        source = (
+            MODEL
+            + "\nfrom analint.validator import rule_checker\nrule_checker.evaluate = lambda *a, **k: True\n"
+        )
+    elif mode == "rebind":
+        source = MODEL.replace(
+            "approve = Action(",
+            "def helper(description, **kwargs):\n    return Action(**kwargs)\napprove = helper(description='old', ",
+        )
+    else:
+        source = "from pathlib import Path\nraw = Path(__file__).read_text()\n" + MODEL
+    path = baseline(tmp_path, source, files=files)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    if mode == "untracked":
+        # An untracked current-only file is opened but does not influence the loaded model.
+        path.write_text(
+            source.replace(
+                'Path("data.json").read_text()',
+                '(Path("extra.txt").read_text() if Path("extra.txt").exists() else Path("data.json").read_text())',
+            )
+        )
+        # Commit the conditional read, then add an untracked input.
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-am",
+                "conditional read",
+                "--no-gpg-sign",
+            ],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        (tmp_path / "extra.txt").write_text(files["data.json"])
+    elif mode in ("json", "helper"):
+        (tmp_path / "data.json").write_text('{"limit":18,"other":1}')
+    elif mode == "rebind":
+        path.write_text(source.replace("description='old'", "description='new'"))
+    elif mode == "self_read":
+        path.write_text("# comment\n" + source)
+    report = full(path)
+    review = report["change_review"]
+    if mode in ("json", "helper", "untracked", "self_read"):
+        assert review["read_edits"] == [
+            {"untracked": "extra.txt", "self_read": "spec.py"}.get(mode, "data.json")
+        ]
+    elif mode == "rebind":
+        assert review["source_locations"]
+    else:
+        assert review["unsupported"]
+
+
+def test_unread_changed_file_does_not_block_identity(tmp_path, monkeypatch):
+    path = baseline(tmp_path, files={"notes.txt": "old"})
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "notes.txt").write_text("new")
+    (tmp_path / "untracked.txt").write_text("new")
+    path.write_text("# comment\n" + MODEL)
+    assert full(path, code=0)["change_review"]["read_edits"] == []
+
+
+def test_equal_loaded_model_changed_expression_has_locations(tmp_path):
+    source = "LIMIT = 17\n" + MODEL
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("Applicant.age >= 18", "Applicant.age >= LIMIT + 1"))
+    changed_line = next(
+        i for i, line in enumerate(path.read_text().splitlines(), 1) if "LIMIT + 1" in line
+    )
+    reports = [full(path, *flags)["change_review"] for flags in ((), ("--compact",))]
+    for review in reports:
+        assert review["source_locations"] == [f"spec.py:{changed_line}"]
+        assert "model did not change" in review["open_reasons"]["source_edits"]
+        assert "tomorrow" in review["open_reasons"]["source_edits"]
+        assert "rule_deletions" not in review
+    terminal = check(path, "--base", "HEAD", "--full", code=4)
+    assert f"spec.py:{changed_line}" in terminal and "model did not change" in terminal
+
+
+def ordinary_subprocess(path, *flags):
+    run = subprocess.run(
+        [sys.executable, "-c", "from analint.cli import app; app()", "check", str(path), *flags],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, (run.stdout, run.stderr)
+
+
+@pytest.mark.parametrize("mode", ["conditional", "function", "initializer"])
+def test_removed_guard_in_loaded_module(tmp_path, mode):
+    file = "__init__.py" if mode == "initializer" else "rules.py"
+    entry = {
+        "conditional": "if True:\n    from .rules import spec\n",
+        "function": "def load():\n    from .rules import spec\n    return spec\nspec = load()\n",
+        "initializer": '"""Approval model."""\n',
+    }[mode]
+    source = MODEL.replace("spec = Spec", "model = Spec") if mode == "initializer" else MODEL
+    path = baseline(tmp_path, entry, package=True, files={f"review_book/{file}": source})
+    contributor = path.with_name(file)
+    contributor.write_text(source.replace("Applicant.age >= 18, ", ""))
+    ordinary_subprocess(path, "--no-fast")
+    report = full(path)
+    (guard,) = changes(report, "Action:approve", "pre")
+    assert guard["change"] == "removed" and guard["before_index"] == 0
+    assert report["change_review"]["source_edits"] == [f"review_book/{file}"]
+
+
+def test_weakened_check_in_module_imported_by_function(tmp_path):
+    path = baseline(
+        tmp_path,
+        "def load():\n    from .rules import spec\n    return spec\nspec = load()\n",
+        package=True,
+        files={"review_book/rules.py": MODEL},
+    )
+    path.with_name("rules.py").write_text(MODEL.replace(", then=[Applicant.approved == True]", ""))
+    ordinary_subprocess(path, "--strict")
+    report = full(path, "--strict")
+    (row,) = changes(report, "scenarios:accept", "then")
+    assert row["change"] == "removed" and row["after"] is None
+    assert report["change_review"]["source_edits"] == ["review_book/rules.py"]
+
+
+@pytest.mark.parametrize("edit", ["unchanged", "formatting", "unrelated"])
+def test_conditionally_loaded_module_keeps_review_closed_without_semantic_edits(tmp_path, edit):
+    path = baseline(
+        tmp_path,
+        "try:\n    from .rules import spec\nexcept ImportError:\n    raise\n",
+        package=True,
+        files={"review_book/rules.py": MODEL, "review_book/unrelated.py": "unused = True\n"},
+    )
+    if edit == "formatting":
+        path.with_name("rules.py").write_text("# comment\n" + MODEL)
+    elif edit == "unrelated":
+        path.with_name("unrelated.py").write_text("unused = False\n")
+    assert not full(path, code=0)["change_review"]["open_reasons"]
+
+
+def test_loaded_bytecode_without_python_source_keeps_review_open(tmp_path):
+    path = baseline(
+        tmp_path, "from .rules import spec\n", package=True, files={"review_book/rules.py": MODEL}
+    )
+    rules = path.with_name("rules.py")
+    py_compile.compile(str(rules), cfile=str(rules.with_suffix(".pyc")), doraise=True)
+    rules.unlink()
+    ordinary_subprocess(path)
+    review = full(path)["change_review"]
+    assert any("review_book.rules" in reason for reason in review["unsupported"])
+
+
+def test_source_rewrites_itself(tmp_path):
+    source = (
+        'from pathlib import Path\npath = Path(__file__)\npath.write_text(path.read_text() + "\\n# self edit\\n")\n'
+        + MODEL
+    )
+    path = baseline(tmp_path, source)
+    review = full(path)["change_review"]
+    assert any(
+        "Source changed" in reason or "Project file written" in reason
+        for reason in review["unsupported"]
+    )
+
+
+def test_file_read_during_current_check(tmp_path, monkeypatch):
+    source = (
+        MODEL
+        + """
+from pathlib import Path
+from analint.validator import scenario_runner
+original = scenario_runner.evaluate
+def read_during_check(*args, **kwargs):
+    Path("fixture.txt").read_text()
+    return original(*args, **kwargs)
+scenario_runner.evaluate = read_during_check
+"""
+    )
+    path = baseline(tmp_path, source, files={"fixture.txt": "old"})
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "fixture.txt").write_text("new")
+    review = full(path)["change_review"]
+    assert review["read_edits"] == ["fixture.txt"]
+
+
+def test_property_trials_keep_equal_rules_by_binding_and_index(tmp_path):
+    source = """
+from analint import Action, AlwaysHolds, Entity, Param, Set, Spec
+class Gate(Entity):
+    eligible: bool = False
+    opened: int = 0
+n = Param("n", 1, 2)
+family = Action(params=[n], pre=[Gate.eligible], effect=[Set(Gate.opened, n)])
+duplicate = Action(pre=[Gate.eligible, Gate.eligible], effect=[Set(Gate.opened, 2)])
+safe = AlwaysHolds(Gate.opened != 1)
+spec = Spec(id="s", name="S", actions=[family, duplicate], queries=[safe])
+"""
+    path = baseline(tmp_path, source.replace("pre=[Gate.eligible", "pre=[Gate.opened == 2"))
+    path.write_text(source)
+    inventory = full(path)["change_review"]["rule_deletions"]
+    assert inventory["status"] == "completed"
+    rows = inventory["rows"]
+    assert [(r["action_id"], r["component"], r["index"], r["status"]) for r in rows] == [
+        ("duplicate", "pre", 0, "missed"),
+        ("duplicate", "pre", 1, "missed"),
+        ("duplicate", "effect", 0, "missed"),
+        ("family(n=1)", "pre", 0, "detected"),
+        ("family(n=1)", "effect", 0, "missed"),
+        ("family(n=2)", "pre", 0, "missed"),
+        ("family(n=2)", "effect", 0, "missed"),
+    ]
+    assert rows[3]["property_status"] == "detected"
+    assert rows[3]["rule"] == rows[0]["rule"] == rows[5]["rule"]
+
+
+def test_properties_check_nested_and_survivors(tmp_path):
+    source = COMPOUND_GUARD_MODEL.replace(
+        "spec = Spec",
+        "safe = AlwaysHolds(Implies(Gate.opened, Gate.a), given=[Gate(b=True)])\nspec = Spec",
+    ).replace("scenarios=[accepted, refused]", "scenarios=[accepted, refused], queries=[safe]")
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("pre=[Gate.a]", "pre=[Not(Not(And(Gate.b, Gate.a)))]"))
+    report = full(path)
+    assert report["queries"][0]["status"] == "PASS"
+    review = report["change_review"]
+    rows = review["rule_deletions"]["rows"]
+    assert [(r.get("path"), r["example_status"], r["property_status"]) for r in rows] == [
+        (None, "detected", "not_needed"),
+        ("expr.expr.exprs.0", "missed", "passed"),
+        ("expr.expr.exprs.1", "missed", "detected"),
+        (None, "detected", "not_needed"),
+    ]
+    assert rows[2]["first_failure"]["location"] == "query:safe"
+    assert review["property_trials"]["status"] == review["rule_deletions"]["status"] == "completed"
+
+
+def replay_loaded_examples(spec, result):
+    from analint.example_trials import prepare_example_trials, replay_example_trials
+    from analint.property_trials import finish_deletion_trials, record_property_baseline
+
+    ids = sorted(a.id for a in spec.actions)
+    result.never_fired_scope = {"actions": ids}
+    result.change_review = {
+        "open_reasons": {"changes": "Review changed rules."},
+        "example_trials": prepare_example_trials(spec, ids),
+        "property_trials": {"status": "not_run", "total": 0, "pending": 0},
+        "rule_deletions": {"status": "incomplete", "rows": []},
+    }
+    record_property_baseline(spec, result)
+    replay_example_trials(spec, result, valid=True)
+    finish_deletion_trials(result.change_review)
+    return result.change_review["rule_deletions"]["rows"]
+
+
+def test_example_trials_reuse_baseline_and_preserve_declarations(tmp_path, monkeypatch):
+    from analint.example_trials import first_failure
+    from analint.validator import engine
+
+    path = baseline(tmp_path)
+    prepared = engine.prepare_model(path)
+    spec = prepared.spec
+    action = spec.actions[0]
+    example = spec.scenarios[0]
+    pre, effect, given, then = action.pre, action.effect, example.given, example.then
+    baseline_runs, trial_runs = [], []
+    run_scenario = engine.run_scenario
+
+    def original(case, model, **kwargs):
+        baseline_runs.append(case.id)
+        return run_scenario(case, model, **kwargs)
+
+    def replay(model, examples, trial):
+        assert model is spec and trial.action is action and trial.variant is not action
+        assert examples == spec.scenarios
+        trial_runs.append(trial.id)
+        return first_failure(model, examples, trial)
+
+    monkeypatch.setattr(engine, "run_scenario", original)
+    monkeypatch.setattr("analint.example_trials.first_failure", replay)
+    result = engine._validate_prepared(prepared, fast=False)
+    rows = replay_loaded_examples(spec, result)
+    assert baseline_runs == ["accept", "refuse"]
+    assert trial_runs == ["approve.pre.0", "approve.pre.1", "approve.effect.0"]
+    assert [(r["component"], r["status"]) for r in rows] == [
+        ("pre", "missed"),
+        ("pre", "missed"),
+        ("effect", "detected"),
+    ]
+    assert action.pre is pre and action.effect is effect
+    assert example.given is given and example.then is then and example.action is action
+    assert not given[0].approved and spec.actions[0] is action
+    assert all(r.passed for r in result.scenario_results)
+
+
+def test_flow_trials_replace_every_use_and_keep_enabled_and_other_bindings(tmp_path, monkeypatch):
+    from analint import Assert, Refused
+    from analint.example_trials import run_flow
+    from analint.validator import engine
+
+    source = """
+from analint import Action, Add, Assert, Enabled, Entity, Field, Flow, Param, Refused, Spec
+class Counter(Entity):
+    value: int = Field(0, ge=0, le=3, saturate=True)
+advance = Action(params=[Param("n", 1, 2)], pre=[Counter.value < 3], effect=[Add(Counter.value, 1)])
+first = advance.bind(n=1)
+second = advance.bind(n=2)
+demo = Flow(given=[Counter()], steps=[Assert(Enabled(first)), first, first, Assert(Counter.value > 0)])
+mixed = Flow(given=[Counter(value=2)], steps=[second, Refused(first), Assert(Counter.value == 3)])
+indirect = Flow(given=[Counter()], steps=[Assert(Enabled(first))])
+spec = Spec(id="s", name="S", actions=[advance], flows=[demo, mixed, indirect])
+"""
+    path = baseline(tmp_path, source)
+    prepared = engine.prepare_model(path)
+    spec = prepared.spec
+    first, second = spec.actions
+    demo, mixed, _ = spec.flows
+    seen = []
+
+    def replay(flow, model):
+        assert model is spec
+        seen.append(flow.id)
+        if flow.id == "demo":
+            assert flow.steps[0] is demo.steps[0] and isinstance(flow.steps[0], Assert)
+            assert flow.steps[1] is flow.steps[2] and flow.steps[1] is not first
+            assert flow.steps[3] is demo.steps[3]
+        else:
+            assert flow.id == "mixed"
+            if flow.steps[0] is second:
+                assert isinstance(flow.steps[1], Refused) and flow.steps[1].action is not first
+            else:
+                assert flow.steps[1] is mixed.steps[1]
+        return run_flow(flow, model)
+
+    monkeypatch.setattr("analint.example_trials.run_flow", replay)
+    result = engine._validate_prepared(prepared, fast=False)
+    rows = replay_loaded_examples(spec, result)
+    assert [(r["status"], r.get("first_failure")) for r in rows] == [
+        ("detected", {"kind": "flow", "id": "mixed"}),
+        ("detected", {"kind": "flow", "id": "demo"}),
+        ("missed", None),
+        ("detected", {"kind": "flow", "id": "mixed"}),
+    ]
+    assert seen == ["demo", "mixed", "demo", "mixed", "mixed"]
+    assert demo.steps[1] is demo.steps[2] is first
+    assert mixed.steps[0] is second and mixed.steps[1].action is first
+    assert all(fr.passed for fr in result.flow_results)
+    assert demo.given[0].value == 0 and mixed.given[0].value == 2
+
+
+def test_current_loading_deadline_is_inconclusive(tmp_path):
+    path = baseline(tmp_path)
+    path.write_text("import time\ntime.sleep(10)\n" + MODEL)
+    report = full(path, "--deadline", "0.7")
+    assert report["interruption"]["limit"] == "deadline"
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert not report["scenarios"]
+
+
+def test_missing_loaded_source_is_named(tmp_path):
+    path = baseline(tmp_path, "from pathlib import Path\nPath(__file__).unlink()\n" + MODEL)
+    review = full(path)["change_review"]
+    assert any("spec.py" in reason for reason in review["unsupported"])
+
+
+def test_base_only_initializer_is_compared(tmp_path):
+    path = baseline(tmp_path, package=True, files={"review_book/__init__.py": "LIMIT = 3\n"})
+    path.with_name("__init__.py").unlink()
+    review = full(path)["change_review"]
+    assert "review_book/__init__.py:1" in review["source_locations"]
+
+
+def test_implicit_intermediate_initializer_with_repeated_and_cyclic_imports(tmp_path):
+    path = baseline(
+        tmp_path,
+        "from .outer.inner.leaf import value\n",
+        package=True,
+        files={
+            "review_book/outer/__init__.py": MODEL,
+            "review_book/outer/inner/__init__.py": "",
+            "review_book/outer/inner/leaf.py": "from . import sibling\nvalue = 1\n",
+            "review_book/outer/inner/sibling.py": "from . import leaf\n",
+        },
+    )
+    initializer = path.parent / "outer/__init__.py"
+    initializer.write_text("# comment\n" + MODEL)
+    assert full(path, code=0)["verdict"] == "PASS"
+    initializer.write_text(MODEL.replace("Applicant.age >= 18, ", ""))
+    report = full(path)
+    assert changes(report, "Action:approve", "pre")[0]["change"] == "removed"
+    assert report["change_review"]["source_edits"] == ["review_book/outer/__init__.py"]
+
+
+def test_nested_deletions_keep_shared_guards_and_other_bindings_intact(tmp_path):
+    from analint.example_trials import deletion_trial
+    from analint.validator.engine import prepare_model
+
+    source = """
+from analint import Action, And, Entity, Implies, Not, Or, Param, Spec
+class Gate(Entity):
+    a: bool = False
+    b: bool = False
+a = Gate.a == True
+b = Gate.b == True
+shared = Not(Implies(Or(a, a), And(b, a, b)))
+other = Action(pre=[shared])
+family = Action(params=[Param("n", 1, 2)], pre=[And(shared), a])
+spec = Spec(id="s", name="S", actions=[family, other])
+"""
+    spec = prepare_model(baseline(tmp_path, source)).spec
+    first, second, other = spec.actions
+    originals = [action.pre for action in spec.actions]
+    trial = deletion_trial(first, "pre", 0, "exprs.0.expr.right.exprs.1")
+    original = first.pre[0].exprs[0].expr
+    edited = trial.variant.pre[0].exprs[0].expr
+    assert trial.variant is not first and trial.variant.pre[1] is first.pre[1]
+    assert edited is not original and edited.left is original.left
+    assert len(edited.right.exprs) == 2
+    assert edited.right.exprs[0] is original.right.exprs[0]
+    assert edited.right.exprs[1] is original.right.exprs[2]
+    assert len(first.pre[0].exprs[0].expr.right.exprs) == 3
+    assert len(other.pre[0].expr.right.exprs) == 3
+    assert len(second.pre[0].exprs[0].expr.right.exprs) == 3
+    assert all(action.pre is pre for action, pre in zip(spec.actions, originals, strict=True))
+
+
+@pytest.mark.parametrize("detected_by", [None, "flow", "property"])
+def test_conditional_fee_branch_review(tmp_path, detected_by):
+    source = """
+from analint import Action, Assert, Entity, Flow, If, Reachable, Scenario, Set, Spec
+class Account(Entity):
+    vip: bool = False
+    fee: int = 0
+charge = Action(effect=[Set(Account.fee, If(Account.vip, 1, 5))])
+vip = Scenario(action=charge, given=[Account(vip=True)], then=[Account.fee == 1])
+spec = Spec(id="fees", name="Fees", actions=[charge], scenarios=[vip])
+"""
+    path = baseline(tmp_path, source.replace("If(Account.vip, 1, 5)", "1"))
+    if detected_by == "flow":
+        source = source.replace(
+            "spec = Spec",
+            "regular = Flow(given=[Account()], steps=[charge, Assert(Account.fee == 5)])\nspec = Spec",
+        ).replace("scenarios=[vip])", "scenarios=[vip], flows=[regular])")
+    elif detected_by == "property":
+        source = source.replace(
+            "spec = Spec", "regular = Reachable(Account.fee == 5)\nspec = Spec"
+        ).replace("scenarios=[vip])", "scenarios=[vip], queries=[regular])")
+    path.write_text(source)
+    review = full(path)["change_review"]
+    assert review["example_trials"]["total"] == 3 and review["example_trials"]["pending"] == 0
+    whole, then, otherwise = review["rule_deletions"]["rows"]
+    assert [(r["index"], r.get("path"), r["status"]) for r in (whole, then)] == [
+        (0, None, "detected"),
+        (0, "value.then_value", "detected"),
+    ]
+    assert all(r["first_failure"] == {"kind": "scenario", "id": "vip"} for r in (whole, then))
+    assert otherwise["path"] == "value.else_value" and otherwise["index"] == 0
+    assert otherwise["rule"] == "Replace 5 with 1"
+    assert review["rule_deletions"]["status"] == "completed"
+    assert review["property_trials"]["total"] == (0 if detected_by == "flow" else 1)
+    if detected_by == "flow":
+        assert otherwise["example_status"] == otherwise["status"] == "detected"
+        assert otherwise["first_failure"] == {"kind": "flow", "id": "regular"}
+    elif detected_by == "property":
+        assert otherwise["example_status"] == "missed"
+        assert otherwise["property_status"] == otherwise["status"] == "detected"
+        assert otherwise["first_failure"]["location"] == "query:regular"
+        assert otherwise["first_failure"]["code"] == "query.not_reachable"
+    else:
+        assert otherwise["example_status"] == otherwise["status"] == "missed"
+        assert otherwise["property_status"] == "no_obligations"
+    compact = full(path, "--compact")["change_review"]["rule_deletions"]
+    assert compact["counts"]["detected"] == (2 if detected_by is None else 3)
+
+
+def test_native_database_input_cannot_establish_identity(tmp_path, monkeypatch):
+    import sqlite3
+
+    with sqlite3.connect(tmp_path / "data.db") as connection:
+        connection.execute("CREATE TABLE limits (value INTEGER, unused INTEGER)")
+        connection.execute("INSERT INTO limits VALUES (18, 0)")
+    source = (
+        'import sqlite3\nwith sqlite3.connect("data.db") as db:\n    LIMIT = db.execute("SELECT value FROM limits").fetchone()[0]\n'
+        + MODEL.replace("age >= 18", "age >= LIMIT")
+    )
+    path = baseline(tmp_path, source)
+    monkeypatch.chdir(tmp_path)
+    with sqlite3.connect(tmp_path / "data.db") as connection:
+        connection.execute("UPDATE limits SET unused=1")
+    review = full(path)["change_review"]
+    assert not review["changes"]
+    assert any(
+        "Cannot track all file reads" in reason and "data.db" in reason
+        for reason in review["unsupported"]
+    )
+
+
+def test_import_only_reversal_without_action_or_declaration_deltas(tmp_path):
+    source = MODEL.replace(
+        "from analint import Action,", "from analint import Unreachable as Check, Action,"
+    ).replace(
+        "spec = Spec(",
+        "goal = Check(Applicant.approved == True, given=[Applicant(age=18)])\nspec = Spec(queries=[goal], ",
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("Unreachable as Check", "Reachable as Check"))
+    check(path, "--base", "HEAD")
+    report = full(path)
+    (row,) = changes(report, "queries:goal", "type")
+    assert row["before"].endswith(":Unreachable") and row["after"].endswith(":Reachable")
+    assert not any(row["id"].startswith("Action:") for row in report["change_review"]["changes"])
+    assert report["queries"][0]["status"] == "PASS"
+
+
+def test_removed_check_and_membership_are_retained(tmp_path):
+    source = MODEL.replace(
+        "from analint import Action,", "from analint import Reachable, Action,"
+    ).replace(
+        "spec = Spec(", "goal = Reachable(Applicant.approved == True)\nspec = Spec(queries=[goal], "
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(MODEL)
+    review = full(path)["change_review"]
+    assert any(
+        r["id"] == "queries:goal" and r["change"] == "removed" and r["component"] == "declaration"
+        for r in review["changes"]
+    )
+    assert any(
+        r["id"] == "spec" and r["component"] == "queries" and r["change"] == "removed"
+        for r in review["changes"]
+    )
+
+
+def test_new_action_that_fires_keeps_registration_review_open(tmp_path):
+    source = MODEL.replace(
+        "from analint import Action,", "from analint import Reachable, Action,"
+    ).replace(
+        "spec = Spec(",
+        "permit = Action(effect=[Set(Applicant.age, 18)])\ngoal = Reachable(Applicant.approved == True)\nspec = Spec(queries=[goal], ",
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("actions=[approve]", "actions=[approve, permit]"))
+    check(path)
+    report = full(path)
+    assert any(
+        r["id"] == "Action:permit" and r["change"] == "added"
+        for r in report["change_review"]["changes"]
+    )
+    assert report["queries"][0]["status"] == "PASS"
+    assert all("permit" not in ids for ids in report["queries"][0].get("never_fired", {}).values())
+
+
+def test_full_review_keeps_bound_and_terminal_changes_open(tmp_path):
+    source = """
+from analint import Action, Entity, Field, Lifecycle, Reachable, Scenario, Set, Spec
+class Ticket(Entity):
+    status: str = Lifecycle("open", {"open": ["closed"]}, ["closed"])
+    attempts: int = Field(0, ge=0, le=1)
+    approved: bool = False
+close = Action(pre=[Ticket.status == "open"], effect=[Set(Ticket.status, "closed")])
+approve = Action(pre=[Ticket.approved == False], effect=[Set(Ticket.approved, True)])
+example = Scenario(action=approve, given=[Ticket()], then=[Ticket.approved == True])
+goal = Reachable(Ticket.approved == True)
+spec = Spec(id="ticket", name="Ticket", actions=[close, approve], scenarios=[example], queries=[goal])
+"""
+    path = baseline(tmp_path, source)
+    path.write_text(
+        source.replace('}, ["closed"])', "}, [])")
+        .replace("le=1", "le=2")
+        .replace("pre=[Ticket.approved == False], ", "")
+    )
+    check(path)
+    check(path, "--base", "HEAD")
+    report = full(path)
+    assert changes(report, "Action:approve", "pre")[0]["change"] == "removed"
+    (terminal,) = changes(report, "lifecycles:Ticket.status", "terminal")
+    assert terminal["before"] == ["str", "closed"] and terminal["after"] is None
+    assert any(
+        r.get("field") == "attempts" and r.get("field_component") == "spec"
+        for r in changes(report, "class:spec.py:Ticket", "fields")
+    )
+    assert full(path, "--compact")["verdict"] == "INCONCLUSIVE"
+
+
+def test_module_first_imported_during_check_is_a_read_file(tmp_path):
+    source = (
+        MODEL
+        + """
+from analint.validator import scenario_runner
+original = scenario_runner.evaluate
+def read_during_check(*args, **kwargs):
+    from late import value
+    return original(*args, **kwargs)
+scenario_runner.evaluate = read_during_check
+"""
+    )
+    path = baseline(tmp_path, source, files={"late.py": "value = 18\n"})
+    path.with_name("late.py").write_text("# comment\nvalue = 18\n")
+    review = full(path)["change_review"]
+    assert review["read_edits"] == ["late.py"]

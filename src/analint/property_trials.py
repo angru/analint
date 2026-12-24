@@ -128,8 +128,6 @@ def property_outcome(
 
 def record_property_outcome(row: dict, outcome: dict) -> None:
     status = outcome.pop("status")
-    if "reason" in row:
-        outcome.setdefault("reason", None)
     row.update(property_status=status, **outcome)
     row["status"] = trial_status(row)
 
@@ -157,7 +155,6 @@ def replay_property_trials(
         timer.stage = "property_trials"
         timer.backend = "auto" if fast else "stock"
         timer.focus("property trials")
-        timer.poll()
     section["status"] = "running"
     actions = {a.id: a for a in spec.actions}
     for row in survivors:
@@ -166,7 +163,6 @@ def replay_property_trials(
             timer.focus(
                 f"action:{deletion_id(row['action_id'], row['component'], row['index'], path)}"
             )
-            timer.poll()
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
         record_property_outcome(row, outcome)

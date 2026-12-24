@@ -55,8 +55,6 @@ def _action_paths(
     keys: list[str],
     spec: Spec,
     modules: list[ModuleType],
-    *,
-    direct_only: bool = False,
 ) -> tuple[list[_ActionPath], dict[str, _ActionPath]]:
     """One path per declaration, also indexed by concrete registered action ID."""
     declared = {id(action): action for action in spec._declared_actions}
@@ -75,7 +73,7 @@ def _action_paths(
                 continue
             if id(value) in declared:
                 bindings[binding] = [declared[id(value)]]
-            elif not direct_only and type(value) in (dict, list, tuple):
+            elif type(value) in (dict, list, tuple):
                 members = value.values() if type(value) is dict else value
                 groups[binding] = [a for a in members if id(a) in declared]
 
@@ -87,10 +85,9 @@ def _action_paths(
 
     # Reverse the read graph once. An alias cannot register a second action.
     users = defaultdict(list)
-    if not direct_only:
-        for name in sorted(definitions):
-            for dependency in definitions[name].reads:
-                users[dependency].append(name)
+    for name in sorted(definitions):
+        for dependency in definitions[name].reads:
+            users[dependency].append(name)
     pending = deque(keys)
     via = {key: key for key in keys}
     found: dict[int, _ActionPath] = {}

@@ -11,18 +11,12 @@ from typing import Any
 from analint.models.enabled import _Enabled
 from analint.models.root import Spec, model_nodes
 from analint.reporter.base import ValidationResult
+from analint.review_loader import Observation
 from analint.review_snapshot import encoded
 
 
 def row(kind: str, key: str, part: str, before: Any, after: Any, **indices: Any) -> dict:
-    return {
-        "change": kind,
-        "id": key,
-        "component": part,
-        "before": before,
-        "after": after,
-        **indices,
-    }
+    return dict(change=kind, id=key, component=part, before=before, after=after, **indices)
 
 
 def _field_changes(key: str, old: list, new: list) -> list[dict]:
@@ -37,47 +31,19 @@ def _field_changes(key: str, old: list, new: list) -> list[dict]:
         if a is None or b is None:
             rows.append(row("removed" if b is None else "added", key, "fields", a, b, field=name))
         elif len(a) == len(b) == 3:
-            for component, x, y in zip(
-                ("annotation", "resolved_type", "descriptor"), a, b, strict=True
-            ):
-                if x != y:
-                    if component == "descriptor":
-                        for attribute in sorted(x.keys() | y.keys()):
-                            if x.get(attribute) != y.get(attribute):
-                                rows.append(
-                                    row(
-                                        "changed",
-                                        key,
-                                        "fields",
-                                        x.get(attribute),
-                                        y.get(attribute),
-                                        field=name,
-                                        field_component=attribute,
-                                    )
-                                )
-                    else:
-                        rows.append(
-                            row(
-                                "changed",
-                                key,
-                                "fields",
-                                x,
-                                y,
-                                field=name,
-                                field_component=component,
-                            )
-                        )
-        else:
-            rows.append(
-                row(
-                    "changed",
-                    key,
-                    "fields",
-                    a[0] if len(a) == 1 else a,
-                    b[0] if len(b) == 1 else b,
-                    field=name,
-                )
+            components = [("annotation", a[0], b[0]), ("resolved_type", a[1], b[1])]
+            components.extend(
+                (attr, a[2].get(attr), b[2].get(attr)) for attr in sorted(a[2].keys() | b[2].keys())
             )
+            for component, x, y in components:
+                if x != y:
+                    rows.append(
+                        row("changed", key, "fields", x, y, field=name, field_component=component)
+                    )
+        else:
+            old_value = a[0] if len(a) == 1 else a
+            new_value = b[0] if len(b) == 1 else b
+            rows.append(row("changed", key, "fields", old_value, new_value, field=name))
     if set(before) == set(after) and list(before) != list(after):
         rows.append(row("changed", key, "field_order", list(before), list(after)))
     return rows
@@ -88,15 +54,8 @@ def changes(before: dict, after: dict) -> list[dict]:
     rows = []
     for key in sorted(old.keys() | new.keys()):
         if key not in old or key not in new:
-            rows.append(
-                row(
-                    "removed" if key in old else "added",
-                    key,
-                    "declaration",
-                    old.get(key),
-                    new.get(key),
-                )
-            )
+            kind = "removed" if key in old else "added"
+            rows.append(row(kind, key, "declaration", old.get(key), new.get(key)))
             continue
         for part in sorted(old[key].keys() | new[key].keys()):
             a, b = old[key].get(part), new[key].get(part)
@@ -107,39 +66,20 @@ def changes(before: dict, after: dict) -> list[dict]:
                 continue
             if isinstance(a, list) and isinstance(b, list) and a[:1] == b[:1] == ["list"]:
                 if len(a[1]) == len(b[1]):
-                    # Keep stable positions when duplicates mask a changed rule.
-                    for index, (old_value, new_value) in enumerate(zip(a[1], b[1], strict=True)):
-                        if old_value != new_value:
-                            rows.append(
-                                row(
-                                    "changed",
-                                    key,
-                                    part,
-                                    old_value,
-                                    new_value,
-                                    before_index=index,
-                                    after_index=index,
-                                )
-                            )
-                    continue
-                match = SequenceMatcher(
-                    None, list(map(encoded, a[1])), list(map(encoded, b[1])), autojunk=False
-                )
-                for op, i, j, k, end in match.get_opcodes():
+                    # Preserve occurrence indices even when rules are repeated.
+                    opcodes = [("replace", 0, len(a[1]), 0, len(b[1]))]
+                else:
+                    opcodes = SequenceMatcher(
+                        None, list(map(encoded, a[1])), list(map(encoded, b[1])), autojunk=False
+                    ).get_opcodes()
+                for op, i, j, k, end in opcodes:
                     if op == "equal":
                         continue
                     for x, y in zip(range(i, j), range(k, end), strict=False):
-                        rows.append(
-                            row(
-                                "changed",
-                                key,
-                                part,
-                                a[1][x],
-                                b[1][y],
-                                before_index=x,
-                                after_index=y,
-                            )
-                        )
+                        if a[1][x] == b[1][y]:
+                            continue
+                        indices = {"before_index": x, "after_index": y}
+                        rows.append(row("changed", key, part, a[1][x], b[1][y], **indices))
                     paired = min(j - i, end - k)
                     for x in range(i + paired, j):
                         rows.append(row("removed", key, part, a[1][x], None, before_index=x))
@@ -162,35 +102,47 @@ def changes(before: dict, after: dict) -> list[dict]:
 def compare(before: dict, after: dict, commit: str) -> dict:
     rows = changes(before, after)
     unsupported = sorted(
-        set(
-            before["unsupported"]
-            + after["unsupported"]
-            + before["source_reasons"]
-            + after["source_reasons"]
-        )
+        set(before["unsupported"] + after["unsupported"])
+        | set(before["source_reasons"] + after["source_reasons"])
     )
-    source_edits = sorted(
-        name
-        for name in before["syntax"].keys() | after["syntax"].keys()
-        if before["syntax"].get(name) != after["syntax"].get(name)
+    from analint.review_source import changed_lines
+
+    phase_changes = before["loading_sources"] ^ after["loading_sources"]
+    locations = {}
+    for name in sorted(before["syntax"].keys() | after["syntax"].keys() | phase_changes):
+        lines = changed_lines(before["syntax"].get(name), after["syntax"].get(name))
+        if lines or name in phase_changes:
+            locations[name] = lines or [1]
+    places = [f"{name}:{line}" for name, lines in locations.items() for line in lines]
+    read_edits = sorted(
+        name for name, digest in before["reads"].items() if after["reads"].get(name) != digest
     )
-    # Unloaded/orphan diagnostics are model evidence; line shifts and display
-    # metadata can change other diagnostics without changing the model.
     warnings = set(map(tuple, after["warnings"])) - set(map(tuple, before["warnings"]))
+    if "diagnostics" in before:
+        warnings.update(set(after["diagnostics"]) - set(before["diagnostics"]))
     reasons = {}
     if rows:
         reasons["changes"] = "Review changed rules and checks."
     if unsupported:
         reasons["unsupported"] = "Loaded identity or source independence is unverified."
-    if source_edits:
-        reasons["source_edits"] = "Review source edits for independence of the checks."
+    if locations:
+        reasons["source_edits"] = (
+            "The loaded model did not change. Review these lines because different code can produce different values tomorrow."
+            if not rows and not (before["unsupported"] or after["unsupported"])
+            else "Review changed source lines."
+        )
+    if read_edits:
+        reasons["read_edits"] = "Review changed files read during loading or checking."
     if warnings:
         reasons["new_diagnostics"] = "Review new model preparation diagnostics."
     return {
         "base": commit,
         "changes": rows,
         "unsupported": unsupported,
-        "source_edits": source_edits,
+        "source_edits": list(locations),
+        "source_locations": places[:20],
+        "source_locations_omitted": max(0, len(places) - 20),
+        "read_edits": read_edits,
         "new_diagnostics": sorted(warnings),
         "open_reasons": reasons,
     }
@@ -245,19 +197,7 @@ def preview(value: Any, limit: int = 170) -> str:
 
 
 def compact_review(review: dict) -> dict:
-    result = {
-        key: value
-        for key, value in review.items()
-        if key
-        not in (
-            "changes",
-            "unsupported",
-            "source_edits",
-            "new_diagnostics",
-            "rule_deletions",
-            "affected_actions",
-        )
-    }
+    result = dict(review)
     for section in ("changes", "unsupported", "source_edits", "new_diagnostics"):
         values = review.get(section, [])
         if section == "changes":
@@ -294,19 +234,7 @@ def compact_review(review: dict) -> dict:
             brief = {
                 key: value[:170] if isinstance(value, str) else value
                 for key, value in item.items()
-                if key
-                in (
-                    "action_id",
-                    "component",
-                    "index",
-                    "path",
-                    "status",
-                    "example_status",
-                    "property_status",
-                    "rule",
-                    "reason",
-                    "edited_check",
-                )
+                if key != "first_failure"
             }
             if failure := item.get("first_failure"):
                 brief["first_failure"] = {
@@ -320,16 +248,9 @@ def compact_review(review: dict) -> dict:
         # A small sample of detections identifies the first failing check,
         # while the full inventory stays in regular JSON.
         detected = [deletion_preview(item) for item in rows if item["status"] == "detected"][:2]
-        counts["interrupted"] += (
-            review["example_trials"]["pending"]
-            if review["example_trials"]["status"] == "interrupted"
-            else 0
-        )
-        counts["untested"] += (
-            review["example_trials"]["pending"]
-            if review["example_trials"]["status"] != "interrupted"
-            else 0
-        )
+        stage = review["example_trials"]
+        pending_status = "interrupted" if stage["status"] == "interrupted" else "untested"
+        counts[pending_status] += stage["pending"]
         result["rule_deletions"] = {
             "status": inventory["status"],
             "counts": dict(counts),
@@ -354,7 +275,7 @@ def include_action_dependents(spec: Spec, affected: set[str]) -> None:
         affected.update(dependents)
 
 
-def review_current(payload: dict) -> ValidationResult:
+def review_current(payload: dict, observation: Observation) -> ValidationResult:
     from time import monotonic
 
     from analint.example_trials import prepare_example_trials, replay_example_trials
@@ -363,7 +284,12 @@ def review_current(payload: dict) -> ValidationResult:
         record_property_baseline,
         replay_property_trials,
     )
-    from analint.review_loader import describe_prepared, historical_snapshot, revision
+    from analint.review_loader import (
+        describe_prepared,
+        diagnostics,
+        historical_snapshot,
+        revision,
+    )
     from analint.validator.engine import _validate_prepared, prepare_model
     from analint.validator.run_budget import current_budget, run_bounded
     from analint.validator.selection import SelectionError, select_checks
@@ -372,7 +298,9 @@ def review_current(payload: dict) -> ValidationResult:
         timer = current_budget.get()
         assert timer is not None
         path = payload["entry"]
+        observation.active = True
         prepared = prepare_model(payload["path"])
+        observation.active = False
         timer.result.structural_findings = prepared.structural_findings
         timer.result.load_errors = [str(error) for error in prepared.load_errors]
         if prepared.spec is not None:
@@ -399,8 +327,16 @@ def review_current(payload: dict) -> ValidationResult:
         timer.stage = "snapshot"
         timer.focus("current model snapshot")
         after = describe_prepared(prepared, root, path)
+        observation.active = True
         result = _validate_prepared(prepared, **options)
+        observation.active = False
+        from analint.review_loader import describe_sources
+
+        after.update(describe_sources(prepared, root, observation))
+        observation.finish(after, root)
+        after["diagnostics"] = diagnostics(result, root)
         timer.result = result
+        current_passed = result.is_successful
         result.change_review = {
             "base": commit,
             "open_reasons": {"pending": "Historical comparison unfinished."},
@@ -410,17 +346,30 @@ def review_current(payload: dict) -> ValidationResult:
         checkpoint(Path(payload["directory"]), result)
         timer.stage, timer.backend = "history", None
         timer.focus("historical model")
-        before = historical_snapshot(root, entry, commit, Path(payload["directory"]), timer.until)
+        before = historical_snapshot(
+            root,
+            entry,
+            commit,
+            Path(payload["directory"]),
+            timer.until,
+            after,
+            options if current_passed and not after["source_reasons"] else None,
+        )
+        observation.reasons.update(after["source_reasons"])
+        after.update(describe_sources(prepared, root, observation))
+        observation.finish(after, root, set(before["reads"]))
         timer.stage = "comparison"
         timer.focus("loaded comparison")
         report = compare(before, after, commit)
         result.change_review = report
         if not report["open_reasons"]:
             return result
+        if report["changes"] and current_passed:
+            report["current_checks"] = "No current check failed because of these changes."
+        if not report["changes"] and not before["unsupported"] and not after["unsupported"]:
+            return result
         spec = prepared.spec
-        # A complete loaded comparison can identify action-only deltas even
-        # when source independence is open. Other loaded changes, unknown
-        # values or source-only edits require a wider current probe scope.
+        # Only complete action-only deltas can narrow the current probe scope.
         action_rows = [r for r in report["changes"] if r["id"].startswith("Action:")]
         affected = {r["id"].split(":", 1)[1] for r in action_rows}
         if (

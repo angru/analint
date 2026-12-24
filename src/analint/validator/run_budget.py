@@ -25,16 +25,13 @@ class _Expired(BaseException):
 
 
 class RunBudget:
-    def __init__(
-        self, seconds: float | None, coverage: float | None, *, use_timer: bool = True
-    ) -> None:
+    def __init__(self, seconds: float | None, coverage: float | None) -> None:
         self.started = monotonic()
         self.end = self.started + seconds if seconds is not None else math.inf
         self.remaining = coverage
         self.expired = False
         self.covering = False
         self.until = self.end
-        self.use_timer = use_timer
         self.result = ValidationResult("__partial__", "loading model")
         self.selection: Selection | None = None
         self.location = "model preparation"
@@ -57,9 +54,6 @@ class RunBudget:
 
     def _arm(self, until: float) -> None:
         self.until = until
-        if not self.use_timer:
-            self.poll()
-            return
         if until == math.inf:
             signal.setitimer(signal.ITIMER_REAL, 0)
         else:
@@ -167,7 +161,7 @@ def isolated_budget() -> Generator[None]:
     outer.poll()
     # No separate coverage allowance or alarm: the enclosing run owns the
     # timer. Cooperative backend deadlines still use the same absolute limit.
-    nested = RunBudget(None, None, use_timer=False)
+    nested = RunBudget(None, None)
     nested.end = nested.until = outer.until
     token = current_budget.set(nested)
     try:
@@ -193,10 +187,9 @@ def run_bounded(
     for value in (seconds, coverage):
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise SelectionError("time limits must be finite positive seconds")
-    use_timer = hasattr(signal, "setitimer") and current_thread() is main_thread()
-    if not use_timer:
+    if not hasattr(signal, "setitimer") or current_thread() is not main_thread():
         raise SelectionError("check time limits require a POSIX main thread")
-    elif signal.getitimer(signal.ITIMER_REAL)[0]:
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
         raise SelectionError("another real-time interval timer is already active")
 
     def expire(*_: object) -> None:
@@ -206,20 +199,18 @@ def run_bounded(
         signal.setitimer(signal.ITIMER_REAL, 0.1)
         raise _Expired
 
-    budget = RunBudget(seconds, coverage, use_timer=use_timer)
+    budget = RunBudget(seconds, coverage)
     token = current_budget.set(budget)
-    previous = signal.signal(signal.SIGALRM, expire) if use_timer else None
+    previous = signal.signal(signal.SIGALRM, expire)
     try:
         budget._arm(budget.end)
         result = check()
         budget.poll()
         return result
     except _Expired:
-        if use_timer:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         return budget.partial()
     finally:
-        if use_timer:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
         current_budget.reset(token)

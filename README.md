@@ -712,7 +712,11 @@ a five-second default deadline across loading, Git comparison, validation
 and all review trials. Override it with `--deadline SECONDS`.
 Full review executes trusted historical Python in a separate process that does
 not sandbox side effects. PASS requires completed passing current validation
-and established loaded model and source identity. See the [supported edits and limits](docs/cli.md#full-change-review).
+and equal supported loaded models, no new diagnostics, and identical loaded
+project syntax aside from comments, formatting and verified display metadata.
+Changed read files or unverified inputs keep review open. Equal models with
+other syntax edits return INCONCLUSIVE with file and line locations. See the
+[full change review reference](docs/cli.md#full-change-review).
 The coverage allowance is shared across
 sliced action checks, including nested fallback calls. Reporting and process
 shutdown take additional time. A partial report includes `interruption` with

@@ -99,7 +99,7 @@ failure already takes precedence.
 Full review executes trusted historical Python in a separate process. Process
 separation does not sandbox side effects. Use only a revision you trust.
 Follow `change_review.open_reasons` to removed and changed rules, checks and
-loaded registrations in `changes`. Inspect `unsupported`, `source_edits`
+loaded registrations in `changes`. Inspect `unsupported`, `source_locations`, `read_edits`
 and `new_diagnostics` for uncertainty beyond the loaded comparison.
 
 Read `rule_deletions.rows` for missed, untested, interrupted and unresolved
@@ -108,9 +108,13 @@ authorize a weakening or establish that the same check distinguishes the old
 value. Exercise independent boundary examples for each changed path. Firing
 notes remain diagnostic; a firing gives no deletion credit.
 
-Full review returns PASS only on completed passing current validation and
-established identity of the supported declarative model and its contributing
-sources. New checks, changed rule values and opaque sources keep review open.
+Full review returns PASS when current validation completes and passes, supported
+loaded models agree, no diagnostics are new, and all loaded project modules have
+identical syntax apart from formatting, comments and verified display metadata.
+Unchanged helpers and generated declarations can pass. Changed read files and
+unverified inputs keep review open. Equal loaded values with changed code return
+INCONCLUSIVE with bounded file and line locations. New checks and changed rules
+always require review, even if no current check failed.
 Current failures, including warnings under `--strict`, take precedence.
 See the [full change review reference](cli.md#full-change-review).
 

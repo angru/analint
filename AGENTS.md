@@ -652,17 +652,22 @@ fresh interpreter, using the same Analint and entry loader as the current
 model. Process separation does not sandbox side effects. History remains static
 for impact, refs and ordinary `--base`. Keep review machinery lazy.
 
-Full PASS requires passing completed unfiltered current validation, a supported
-typed snapshot identity and independently verified contributing source syntax.
-See `review_snapshot.py`, `review_source.py`, `review_loader.py` and
-`full_review.py`. Unknown values, origins, opaque execution and unexplained
-edits keep review open. Normalize only audited display metadata, formatting,
-comments and fresh single-use guard names in the supported source subset.
+Full PASS requires completed passing unfiltered current validation, identical
+supported typed snapshots, no new diagnostics and the same loaded project
+modules with equal syntax trees. See `review_snapshot.py`, `review_source.py`,
+`review_loader.py` and `full_review.py`. Normalize only comments, formatting and
+literal display metadata at verified constructor calls when display values are
+unobserved by the project. Compare files read by either worker while loading or
+checking, including untracked files. Modules first imported during checking count
+as read files. Unverified origins, unsupported records,
+changed read files and unobservable inputs keep review open. Equal loaded values
+with other syntax changes remain INCONCLUSIVE with bounded file/line evidence.
 Loaded additions, removals and changed values remain open even if probes detect
 every deletion. Preserve ordinary warnings and failure precedence.
 
-For differences, report changed/removed rules and checks before additions.
-Use independent current pre/effect deletion trials from `example_trials.py`
+For loaded differences, report changed/removed rules and checks before additions.
+Report when no current check failed. For equal supported models with unexplained
+source edits, report the changed locations without deletion trials. Use independent current pre/effect deletion trials from `example_trials.py`
 and `property_trials.py`, including unchanged siblings and concrete bindings.
 Run examples first and eligible property survivors next, preserving recorded
 outcomes and pending work on interruption. Detection identifies a failing

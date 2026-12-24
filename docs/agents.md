@@ -149,6 +149,9 @@ Inspect `effect_restorations.rows[].review_resolution` and the underlying
 trials. Add assertions that distinguish both the unchanged field and the
 previous operand's result. Changes to existing checks or shared constants
 keep this review open.
+An edited guard threshold with added boundary scenarios and a removed guard
+with an added scenario in another module's contract can still leave full
+review open even when both ordinary validation and the relevant trials succeed.
 Current failures, including warnings under `--strict`, take precedence with
 exit `1`. For an observed firing, identify which branch and inputs it exercised.
 A solver difference gives a legal input. Check whether a flow or trace reaches

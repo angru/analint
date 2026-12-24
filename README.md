@@ -710,6 +710,8 @@ Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -
 to budget a CI run on POSIX. Full change review (`--base REV --full`) shares
 a five-second default deadline across loading, Git comparison, validation
 and all review trials and comparisons. Override it with `--deadline SECONDS`.
+Full review returns PASS when the current check passes, no interruption occurs
+and no review reasons remain open. See the [supported edits and known gaps](docs/cli.md#full-change-review).
 The coverage allowance is shared across
 sliced action checks, including nested fallback calls. Reporting and process
 shutdown take additional time. A partial report includes `interruption` with

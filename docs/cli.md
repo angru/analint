@@ -924,9 +924,139 @@ The existing additive proof covers root scenarios in a single edited module
 under stricter declarative-use restrictions. Successful restoration evidence
 alone does not close this review.
 
-An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
-check fails or `--strict` finds warnings (exit 1). Engine selection and locks
-work as in the ordinary check.
+An edited guard threshold with added boundary scenarios also remains open,
+even when both deletion and restoration are detected. The guard rewrite proof
+requires identical predicates, and the changed integer operand proof applies
+to effects.
+
+PASS requires a passing current check, no interruption and an empty
+`change_review.open_reasons`. An open review makes the verdict INCONCLUSIVE
+(exit 4), unless the current check fails or `--strict` finds warnings (exit 1).
+Engine selection and locks work as in the ordinary check.
+
+#### Final acceptance measurements (2026-12-24)
+
+Measured on macOS 27.2.1 (arm64), Python 3.14.10 and pytest 9.2.0, using the
+provisioned `.venv` without uv, Z3 or MCP. From the checkout root:
+
+```bash
+export PYTHONPATH="$PWD/src"
+python -m pytest -m '' -q -s -rx tests/test_full_review_examples.py
+python -m pytest -q tests/test_characterization.py
+```
+
+The 18 main corpus cases gave the following ordinary and default full verdicts.
+The corpus's original observations are retained separately in its case data.
+
+| Case | Ordinary | Full |
+| --- | --- | --- |
+| format-comment | PASS | PASS |
+| description | PASS | PASS |
+| named-guard | PASS | PASS |
+| named-constant | PASS | PASS |
+| named-card-count | PASS | PASS |
+| remove-move-guard | PASS | INCONCLUSIVE |
+| allow-inactive-move | PASS | INCONCLUSIVE |
+| remove-stock-effect | PASS | INCONCLUSIVE |
+| remove-check-registration | PASS | INCONCLUSIVE |
+| weaken-assertion | PASS | INCONCLUSIVE |
+| reverse-expectation | PASS | INCONCLUSIVE |
+| double-stock-uncovered | PASS | INCONCLUSIVE |
+| double-stock-exact-check | PASS | PASS |
+| double-stock-weak-check | PASS | INCONCLUSIVE |
+| double-stock-missed-deletion | PASS | INCONCLUSIVE |
+| real-failure | FAIL | FAIL |
+| add-scenario | PASS | PASS |
+| add-action-and-scenarios | PASS | PASS |
+| **Totals (PASS / INCONCLUSIVE / FAIL)** | **17 / 0 / 1** | **8 / 9 / 1** |
+
+All reversal probes matched their expected verdicts and failed IDs, including
+the exact stock assertions, the deliberately insufficient assertions and the
+new discount action's guard and effect probes. No broken edit unexpectedly
+passed full review. The only strict xfail is `allow-inactive-move`: restoring
+the guard fails exactly `move-card/inactive-user`. The five named-integer
+variants separately returned ordinary PASS in all cases. Full review returned
+PASS for the exact stock assertion only, and INCONCLUSIVE for `< 5`, `!= 4`,
+the weakened retained assertion and the shared constant. All five tests
+verified their deletion and restoration evidence. Pytest reported 23 passed,
+1 xfailed in 47.58 s, including the separate OAuth benchmark.
+
+OAuth's `remove-code-id` (the 19th example) took 0.477 s for ordinary PASS,
+5.178 s for default full INCONCLUSIVE and 28.930 s for uninterrupted full
+INCONCLUSIVE with `--deadline 120`. A default JSON rerun took 5.179 s wall
+time and reported `interruption.limit=deadline`, elapsed 5.002 s,
+`stage=property_trials`, `backend=stock`, during an `issue_code` effect trial.
+The five-second shared budget excludes CLI startup and final reporting.
+
+An independent threshold experiment used a temporary Git repository copied
+from `examples/ecommerce`, with the original committed at HEAD. Change only
+`Product.stock > 0` to `Product.stock > 1` in checkout's `pre`, and add two
+registered scenarios with pending orders and the happy-path wallet, one
+refusing stock 1 (`checkout/stock-one-refused`) and one accepting stock 2
+(`checkout/stock-two-accepted`, asserting stock 1, paid status, balance 50
+and the emitted event). Preserve the four original scenarios and query.
+Run ordinary `check -f json` and `check --base HEAD --full -f json` on this
+copy. Ordinary returned PASS (0.189 s); full returned INCONCLUSIVE (0.235 s)
+without interruption, with all six scenarios passing. The deletion row for
+`checkout`, `pre`, index 1 was `detected` first by `checkout/out-of-stock`;
+the completed restoration at index 1 was `detected` first by
+`checkout/stock-one-refused`. Both had `property_status=not_needed`.
+Open reasons were `changed_action_rules`, `added`, `changed`, `source_edits`;
+`resolved_guard_rewrite` was absent. From separate copies of the edited state,
+deleting the threshold guard failed `checkout/out-of-stock` (stock constraint)
+and `checkout/stock-one-refused` (unexpected acceptance). Restoring `> 0`
+failed only `checkout/stock-one-refused`. Both ordinary runs returned FAIL
+with both new scenarios still registered. This confirms the threshold gap
+above, independently of the taskboard gap.
+
+For ordinary CLI performance, extract `git archive 2be5233 src` into a
+temporary directory and use the same interpreter and unchanged examples for
+both versions. Set absolute `PYTHONPATH` to each version's `src`; verify
+`analint.__file__` and `analint.cli.__file__` there. Run
+`python -B -c 'from analint.cli import app; app()' check PATH -f json` with
+absolute example paths, measuring subprocess wall time with `perf_counter`.
+Four repetitions per version alternated the order (before/current, then
+current/before). All runs returned PASS. Medians in seconds:
+
+| Example | Before (2be5233) | Current |
+| --- | ---: | ---: |
+| ecommerce | 0.196 | 0.189 |
+| taskboard | 0.196 | 0.188 |
+| oauth | 0.492 | 0.484 |
+
+No reproducible ordinary CLI slowdown was observed. Characterization and its
+snapshots are unchanged since 2be5233 (13 passed, 1 snapshot-update test skipped).
+Timings are observations specific to this machine.
+
+Offline repository checks used the provisioned `ruff check .`,
+`ruff format --check --exclude '*.md' .`, `ty check`, `python -m pytest -q`
+and `git diff --check`. All lint, format, type and whitespace checks passed.
+Pytest reported 3,536 passed, 202 skipped, 36 deselected, 1 xfailed and 1 failed
+in 173.48 s. The failure was `scripts/agent/test_review_commit.py` at line 60:
+the check wrapper returned `passed: false` because macOS `mktemp` attempted
+to write outside the sandbox (Operation not permitted). Retrying that test
+with an untracked PATH wrapper invoking `/usr/bin/mktemp` with an explicit
+template inside the checkout passed (1 passed in 0.70 s). The test and check
+scripts are unchanged. TLC was unavailable (`no working Java found`).
+
+Tracked line counts include non-Python files (`git ls-files src | xargs wc -l`
+and the same command for `tests`). Before the series (ea579e7), source/tests
+were 29,430/35,913 lines. Before this work (2be5233), 34,137/43,117; entering
+final acceptance, 35,052/44,536; final, 35,052/44,536. The
+`git diff --shortstat` comparisons for `src` and `tests` respectively were:
+
+| Revisions | Source insertions / deletions | Test insertions / deletions |
+| --- | ---: | ---: |
+| ea579e7 to 2be5233 | 4,836 / 129 | 7,221 / 17 |
+| 2be5233 to final | 1,914 / 999 | 2,763 / 1,344 |
+| ea579e7 to final | 5,766 / 144 | 8,642 / 19 |
+
+`guard_restorations.py` grew from 1,245 lines before this work to 2,069.
+Both simplification goals remain unmet. The historical feasibility probe
+retains its 1,245-line baseline. Historical execution would still require
+matching and rebinding the historical rules to loaded current objects. The
+subprocess does not sandbox Python side effects. Full review inspects history
+statically.
 
 ### Limit elapsed time
 

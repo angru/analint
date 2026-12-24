@@ -670,7 +670,8 @@ the variants. The trials leave the current verdict and static review open
 reasons as they were.
 
 `change_review.effect_restorations` asks the same question about directly
-removed or replaced effects. For example, a check that a fee is positive can
+removed or replaced effects and retained effects whose named integer operand
+changed. For example, a check that a fee is positive can
 catch deletion of `Set(Account.fee, 7)` while still passing when the old
 `Set(Account.fee, 5)` is restored. A check for the exact fee can detect the
 restoration.
@@ -684,8 +685,16 @@ removed and newly written targets is reported as unavailable.
 
 Supported edits use directly imported `Set`, `Add` or `Subtract` with integer
 literals on unchanged local singleton entity fields. `Set` also supports
-boolean literals and members of a matching local `Enum` or `StrEnum`. Both
-revisions need direct action declarations with explicit effect lists,
+boolean literals and members of a matching local `Enum` or `StrEnum`. For an
+unchanged direct effect call, an edited integer operand can come from a direct
+module-level assignment or annotated assignment, with the same local import
+forms as named guards. Explicit positional and keyword operands are supported.
+Both definitions must be integer literals (excluding booleans), with unique
+bindings established before use and a matching loaded value. Each trial
+restores just that occurrence, even when other effects, guards or checks use
+the same definition. Its row includes `definition_key`, the old and new
+definition lines and values, and the occurrence indices. Both revisions need
+direct action declarations with explicit effect lists,
 direct singleton effects or omitted effects. The current action must be
 registered without parameters, and its loaded effect list must match the
 current source. Effects supplied through action argument unpacking are

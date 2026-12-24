@@ -106,6 +106,9 @@ Follow `change_review.open_reasons` to the evidence that needs review.
   survived the current checks and `rule_deletions.unresolved` for trials without
   a decision. Read `guard_restorations` and `effect_restorations` to see whether
   current checks catch the previous rule and where restoration was unavailable.
+  Retained named guards and direct named integer effect operands can have
+  restoration rows even when the action expression is unchanged. Check each
+  occurrence's definition and failure evidence.
   Use `deletion_comparison` and `restoration_comparison` to prioritize misses.
 - Read `action_execution` for accepted and refused examples and exact
   property firings or misses. Report action IDs and root sets from both

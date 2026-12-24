@@ -647,6 +647,15 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
    with a larger `--deadline` on POSIX as needed. Unfinished work is
    INCONCLUSIVE unless a known failure takes precedence. Fix findings and commit.
 
+Full review restores retained uses of edited named guards and direct integer
+operands of `Set`, `Add` and `Subtract` through shared source discovery and
+binding verification. Require stable, unique module bindings before use,
+unchanged singleton targets and loaded-value agreement. Replay each occurrence
+independently, preserving other current uses and checks. Keep definition
+identity, values, lines and occurrence indices in the existing restoration
+inventories. Historical source is inspected as syntax. Restoration evidence
+leaves static open reasons in place.
+
 Full review can resolve one exact extraction into a fresh, single-use module
 name immediately before a directly registered action. It covers simple guards
 in explicit `pre` lists and integer literal operands of `Set`, `Add` or

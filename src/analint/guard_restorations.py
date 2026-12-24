@@ -144,6 +144,14 @@ def _guard_list(call: ast.Call) -> list[ast.expr]:
     return pre.elts
 
 
+def _effect_list(snapshot: _Snapshot, key: str, call: ast.Call) -> list[ast.expr]:
+    value = next((kw.value for kw in call.keywords if kw.arg == "effect"), None)
+    items = _action_items(snapshot, key, value, "effect")
+    if items is None:
+        raise _Unavailable("Both versions need explicit effects without unpacking.")
+    return items
+
+
 type _Alignment = tuple[dict[int, int], list[int], list[int]]
 
 
@@ -513,8 +521,9 @@ class _SourceRestorations:
             )
         return action, old, new, _alignment(old, new)
 
-    def named_guard_edits(self) -> list[dict]:
-        """Find edited definitions at retained, explicitly written guard uses."""
+    def named_edits(self, part: str) -> list[dict]:
+        """Find edited definitions at retained, explicitly written rule uses."""
+        kind = "guard" if part == "pre" else "effect"
         edits = []
         for key in sorted(self.before.definitions.keys() & self.after.definitions.keys()):
             file, _, name = key.rpartition(":")
@@ -527,15 +536,26 @@ class _SourceRestorations:
             ):
                 continue
             try:
-                old = _guard_list(_action_call(self.before, key, "guard"))
-                new = _guard_list(_action_call(self.after, key, "guard"))
+                old_call = _action_call(self.before, key, kind)
+                new_call = _action_call(self.after, key, kind)
+                if part == "pre":
+                    old, new = _guard_list(old_call), _guard_list(new_call)
+                else:
+                    old = _effect_list(self.before, key, old_call)
+                    new = _effect_list(self.after, key, new_call)
             except _Unavailable:
                 continue
             # Keep candidate matches even when order or duplicate occurrences
             # will prevent verification of the alignment during planning.
             retained = _retained_occurrences(list(map(_syntax, old)), list(map(_syntax, new)))
             for i, j in retained.items():
-                spelling = _dotted_name(old[i])
+                use = old[i]
+                if part == "effect":
+                    try:
+                        _, _, use = self._effect_parts(self.before, key, use)
+                    except _Unavailable:
+                        continue
+                spelling = _dotted_name(use)
                 if not spelling:
                     continue
                 previous = _local_key(self.before, key, spelling)
@@ -566,9 +586,9 @@ class _SourceRestorations:
                 )
         return edits
 
-    def named_guard(
-        self, key: str, action: Action, old: ast.expr, new: ast.expr, position: int
-    ) -> tuple[str, ast.expr, ast.expr]:
+    def named_binding(
+        self, key: str, old: ast.expr, new: ast.expr, kind: str
+    ) -> tuple[str, ast.expr, ast.expr, Any]:
         spelling = _dotted_name(new)
         file, _, _ = key.rpartition(":")
         previous = _local_key(self.before, key, spelling)
@@ -580,11 +600,11 @@ class _SourceRestorations:
             or not self._single(ref)
             or not self._single(f"{file}:{name}")
         ):
-            raise _Unavailable("Named guard binding changed or is ambiguous.")
+            raise _Unavailable(f"Named {kind} binding changed or is ambiguous.")
         a = self.before.definitions.get(ref)
         b = self.after.definitions.get(ref)
         if a is None or b is None:
-            raise _Unavailable("Both versions need a direct named guard definition.")
+            raise _Unavailable(f"Both versions need a direct named {kind} definition.")
         for snapshot, use, definition in ((self.before, old, a), (self.after, new, b)):
             binding: ast.stmt | None = definition.node
             imports = snapshot.definitions[key].imports
@@ -605,22 +625,26 @@ class _SourceRestorations:
                 use.lineno,
                 use.col_offset,
             ):
-                raise _Unavailable("Named guard must be bound before its use.")
+                raise _Unavailable(f"Named {kind} must be bound before its use.")
         previous_value, current_value = _direct_value(a.node), _direct_value(b.node)
         if previous_value is None or current_value is None:
-            raise _Unavailable("Both versions need a direct named guard definition.")
+            raise _Unavailable(f"Both versions need a direct named {kind} definition.")
         origin, _, binding_name = ref.rpartition(":")
         loaded = self.modules.get(origin, {}).get(binding_name, _MISSING)
+        if loaded is _MISSING or self._read(file, new) is not loaded:
+            raise _Unavailable(f"Named {kind} does not match the loaded value at this occurrence.")
+        return ref, previous_value, current_value, loaded
+
+    def named_guard(
+        self, key: str, action: Action, old: ast.expr, new: ast.expr, position: int
+    ) -> tuple[str, ast.expr, ast.expr]:
+        ref, previous_value, current_value, loaded = self.named_binding(key, old, new, "guard")
         actual = action.pre[position]
-        expected = _normalize(self._current(origin, current_value))
+        expected = _normalize(self._current(ref.rpartition(":")[0], current_value))
         matches = (
             _same_value(expected, actual) if type(loaded) is FieldDescriptor else actual is loaded
         )
-        if (
-            self._read(file, new) is not loaded
-            or not _same_value(expected, _normalize(loaded))
-            or not matches
-        ):
+        if not _same_value(expected, _normalize(loaded)) or not matches:
             raise _Unavailable("Named guard does not match the loaded value at this occurrence.")
         return ref, previous_value, current_value
 
@@ -683,8 +707,12 @@ class _SourceRestorations:
                     return factory, args["field"], args[operand]
         raise _Unavailable("Effect needs explicit field and operand arguments without unpacking.")
 
-    def _simple_effect(self, snapshot: _Snapshot, key: str, node: ast.expr) -> Set | Add | Subtract:
+    def _simple_effect(
+        self, snapshot: _Snapshot, key: str, node: ast.expr, *, definition: ast.expr | None = None
+    ) -> Set | Add | Subtract:
         factory, field, operand = self._effect_parts(snapshot, key, node)
+        if definition is not None:
+            operand = definition
         ref, desc = self._field(key, field, "effect")
         assert isinstance(field, ast.Attribute)
         if id(desc.entity_cls) not in self.entities or desc.field_name != field.attr:
@@ -705,14 +733,8 @@ class _SourceRestorations:
         new_call = _action_call(self.after, key, "effect")
         action = self._action(key, old_call, new_call, "effect")
         file = key.rpartition(":")[0]
-        lists = []
-        for snapshot, call in ((self.before, old_call), (self.after, new_call)):
-            value = next((kw.value for kw in call.keywords if kw.arg == "effect"), None)
-            items = _action_items(snapshot, key, value, "effect")
-            if items is None:
-                raise _Unavailable("Both versions need explicit effects without unpacking.")
-            lists.append(items)
-        old, new = lists
+        old = _effect_list(self.before, key, old_call)
+        new = _effect_list(self.after, key, new_call)
         if type(action.effect) is not list or len(new) != len(action.effect):
             raise _Unavailable("Current effect list length does not match the loaded action.")
         current_targets = []
@@ -794,18 +816,19 @@ def prepare_restorations(
             if previous is not None and not _opaque_action_arguments(previous.call):
                 continue  # The old action truly omitted its effects.
         edits[part].append(row)
-    named_edits = source.named_guard_edits()
-    # Impact also reports reordered occurrences. A named restoration already
-    # accounts for that pair, with the alignment failure as its reason.
-    named_pairs = {
-        (row["key"], row["before"]["index"], row["after"]["index"]) for row in named_edits
-    }
-    edits["pre"] = [
-        row
-        for row in edits["pre"]
-        if (row["key"], (row["before"] or {}).get("index"), (row["after"] or {}).get("index"))
-        not in named_pairs
-    ] + named_edits
+    for part in edits:
+        named_edits = source.named_edits(part)
+        # Impact also reports reordered guards. A named restoration already
+        # accounts for that pair, with the alignment failure as its reason.
+        named_pairs = {
+            (row["key"], row["before"]["index"], row["after"]["index"]) for row in named_edits
+        }
+        edits[part] = [
+            row
+            for row in edits[part]
+            if (row["key"], (row["before"] or {}).get("index"), (row["after"] or {}).get("index"))
+            not in named_pairs
+        ] + named_edits
     reports, plans = {}, {}
     for part, section in RESTORATION_SECTIONS.items():
         reports[section], plans[part] = _prepare_trials(source, edits[part], part)
@@ -1403,7 +1426,7 @@ def _prepare_trials(
         if "definition_key" in change:
             row["definition_key"] = change["definition_key"]
         index = (row["before"] or {}).get("index")
-        if part == "effect" and index is not None:
+        if part == "effect" and index is not None and "definition_key" not in row:
             # Impact pairs unmatched occurrences by order. Show only target-based pairs here.
             row["after"] = None
         try:
@@ -1627,12 +1650,31 @@ def _restore_effect(
     position = (
         current_targets.index(target) if target is not None and target in current_targets else None
     )
-    if position is not None:
+    previous_value = current_value = None
+    if "definition_key" in row:
+        if (
+            position is None
+            or position != row["after"]["index"]
+            or _syntax(old[index]) != _syntax(new[position])
+        ):
+            raise _Unavailable("No unambiguous retained effect on the same field.")
+        previous_factory, _, previous_use = source._effect_parts(source.before, key, old[index])
+        current_factory, _, current_use = source._effect_parts(source.after, key, new[position])
+        if previous_factory is not current_factory:
+            raise _Unavailable("Named effect constructor binding changed.")
+        _, previous_value, current_value, loaded = source.named_binding(
+            key, previous_use, current_use, "effect"
+        )
+        if any(type(_literal(value)) is not int for value in (previous_value, current_value)):
+            raise _Unavailable("Named effect definitions must be direct integer literals.")
+        if not _same_value(_literal(current_value), loaded):
+            raise _Unavailable("Named effect does not match its loaded integer value.")
+    elif position is not None:
         row.update(classification="review", after=_evidence(new[position], position))
-    restored = source._simple_effect(source.before, key, old[index])
+    restored = source._simple_effect(source.before, key, old[index], definition=previous_value)
     effects = list(action.effect)
     if position is not None:
-        expected = source._simple_effect(source.after, key, new[position])
+        expected = source._simple_effect(source.after, key, new[position], definition=current_value)
         if not _same_value(expected, effects[position], effect=True):
             raise _Unavailable("Replacement must match the loaded effect on the same field.")
         effects[position] = restored

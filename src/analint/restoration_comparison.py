@@ -110,6 +110,8 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
     baseline = review["property_trials"]["baseline"]
     if baseline["verdict"] != "PASS" or not baseline["checks_present"]:
         return None
+    if rewrite["component"] == "effect" and "definition" not in rewrite:
+        return resolve_integer_effect_edit(review, rewrite)
     if "definition" in rewrite or rewrite["component"] in ("description", "scenarios"):
         if review["example_trials"]["status"] != "completed":
             return None
@@ -128,6 +130,99 @@ def resolve_source_rewrite(review: dict, rewrite: dict) -> dict | None:
             section: {**rewrite, "reason": reason},
         }
     return resolve_guard_rewrite(review, rewrite)
+
+
+def resolve_integer_effect_edit(review: dict, rewrite: dict) -> dict | None:
+    """Require independent detections of the current write's deletion and old value."""
+    action_id = rewrite["action_id"]
+    occurrence = _occurrence(rewrite)
+    examples, properties = review["example_trials"], review["property_trials"]
+    restorations = review["effect_restorations"]
+    if (
+        examples["status"] != "completed"
+        or examples["pending"]
+        or len(restorations["rows"]) != 1
+        or not (
+            (properties["status"] == "completed" and not properties["pending"])
+            or (
+                properties["status"] == "skipped"
+                and properties.get("skip_code") == "no_obligations"
+            )
+        )
+        or not any(
+            row["action_id"] == action_id
+            and (row["accepted_scenarios"] or row["accepted_flows"] or row["property_firings"])
+            for row in review["action_execution"]
+        )
+    ):
+        return None
+    (row,) = restorations["rows"]
+    if (row["action_id"], row.get("target_index")) != (action_id, rewrite["index"]) or row.get(
+        "target_path"
+    ):
+        return None
+
+    example_rows = [r for r in examples["rows"] if _occurrence(r) == occurrence]
+    property_rows = [r for r in properties["rows"] if _occurrence(r) == occurrence]
+    deletion_detected = len(example_rows) == 1 and (
+        (
+            example_rows[0]["status"] == "detected"
+            and bool(example_rows[0].get("first_failure"))
+            and not property_rows
+        )
+        or (
+            example_rows[0]["status"] in ("missed", "untested")
+            and properties["status"] == "completed"
+            and len(property_rows) == 1
+            and property_rows[0]["status"] == "detected"
+            and bool(property_rows[0].get("first_failure"))
+        )
+    )
+    restoration_detected = (
+        restorations["status"] == "completed"
+        and not restorations["pending"]
+        and row["status"] == "detected"
+        and bool(row.get("first_failure"))
+        and (
+            (row["example_status"], row["property_status"]) == ("detected", "not_needed")
+            or (
+                row["example_status"] in ("missed", "untested")
+                and row["property_status"] == "detected"
+            )
+        )
+    )
+    reasons = []
+    if not deletion_detected:
+        status = (
+            "missed"
+            if any(_occurrence(r) == occurrence for r in review["rule_deletions"]["missed"])
+            else "unresolved"
+        )
+        reasons.append(
+            f"Deletion probe {status}. Assert a result that differs from leaving the field unchanged."
+        )
+    if not restoration_detected:
+        status = "missed" if row["status"] == "missed" else "unresolved"
+        reasons.append(
+            f"Restoration probe {status}. Assert a result that distinguishes the new operand from the old value."
+        )
+    if reasons:
+        row["review_resolution"] = " ".join(reasons)
+        return None
+    # Return a separate inventory so interruption retains the original open review.
+    resolved = {
+        **row,
+        "review_resolution": (
+            "Deletion and restoration were independently detected. Restoring the old operand"
+            + (" and removing only added scenarios" if rewrite["scenario_ids"] else "")
+            + " reproduces the previous source."
+        ),
+    }
+    return {
+        **review,
+        "open_reasons": {},
+        "effect_restorations": {**restorations, "rows": [resolved]},
+    }
 
 
 def resolve_guard_rewrite(review: dict, rewrite: dict) -> dict | None:

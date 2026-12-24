@@ -171,6 +171,7 @@ def review_changes(
         _SourceRestorations,
         equivalent_guard_rewrite,
         exact_description_edit,
+        exact_integer_effect_edit,
         exact_name_extraction,
         exact_scenario_additions,
         prepare_restorations,
@@ -241,6 +242,8 @@ def review_changes(
             rewrite = exact_description_edit(source, report, action_ids)
         if rewrite is None:
             rewrite = exact_scenario_additions(source, report)
+        if rewrite is None and trials["effect"]:
+            rewrite = exact_integer_effect_edit(source, report, action_ids, trials["effect"])
         if rewrite is None and trials["pre"]:
             rewrite = equivalent_guard_rewrite(before, after, report, action_ids, trials["pre"])
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials, rewrite

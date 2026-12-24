@@ -552,6 +552,8 @@ def _print_restorations(report: dict, label: str, component: str) -> None:
             detail += "; no relevant examples"
         if row.get("reason"):
             detail += f"; {row['reason']}"
+        if row.get("review_resolution"):
+            detail += f"; {row['review_resolution']}"
         console.print(f"    {detail}", markup=False)
 
 
@@ -613,7 +615,10 @@ def _print_change_review(review: dict) -> None:
             markup=False,
         )
     elif not review["open_reasons"]:
-        console.print("  No source changes detected within the comparison scope.")
+        if any(row.get("review_resolution") for row in review["effect_restorations"]["rows"]):
+            console.print("  Covered integer effect edit.")
+        else:
+            console.print("  No source changes detected within the comparison scope.")
     else:
         console.print("  [yellow]OPEN[/yellow]  Current checks cannot yet discharge this review.")
     inventoried = {

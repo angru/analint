@@ -849,8 +849,28 @@ required. Existing deletion coverage is independent. Terminal and both JSON
 formats explain the addition, with `resolved_scenario_additions` recording its
 scenario IDs alongside the original source evidence.
 
-Other business rule changes, changes to checks or registration, and additional
-syntax edits keep the review open even when current checks pass.
+Full review can also resolve a single changed integer operand of a direct
+`Set`, `Add` or `Subtract` on the same singleton field of an existing explicitly
+registered non-parameterized action. The operand must be a literal or a
+previously declared local integer constant used only in that effect. Restoring
+the old operand or definition and removing any fresh root scenarios added in
+the same module must reproduce the complete base syntax. The scenario addition
+proof's registration, loaded identity, domain and source restrictions apply.
+Changes to existing checks or their dependencies, including a constant shared
+with a check, leave the review open.
+
+Current validation must pass and complete, with an accepted execution of the
+affected action. The existing example or property trials must independently
+detect deletion of the exact current effect and restoration of its old value.
+Missed or unresolved evidence for either keeps the review open. Misses on
+unrelated unchanged rules remain visible. Inspect `review_resolution` on the
+existing `effect_restorations` row in both JSON formats and its explanation in
+terminal output. For a missed deletion, assert a result distinct from leaving
+the field unchanged. For a missed restoration, assert a result distinct from
+the previous operand's result.
+
+Other business rule changes, changes to existing checks or registration, and
+additional syntax edits keep the review open even when current checks pass.
 
 An open review makes the verdict INCONCLUSIVE (exit 4), unless the current
 check fails or `--strict` finds warnings (exit 1). Engine selection and locks

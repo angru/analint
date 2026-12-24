@@ -284,6 +284,17 @@ declared non-parameterized actions. Changes to existing checks or rules,
 indirect reads, opaque or duplicate registrations and supplemental source
 uncertainty keep review open. Existing deletion coverage is independent.
 
+Full review can resolve one changed integer operand of a direct `Set`, `Add`
+or `Subtract` on the same singleton field, with optional fresh root scenarios
+in the same module. The operand must be literal or an existing single-use
+local constant. The same source and registration proof applies, and current
+validation must pass with an accepted action execution. Require independent
+detections of deletion and restoration for that exact effect. Inspect
+`review_resolution` on the effect restoration row and retain the trial
+evidence. Assert a result that differs both from leaving the field unchanged
+and from restoring the old operand. Changes to existing checks or constants
+shared with them keep the review open.
+
 On POSIX, bound long runs with `check --deadline 50 --explain-work -f json`.
 Use `--coverage-seconds N` to cap time shared by sliced action checks. If
 `interruption` is present, inspect its location, attempts and pending work.

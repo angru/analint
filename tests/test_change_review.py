@@ -2958,6 +2958,27 @@ def test_interrupted_identical_guard_review_keeps_reasons(tmp_path, monkeypatch)
     assert "resolved_guard_rewrite" not in review
 
 
+def restoration_rows(path, part):
+    return validate(path, base="HEAD", full=True).change_review[f"{part}_restorations"]["rows"]
+
+
+def assert_unavailable(row, reason):
+    assert row["status"] == "unavailable" and reason in row["reason"]
+
+
+def assert_unavailable_restoration(path, part, reason):
+    inventory = validate(path, base="HEAD", full=True).change_review[f"{part}_restorations"]
+    assert inventory["pending"] == 0 and inventory["status"] == "incomplete"
+    (row,) = inventory["rows"]
+    assert_unavailable(row, reason)
+    return row
+
+
+def assert_replaced_occurrence(before, after, index):
+    assert before is not after
+    assert [i for i, (a, b) in enumerate(zip(before, after, strict=True)) if a is not b] == [index]
+
+
 def assert_restoration_outcome(inventory, detected_by, failure_id):
     assert inventory["status"] == "completed" and inventory["pending"] == 0
     (row,) = inventory["rows"]
@@ -2994,7 +3015,6 @@ def restoration_terminal(path, section, inventory):
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
 def test_restore_previous_age_threshold(tmp_path, detected_by, named):
     original = NAMED_AGE_MODEL if named else AGE_MODEL
-    path, _ = baseline(tmp_path, original)
     source = original.replace("Person.age >= 18", "Person.age >= 16")
     if detected_by == "scenario":
         source = source.replace(
@@ -3017,7 +3037,7 @@ spec = Spec""",
 newly_eligible = Reachable(Person.approved, given=[Person(age=16)])
 spec = Spec""",
         ).replace("scenarios=[adult, child]", "scenarios=[adult, child], queries=[newly_eligible]")
-    path.write_text(source)
+    path = changed_spec(tmp_path, original, source)
     if named:
         assert validate(path).verdict == validate(path, base="HEAD").verdict == "PASS"
         assert "guard_restorations" not in impact("HEAD", path)
@@ -3035,8 +3055,8 @@ spec = Spec""",
     assert row["source"] == {"id": "spec.py:approve", "line": 12 if named else 11}
     if named:
         assert row["definition_key"] == "spec.py:eligible"
-    assert row["before"] == {"expression": "Person.age >= 18", "index": 0, "line": 11}
-    assert row["after"] == {"expression": "Person.age >= 16", "index": 0, "line": 11}
+    for side, age in (("before", 18), ("after", 16)):
+        assert row[side] == {"expression": f"Person.age >= {age}", "index": 0, "line": 11}
     assert row["target_index"] == 0
     if detected_by in (None, "scenario"):
         terminal = restoration_terminal(path, "guard_restorations", inventory)
@@ -3083,9 +3103,7 @@ def test_restore_shared_guard_in_each_importing_action(tmp_path, module_alias):
     )
     path.with_name("guards.py").write_text(guard_source.replace(">= 18", ">= 16"))
     path.write_text(source.replace("Person(age=20)", "Person(age=16)", 1))
-    approve, review = validate(path, base="HEAD", full=True).change_review["guard_restorations"][
-        "rows"
-    ]
+    approve, review = restoration_rows(path, "guard")
     assert (approve["action_id"], approve["status"]) == ("approve", "detected")
     assert approve["first_failure"] == {"kind": "scenario", "id": "adult"}
     assert (review["action_id"], review["status"]) == ("review", "missed")
@@ -3102,9 +3120,10 @@ def test_restore_each_retained_occurrence_with_a_direct_edit(tmp_path, monkeypat
     source = NAMED_AGE_MODEL.replace(
         "pre=[eligible]", "pre=[eligible, Person.score >= 4, eligible]"
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(
-        source.replace(">= 18", ">= 16").replace("Person.score >= 4", "Person.score >= 5")
+    path = changed_spec(
+        tmp_path,
+        source,
+        source.replace(">= 18", ">= 16").replace("Person.score >= 4", "Person.score >= 5"),
     )
     replay = guard_restorations.example_outcome
     seen = []
@@ -3113,12 +3132,12 @@ def test_restore_each_retained_occurrence_with_a_direct_edit(tmp_path, monkeypat
         if trial and trial.rule == "Person.age >= 18":
             before, after = trial.action.pre, trial.variant.pre
             assert before[0] is before[2]
-            assert [i for i in range(len(before)) if before[i] is not after[i]] == [trial.index]
+            assert_replaced_occurrence(before, after, trial.index)
             seen.append(trial.index)
         return replay(spec, examples, trial)
 
     monkeypatch.setattr(guard_restorations, "example_outcome", observe)
-    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    rows = restoration_rows(path, "guard")
     direct, first, last = rows
     assert "definition_key" not in direct and direct["status"] == "missed"
     assert [(row["target_index"], row["status"]) for row in (first, last)] == [
@@ -3148,11 +3167,10 @@ def test_unavailable_retained_named_guard(tmp_path, old, new, tail, reason):
     current = NAMED_AGE_MODEL.replace("pre=[eligible]", f"pre=[{new}]").replace(">= 18", ">= 16")
     if reason == "whitelist":
         previous = previous.replace("Person.age >= 18", "historical()")
-    path, _ = baseline(tmp_path, previous)
-    path.write_text(current + tail)
-    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    path = changed_spec(tmp_path, previous, current + tail)
+    rows = restoration_rows(path, "guard")
     (row,) = [row for row in rows if "definition_key" in row]
-    assert row["status"] == "unavailable" and reason in row["reason"]
+    assert_unavailable(row, reason)
     if reason == "reordered":
         assert len(rows) == 2  # No extra direct reorder row for the named occurrence.
 
@@ -3165,28 +3183,26 @@ def test_retained_named_guard_with_changed_import_binding(tmp_path):
     source = imports + "from .guards import Person, eligible\n\napprove = Action" + actions
     path, _ = baseline(tmp_path, source, package_files={"__init__.py": "", "guards.py": guards})
     path.write_text(source.replace("Person, eligible", "Person, alternate as eligible"))
-    (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
-    assert row["status"] == "unavailable" and "binding changed" in row["reason"]
+    assert_unavailable_restoration(path, "guard", "binding changed")
 
 
 def test_retained_named_guard_ignores_formatting_and_unrelated_edits(tmp_path):
     original = NAMED_AGE_MODEL + "\nunrelated = Person.score >= 10\n"
-    path, _ = baseline(tmp_path, original)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        original,
         original.replace(
             "eligible = Person.age >= 18", "eligible = (\n    Person.age >= 18\n)"
-        ).replace("Person.score >= 10", "Person.score >= 5")
+        ).replace("Person.score >= 10", "Person.score >= 5"),
     )
-    result = validate(path, base="HEAD", full=True)
-    assert result.change_review["guard_restorations"]["rows"] == []
+    assert restoration_rows(path, "guard") == []
 
 
 def test_final_guard_removal_without_relevant_examples(tmp_path):
     source = MODEL.replace("scenarios=[example], ", "").replace(
         "given=[Approval(eligible=True)])", "given=[Approval(eligible=False)])"
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace("pre=[Approval.eligible], ", ""))
+    path = changed_spec(tmp_path, source, source.replace("pre=[Approval.eligible], ", ""))
     review = validate(path, base="HEAD", full=True).change_review
     (row,) = review["guard_restorations"]["rows"]
     assert row["after"] is None and row["target_index"] == 0
@@ -3210,11 +3226,12 @@ def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkey
             "Person.age >= 18, Person.score >= 5, Person.age < 21"
         ),
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        source,
         source.replace("Person.allowed, ", "")
         .replace("Person.age >= 18, ", "")
-        .replace(", Person.age < 21", "")
+        .replace(", Person.age < 21", ""),
     )
     (original,) = prepare_model(path).spec.actions
     pre = original.pre
@@ -3231,7 +3248,7 @@ def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkey
         return example_outcome(spec, examples, trial)
 
     monkeypatch.setattr(guard_restorations, "example_outcome", observe)
-    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    rows = restoration_rows(path, "guard")
     assert replayed == [0, 2, 4]
     assert [(r["before"]["index"], r["target_index"], r["status"]) for r in rows] == [
         (0, 0, "missed"),
@@ -3242,8 +3259,9 @@ def test_guard_deletions_insert_relative_to_retained_neighbours(tmp_path, monkey
 
 def _two_replacements(tmp_path, *, properties=False):
     source = AGE_MODEL.replace("Person.age >= 18", "Person.age >= 18, Person.score >= 10")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        source,
         source.replace("Person.age >= 18", "Person.age >= 16")
         .replace("Person.score >= 10", "Person.score >= 8")
         .replace(
@@ -3253,7 +3271,7 @@ younger = Scenario(action=approve, given=[Person(age=16)])
 lower_score = Scenario(action=approve, given=[Person(score=8)])
 spec = Spec""",
         )
-        .replace("scenarios=[adult, child]", "scenarios=[adult, child, younger, lower_score]")
+        .replace("scenarios=[adult, child]", "scenarios=[adult, child, younger, lower_score]"),
     )
     if properties:
         source = path.read_text().replace(
@@ -3273,7 +3291,7 @@ spec = Spec""",
 
 def test_guard_replacements_are_independent(tmp_path):
     path = _two_replacements(tmp_path)
-    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    rows = restoration_rows(path, "guard")
     assert [(r["target_index"], r["first_failure"]["id"]) for r in rows] == [
         (0, "younger"),
         (1, "lower_score"),
@@ -3354,8 +3372,7 @@ def test_independent_nested_restorations(tmp_path, monkeypatch, interrupted):
         .replace("Person(age=15)", "Person(age=16, score=7)")
         .replace("Person(age=20)", "Person(age=20, score=8)")
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace(">= 18", ">= 16").replace("< 10", "< 8"))
+    path = changed_spec(tmp_path, source, source.replace(">= 18", ">= 16").replace("< 10", "< 8"))
     (action,) = prepare_model(path).spec.actions
     pre = action.pre
     (guard,) = pre
@@ -3397,11 +3414,12 @@ def test_restore_removed_conjunct_at_current_position(tmp_path):
     source = AGE_MODEL.replace(
         "Person.age >= 18", "And(Person.allowed, Person.age >= 18, Person.score >= 5)"
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        source,
         source.replace("Person.allowed, Person.age >= 18, ", "")
         .replace("scenarios=[adult, child]", "scenarios=[adult]")
-        .replace("Person(age=20)", "Person(age=16)")
+        .replace("Person(age=20)", "Person(age=16)"),
     )
     args = ("--base", "HEAD", "--full")
     report = json.loads(check(path, *args, "-f", "json", "--compact", code=4))
@@ -3429,11 +3447,8 @@ def test_restore_named_compound_at_each_action_use(tmp_path):
             "actions=[approve, review], scenarios=[adult, child, other]",
         )
     )
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace(">= 18", ">= 16"))
-    approve, review = validate(path, base="HEAD", full=True).change_review["guard_restorations"][
-        "rows"
-    ]
+    path = changed_spec(tmp_path, source, source.replace(">= 18", ">= 16"))
+    approve, review = restoration_rows(path, "guard")
     assert (approve["action_id"], approve["status"]) == ("approve", "missed")
     assert (review["action_id"], review["status"]) == ("review", "detected")
     assert review["first_failure"] == {"kind": "scenario", "id": "other"}
@@ -3442,76 +3457,93 @@ def test_restore_named_compound_at_each_action_use(tmp_path):
         assert row["before"]["path"] == row["after"]["path"] == "exprs.1"
 
 
+def assert_guard_alignment(tmp_path, old, new, tail, reason, *, compound):
+    source = AGE_MODEL
+    if compound:
+        source = source.replace(
+            "from analint import Action, And", "from analint import Action, And, Or"
+        )
+    previous = source.replace("Person.age >= 18", old)
+    current = source.replace("Person.age >= 18", new)
+    if not compound:
+        current = current.replace("scenarios=[adult, child]", "scenarios=[]")
+    path = changed_spec(tmp_path, previous, current + tail)
+    report = validate(path, base="HEAD", full=True).change_review["guard_restorations"]
+    assert report["pending"] == 0
+    rows = report["rows"]
+    if reason is None:
+        assert not rows
+    else:
+        assert rows
+        if compound:
+            assert len(rows) == 1
+        for row in rows:
+            assert_unavailable(row, reason)
+
+
+@pytest.mark.parametrize(
+    ("new", "tail", "reason"),
+    [
+        ("Or(Person.allowed, Person.age >= 16)", "", "operator"),
+        ("And(Person.allowed, Person.age >= 16)", "\napprove.pre[0].exprs.reverse()\n", "runtime"),
+        ("And(Person.allowed, Person.age >= 16)", "\nAnd = Or\n", "runtime"),
+        ("And(Person.allowed, Person.score >= 8)", "", "same field"),
+        ("And(Person.allowed,\n Person.age >= 18,)", "", None),
+    ],
+)
+def test_compound_restoration_limits(tmp_path, new, tail, reason):
+    assert_guard_alignment(
+        tmp_path, "And(Person.allowed, Person.age >= 18)", new, tail, reason, compound=True
+    )
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reason"),
+    [
+        ("And(Person.allowed, Person.allowed)", "And(Person.allowed)", "ambiguous"),
+        ("And(Person.allowed, Person.banned)", "And(Person.banned, Person.allowed)", "reordered"),
+        (
+            "opaque(Person.allowed, Person.age >= 18)",
+            "And(Person.allowed, Person.age >= 16)",
+            "binding",
+        ),
+        ("And(Person.allowed)", "And(Person.allowed, Person.age >= 16)", None),
+    ],
+)
+def test_compound_restoration_shape(tmp_path, old, new, reason):
+    assert_guard_alignment(tmp_path, old, new, "", reason, compound=True)
+
+
 @pytest.mark.parametrize(
     ("old", "new", "tail", "reason"),
     [
-        ("And(Person.allowed, Person.allowed)", "And(Person.allowed)", "", "ambiguous"),
+        ("Person.allowed, Person.allowed", "Person.allowed", "", "ambiguous"),
         (
-            "And(Person.allowed, Person.banned)",
-            "And(Person.banned, Person.allowed)",
+            "Person.allowed, Person.age >= 18",
+            "Person.age >= 18, Person.allowed",
             "",
             "reordered",
         ),
         (
-            "And(Person.allowed, Person.age >= 18)",
-            "Or(Person.allowed, Person.age >= 16)",
-            "",
-            "operator",
+            "Person.age >= 18, Person.allowed",
+            "Person.age >= 16, Person.allowed",
+            "\napprove.pre.reverse()\n",
+            "order",
         ),
-        (
-            "opaque(Person.allowed, Person.age >= 18)",
-            "And(Person.allowed, Person.age >= 16)",
-            "",
-            "binding",
-        ),
-        (
-            "And(Person.allowed, Person.age >= 18)",
-            "And(Person.allowed, Person.age >= 16)",
-            "\napprove.pre[0].exprs.reverse()\n",
-            "runtime",
-        ),
-        (
-            "And(Person.allowed, Person.age >= 18)",
-            "And(Person.allowed, Person.age >= 16)",
-            "\nAnd = Or\n",
-            "runtime",
-        ),
-        (
-            "And(Person.allowed, Person.age >= 18)",
-            "And(Person.allowed, Person.score >= 8)",
-            "",
-            "same field",
-        ),
-        (
-            "And(Person.allowed, Person.age >= 18)",
-            "And(Person.allowed,\n Person.age >= 18,)",
-            "",
-            None,
-        ),
-        ("And(Person.allowed)", "And(Person.allowed, Person.age >= 16)", "", None),
+        ("Person.age >= 18", "Person.age >= 16", "\napprove.pre.clear()\n", "length"),
+        ("Person.age >= 18", "Person.score >= 8", "", "same field"),
+        ("Person.age >= 18", "Person.age >= 16", "\nPerson.age = Person.score\n", "runtime"),
+        ("Person.allowed", "Person.age >= 16, Person.allowed", "", None),
     ],
 )
-def test_compound_restoration_limits(tmp_path, old, new, tail, reason):
-    source = AGE_MODEL.replace(
-        "from analint import Action, And", "from analint import Action, And, Or"
-    )
-    path, _ = baseline(tmp_path, source.replace("Person.age >= 18", old))
-    path.write_text(source.replace("Person.age >= 18", new) + tail)
-    inventory = validate(path, base="HEAD", full=True).change_review["guard_restorations"]
-    if reason is None:
-        assert inventory["rows"] == []
-    else:
-        (row,) = inventory["rows"]
-        assert row["status"] == "unavailable" and reason in row["reason"]
+def test_unavailable_guard_restoration_alignment(tmp_path, old, new, tail, reason):
+    assert_guard_alignment(tmp_path, old, new, tail, reason, compound=False)
 
 
 def test_compound_restoration_keeps_unsupported_nested_definition_visible(tmp_path):
     source = NAMED_AGE_MODEL.replace("pre=[eligible]", "pre=[And(eligible, Person.score >= 5)]")
-    path, _ = baseline(tmp_path, source)
-    path.write_text(source.replace(">= 18", ">= 16").replace(">= 5", ">= 6"))
-    hidden, direct = validate(path, base="HEAD", full=True).change_review["guard_restorations"][
-        "rows"
-    ]
+    path = changed_spec(tmp_path, source, source.replace(">= 18", ">= 16").replace(">= 5", ">= 6"))
+    hidden, direct = restoration_rows(path, "guard")
     assert hidden["before"]["path"] == "exprs.0"
     assert hidden["status"] == "unavailable" and "changed" in hidden["reason"]
     assert direct["target_path"] == "exprs.1" and direct["status"] == "missed"
@@ -3535,9 +3567,10 @@ enter = Action(pre=[Gate.status == Status.OPEN, is_open], effect=[Set(Gate.open,
 example = Scenario(action=enter, given=[Gate(status=Status.TRIAL, open=False)])
 spec = Spec(id="gate", name="Gate", actions=[enter], scenarios=[example])
 """
-    path, _ = baseline(tmp_path, source)
-    path.write_text(
-        source.replace("Gate.status == Status.OPEN, is_open", "Gate.status != Status.OPEN")
+    path = changed_spec(
+        tmp_path,
+        source,
+        source.replace("Gate.status == Status.OPEN, is_open", "Gate.status != Status.OPEN"),
     )
     result = validate(path, base="HEAD", full=True)
     rows = result.change_review["guard_restorations"]["rows"]
@@ -3547,55 +3580,21 @@ spec = Spec(id="gate", name="Gate", actions=[enter], scenarios=[example])
     # Use a separate fixture path so the loader sees the new working source.
     direct = tmp_path / "direct"
     direct.mkdir()
-    path, _ = baseline(
+    path = changed_spec(
         direct,
         source.replace(
             "Gate.status == Status.OPEN, is_open",
             "Gate.status == Status.OPEN, Gate.open == False, is_open",
         ),
-    )
-    path.write_text(
         source.replace(
             "Gate.status == Status.OPEN, is_open", "Gate.status != Status.OPEN, Gate.open == False"
-        )
+        ),
     )
-    rows = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    rows = restoration_rows(path, "guard")
     assert [(r["before"]["expression"], r["target_index"], r["status"]) for r in rows] == [
         ("Gate.status == Status.OPEN", 0, "detected"),
         ("is_open", 2, "detected"),
     ]
-
-
-@pytest.mark.parametrize(
-    ("old", "new", "tail", "reason"),
-    [
-        ("Person.allowed, Person.allowed", "Person.allowed", "", "ambiguous"),
-        ("Person.allowed, Person.age >= 18", "Person.age >= 18, Person.allowed", "", "reordered"),
-        (
-            "Person.age >= 18, Person.allowed",
-            "Person.age >= 16, Person.allowed",
-            "\napprove.pre.reverse()\n",
-            "order",
-        ),
-        ("Person.age >= 18", "Person.age >= 16", "\napprove.pre.clear()\n", "length"),
-        ("Person.age >= 18", "Person.score >= 8", "", "same field"),
-        ("Person.age >= 18", "Person.age >= 16", "\nPerson.age = Person.score\n", "runtime"),
-        ("Person.allowed", "Person.age >= 16, Person.allowed", "", None),
-    ],
-)
-def test_unavailable_guard_restoration_alignment(tmp_path, old, new, tail, reason):
-    source = AGE_MODEL.replace("Person.age >= 18", old)
-    path, _ = baseline(tmp_path, source)
-    current = AGE_MODEL.replace("Person.age >= 18", new)
-    current = current.replace("scenarios=[adult, child]", "scenarios=[]")
-    path.write_text(current + tail)
-    report = validate(path, base="HEAD", full=True).change_review["guard_restorations"]
-    assert report["pending"] == 0
-    if reason is None:
-        assert not report["rows"]
-    else:
-        assert report["rows"]
-        assert all(r["status"] == "unavailable" and reason in r["reason"] for r in report["rows"])
 
 
 def test_restoration_never_executes_base_code(tmp_path):
@@ -3605,9 +3604,8 @@ def test_restoration_never_executes_base_code(tmp_path):
 raise RuntimeError("Historical source executed")
 """
     )
-    path, _ = baseline(tmp_path, old)
-    path.write_text(AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16"))
-    (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+    path = changed_spec(tmp_path, old, AGE_MODEL.replace("Person.age >= 18", "Person.age >= 16"))
+    (row,) = restoration_rows(path, "guard")
     assert row["status"] == "unavailable" and "whitelist" in row["reason"]
 
 
@@ -3627,7 +3625,7 @@ def test_restoration_resolves_local_imports_and_rejects_changed_named_binding(tm
         path.write_text(source.replace("pre=[eligible]", "pre=[Person.age >= 16]"))
         if changed:
             path.with_name("guards.py").write_text(guards.replace(">= 18", ">= 17"))
-        (row,) = validate(path, base="HEAD", full=True).change_review["guard_restorations"]["rows"]
+        (row,) = restoration_rows(path, "guard")
         assert row["status"] == ("unavailable" if changed else "missed")
 
 
@@ -3665,6 +3663,10 @@ charge = Action(effect=[Set(Account.fee, 5)])
 example = Scenario(action=charge, given=[Account()], then=[Account.fee > 0])
 spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
 """
+
+
+def fee_effects(effects):
+    return FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", effects)
 
 
 @pytest.mark.parametrize("detected_by", ["scenario", "property", "split"])
@@ -3708,7 +3710,6 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
         original = original.replace("charge = Action", "FEE = 5\ncharge = Action").replace(
             "Account.fee, 5", "Account.fee, FEE"
         )
-    path, _ = baseline(tmp_path, original)
     source = original.replace(
         "FEE = 5" if named else "Account.fee, 5", "FEE = 7" if named else "Account.fee, 7"
     )
@@ -3723,7 +3724,7 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
         source = source.replace(
             "spec = Spec", "exact = Reachable(Account.fee == 7)\nspec = Spec"
         ).replace("scenarios=[example]", "scenarios=[example], queries=[exact]")
-    path.write_text(source)
+    path = changed_spec(tmp_path, original, source)
     plain = validate(path)
     result = validate(path, base="HEAD", full=True)
     review = result.change_review
@@ -3748,8 +3749,8 @@ def test_restore_previous_effect_value(tmp_path, detected_by, named):
     after = "7" if named else "Set(Account.fee, 7)"
     if named:
         assert row["definition_key"] == "spec.py:FEE"
-    assert row["before"] == {"expression": before, "line": 10, "index": 0}
-    assert row["after"] == {"expression": after, "line": 10, "index": 0}
+    for side, expression in (("before", before), ("after", after)):
+        assert row[side] == {"expression": expression, "line": 10, "index": 0}
     assert row["target_index"] == 0
     if detected_by is None:
         terminal = restoration_terminal(path, "effect_restorations", inventory)
@@ -3829,15 +3830,10 @@ def test_restore_shared_integer_effects_independently(tmp_path, monkeypatch, imp
         if trial and trial.part == "effect":
             effects = originals[trial.action.id]
             assert trial.action is actions[trial.action.id] and trial.action.effect is effects
-            assert trial.variant.effect is not effects
             position = (
                 {0: 1, 1: 0}.get(trial.index, trial.index) if trial.action.id == "charge" else 0
             )
-            assert [
-                i
-                for i, (a, b) in enumerate(zip(effects, trial.variant.effect, strict=True))
-                if a is not b
-            ] == [position]
+            assert_replaced_occurrence(effects, trial.variant.effect, position)
             restored = trial.variant.effect[position]
             current = effects[position]
             operand = "value" if isinstance(restored, Set) else "amount"
@@ -3886,14 +3882,12 @@ def test_unavailable_named_effect(tmp_path, old_value, new_value, old_tail, new_
     previous = source.format(value=old_value) + old_tail
     if reason == "before its use":
         previous = previous.replace("FEE = 5\n", "") + "\nFEE = 5\n"
-    path, _ = baseline(tmp_path, previous)
     current = source.format(value=new_value) + new_tail
     if reason == "loaded integer value":
         current = current.replace("charge = Action", 'globals()["FEE"] = 8\ncharge = Action')
-    path.write_text(current)
-    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    path = changed_spec(tmp_path, previous, current)
+    row = assert_unavailable_restoration(path, "effect", reason)
     assert row["definition_key"] == "spec.py:FEE"
-    assert row["status"] == "unavailable" and reason in row["reason"]
 
 
 def test_unavailable_named_effect_with_changed_import_binding(tmp_path):
@@ -3904,8 +3898,7 @@ def test_unavailable_named_effect_with_changed_import_binding(tmp_path):
         tmp_path, source, package_files={"__init__.py": "", "constants.py": "FEE = 5\nOTHER = 7\n"}
     )
     path.write_text(source.replace("import FEE", "import OTHER as FEE"))
-    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
-    assert row["status"] == "unavailable" and "binding changed" in row["reason"]
+    assert_unavailable_restoration(path, "effect", "binding changed")
 
 
 @pytest.mark.parametrize("retained", [False, True])
@@ -3913,11 +3906,10 @@ def test_named_effect_ignores_formatting_and_new_uses(tmp_path, retained):
     source = FEE_RESTORATION_MODEL.replace("charge = Action", "FEE = 5\ncharge = Action")
     if retained:
         source = source.replace("Account.fee, 5", "Account.fee, FEE")
-    path, _ = baseline(tmp_path, source)
     current = source.replace("FEE = 5", "FEE = (5)  # fee" if retained else "FEE = 7")
     current = current.replace("])\nexample", ", Add(Account.saved, FEE)])\nexample", 1)
-    path.write_text(current)
-    assert validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"] == []
+    path = changed_spec(tmp_path, source, current)
+    assert restoration_rows(path, "effect") == []
 
 
 def test_restore_final_effect(tmp_path):
@@ -3925,13 +3917,14 @@ def test_restore_final_effect(tmp_path):
         FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", "effect=Set(Account.fee, 5)")
         + '\nraise RuntimeError("Historical source executed")\n'
     )
-    path, _ = baseline(tmp_path, old)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        old,
         FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", "").replace(
             "Account.fee > 0", "Account.fee == 0"
-        )
+        ),
     )
-    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    (row,) = restoration_rows(path, "effect")
     assert row["classification"] == "removed"
     assert row["after"] is None and row["target_index"] == 0
     assert row["first_failure"] == {"kind": "scenario", "id": "example"}
@@ -3944,14 +3937,10 @@ def _reordered_effects(tmp_path, *, properties=False):
         "Add(field=Account.credit, amount=-1), Set(Account.saved, If(True, 1, 0)), "
         "Set(Account.fee, 7), Set(Account.previous_fee, Account.fee)"
     )
-    path, _ = baseline(
+    path = changed_spec(
         tmp_path,
-        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", old).replace(
-            "Action, Add,", "Action,"
-        ),
-    )
-    path.write_text(
-        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", new)
+        fee_effects(old).replace("Action, Add,", "Action,"),
+        fee_effects(new)
         .replace(", Subtract\n", "\n")
         .replace(
             "Account.fee > 0", "Account.fee == 7, Account.previous_fee == 0, Account.saved == 1"
@@ -3960,7 +3949,7 @@ def _reordered_effects(tmp_path, *, properties=False):
             "spec = Spec",
             "balance = Scenario(action=charge, given=[Account()], then=[Account.credit == 9])\nspec = Spec",
         )
-        .replace("scenarios=[example]", "scenarios=[example, balance]")
+        .replace("scenarios=[example]", "scenarios=[example, balance]"),
     )
     if properties:
         path.write_text(
@@ -3987,17 +3976,11 @@ def test_effect_replacements_match_targets_independently(tmp_path, monkeypatch):
 
     def observe(spec, examples, trial):
         assert trial.action is action and action.effect is effects
-        assert trial.variant.effect is not effects
-        changed = [
-            i
-            for i, (a, b) in enumerate(zip(effects, trial.variant.effect, strict=True))
-            if a is not b
-        ]
-        assert changed == [{0: 2, 3: 0}[trial.index]]
+        assert_replaced_occurrence(effects, trial.variant.effect, {0: 2, 3: 0}[trial.index])
         return replay(spec, examples, trial)
 
     monkeypatch.setattr(guard_restorations, "example_outcome", observe)
-    rows = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    rows = restoration_rows(path, "effect")
     assert [
         (r["before"]["index"], r["after"]["index"], r["first_failure"]["id"]) for r in rows
     ] == [(0, 2, "example"), (3, 0, "balance")]
@@ -4021,79 +4004,57 @@ charge = Action(effect=[Write(Account.settled, False), Write(Account.status, Sta
 example = Scenario(action=charge, given=[Account()], then=[Account.settled, Account.status == Status.PAID])
 spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
 """
-    path, _ = baseline(tmp_path, old)
-    path.write_text(
+    path = changed_spec(
+        tmp_path,
+        old,
         old.replace("settled, False", "settled, True").replace(
             "status, Status.HELD", "status, Status.PAID"
-        )
+        ),
     )
-    rows = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
+    rows = restoration_rows(path, "effect")
     assert [r["status"] for r in rows] == ["detected", "detected"]
 
 
+def assert_effect_rejection(tmp_path, old, new, old_tail, new_tail, reason):
+    path = changed_spec(
+        tmp_path,
+        fee_effects(old) + old_tail,
+        fee_effects(new).replace("scenarios=[example]", "scenarios=[]") + new_tail,
+    )
+    assert_unavailable_restoration(path, "effect", reason)
+
+
 @pytest.mark.parametrize(
-    ("old", "new", "old_tail", "new_tail", "reason"),
+    ("old", "new", "old_tail", "reason"),
     [
-        ("Set(Account.fee, 5)", "Set(Account.saved, 7)", "", "", "ambiguous"),
-        ("Set(Account.fee, 5.0)", "Set(Account.fee, 7)", "", "", "whitelist"),
-        (
-            "Set(Account.fee, 5)",
-            "Set(Account.fee, 7)",
-            "",
-            "\nsetattr(charge.effect[0], 'value', 8)\n",
-            "values",
-        ),
-        (
-            "Set(Account.fee, 5)",
-            "Set(Account.fee, 7)",
-            "\nSet = Add\n",
-            "",
-            "binding",
-        ),
-        (
-            "Set(Account.fee, 5)",
-            "Set(Account.fee, 7)",
-            "",
-            "\nSet = Add\n",
-            "binding",
-        ),
+        ("Set(Account.fee, 5)", "Set(Account.saved, 7)", "", "ambiguous"),
+        ("Set(Account.fee, 5.0)", "Set(Account.fee, 7)", "", "whitelist"),
         (
             "history(Account.fee)",
             "Set(Account.fee, 7)",
             '\nraise RuntimeError("Historical source executed")\n',
-            "",
             "binding",
         ),
-        (
-            "Set(Account.fee, 5)",
-            "Set(Account.fee, 7), Set(Account.fee, 8)",
-            "",
-            "",
-            "ambiguous",
-        ),
-        (
-            "Set(Account.fee, 5)",
-            "",
-            "",
-            "",
-            "current model",
-        ),
+        ("Set(Account.fee, 5)", "Set(Account.fee, 7), Set(Account.fee, 8)", "", "ambiguous"),
+        ("Set(Account.fee, 5)", "", "", "current model"),
     ],
 )
-def test_unavailable_effect_restorations(tmp_path, old, new, old_tail, new_tail, reason):
-    path, _ = baseline(
-        tmp_path, FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", old) + old_tail
+def test_unavailable_effect_restorations(tmp_path, old, new, old_tail, reason):
+    assert_effect_rejection(tmp_path, old, new, old_tail, "", reason)
+
+
+@pytest.mark.parametrize(
+    ("old_tail", "new_tail", "reason"),
+    [
+        ("", "\nsetattr(charge.effect[0], 'value', 8)\n", "values"),
+        ("\nSet = Add\n", "", "binding"),
+        ("", "\nSet = Add\n", "binding"),
+    ],
+)
+def test_unavailable_effect_bindings(tmp_path, old_tail, new_tail, reason):
+    assert_effect_rejection(
+        tmp_path, "Set(Account.fee, 5)", "Set(Account.fee, 7)", old_tail, new_tail, reason
     )
-    path.write_text(
-        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", new).replace(
-            "scenarios=[example]", "scenarios=[]"
-        )
-        + new_tail
-    )
-    inventory = validate(path, base="HEAD", full=True).change_review["effect_restorations"]
-    assert inventory["pending"] == 0 and inventory["status"] == "incomplete"
-    (row,) = inventory["rows"]
-    assert row["status"] == "unavailable" and reason in row["reason"]
 
 
 @pytest.mark.parametrize(
@@ -4102,14 +4063,12 @@ def test_unavailable_effect_restorations(tmp_path, old, new, old_tail, new_tail,
 )
 def test_unavailable_effect_restoration_with_opaque_base_arguments(tmp_path, arguments):
     source = FEE_RESTORATION_MODEL.replace("effect=[Set(Account.fee, 5)]", arguments)
-    path, _ = baseline(tmp_path, source)
-    path.write_text(FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7"))
+    path = changed_spec(
+        tmp_path, source, FEE_RESTORATION_MODEL.replace("Account.fee, 5", "Account.fee, 7")
+    )
 
-    inventory = validate(path, base="HEAD", full=True).change_review["effect_restorations"]
-    assert inventory["pending"] == 0 and inventory["status"] == "incomplete"
-    (row,) = inventory["rows"]
+    row = assert_unavailable_restoration(path, "effect", "explicit keywords")
     assert row["before"] is None and row["after"]["expression"] == "[Set(Account.fee, 7)]"
-    assert row["status"] == "unavailable" and "explicit keywords" in row["reason"]
     terminal = " ".join(check(path, "--base", "HEAD", "--full", code=4).split())
     assert "unknown → [Set(Account.fee, 7)]" in terminal
 
@@ -4119,18 +4078,12 @@ def test_unavailable_effect_restoration_with_opaque_base_arguments(tmp_path, arg
     [("Set(Account.fee, 5.0)", "Set(Account.fee, 7)"), ("history(Account.fee)", None)],
 )
 def test_unavailable_effect_evidence_uses_field_correspondence(tmp_path, old, matched):
-    path, _ = baseline(
+    path = changed_spec(
         tmp_path,
-        FEE_RESTORATION_MODEL.replace("Set(Account.fee, 5)", f"{old}, Set(Account.saved, 1)"),
+        fee_effects(f"{old}, Set(Account.saved, 1)"),
+        fee_effects("Set(Account.saved, 2), Set(Account.fee, 7)"),
     )
-    path.write_text(
-        FEE_RESTORATION_MODEL.replace(
-            "Set(Account.fee, 5)", "Set(Account.saved, 2), Set(Account.fee, 7)"
-        )
-    )
-    first, second = validate(path, base="HEAD", full=True).change_review["effect_restorations"][
-        "rows"
-    ]
+    first, second = restoration_rows(path, "effect")
     assert first["status"] == "unavailable"
     if matched is None:
         assert first["after"] is None
@@ -4149,8 +4102,7 @@ def test_unavailable_effect_restoration_names_unverified_current_effect(tmp_path
         "charge = Action",
     ).replace("Set(Account.fee, 5)", f"Set(Account.fee, 5), {retained}")
     path = changed_spec(tmp_path, source, source.replace("Account.fee, 5", "Account.fee, 7"))
-    (row,) = validate(path, base="HEAD", full=True).change_review["effect_restorations"]["rows"]
-    assert row["status"] == "unavailable" and retained.replace('"', "'") in row["reason"]
+    assert_unavailable_restoration(path, "effect", retained.replace('"', "'"))
 
 
 @pytest.mark.parametrize("omitted", [False, True])
@@ -4164,8 +4116,7 @@ def test_effect_addition_has_no_restoration(tmp_path, omitted):
     else:
         old = FEE_RESTORATION_MODEL
         new = old.replace("Set(Account.fee, 5)", "Set(Account.fee, 5), Set(Account.saved, 1)")
-    path, _ = baseline(tmp_path, old)
-    path.write_text(new)
+    path = changed_spec(tmp_path, old, new)
     review = validate(path, base="HEAD", full=True).change_review
     assert review["effect_restorations"] == {
         "status": "completed",

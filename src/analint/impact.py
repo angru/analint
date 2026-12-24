@@ -1155,6 +1155,10 @@ def _action_occurrence_changes(
         )
 
 
+def _opaque_action_arguments(call: ast.Call) -> bool:
+    return bool(call.args) or any(kw.arg is None for kw in call.keywords)
+
+
 def _action_component_changes(
     before: _Snapshot,
     after: _Snapshot,
@@ -1171,9 +1175,7 @@ def _action_component_changes(
     def items(
         snapshot: _Snapshot, constructor: _Constructor, value: ast.expr | None
     ) -> list[ast.expr] | None:
-        if value is None and (
-            constructor.call.args or any(kw.arg is None for kw in constructor.call.keywords)
-        ):
+        if value is None and _opaque_action_arguments(constructor.call):
             return None  # The omitted field may be supplied by unpacking.
         return _action_items(snapshot, key, value, component)
 

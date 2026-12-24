@@ -123,6 +123,14 @@ The proof requires unchanged existing checks, rules, dependencies and model
 domain, explicit identity-matched registrations and simple declarative sources.
 Indirect reads, duplicate or opaque registration and uncertain sources leave
 review open. Existing deletion coverage is independent.
+One direct singleton integer effect operand change, literal or single-use
+local constant, can also resolve with optional additive root scenarios in the
+same module. Require the same source proof, an accepted action execution and
+independent detections of deletion and restoration for that exact effect.
+Inspect `effect_restorations.rows[].review_resolution` and the underlying
+trials. Add assertions that distinguish both the unchanged field and the
+previous operand's result. Changes to existing checks or shared constants
+keep this review open.
 Current failures, including warnings under `--strict`, take precedence with
 exit `1`. For an observed firing, identify which branch and inputs it exercised.
 A solver difference gives a legal input. Check whether a flow or trace reaches

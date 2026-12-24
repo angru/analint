@@ -654,7 +654,7 @@ unchanged singleton targets and loaded-value agreement. Replay each occurrence
 independently, preserving other current uses and checks. Keep definition
 identity, values, lines and occurrence indices in the existing restoration
 inventories. Historical source is inspected as syntax. Restoration evidence
-leaves static open reasons in place.
+alone leaves static open reasons in place.
 
 Full review can resolve one exact extraction into a fresh, single-use module
 name immediately before a directly registered action. It covers simple guards
@@ -696,6 +696,20 @@ duplicate registrations, supplemental source uncertainty and mixed edits.
 Keep source evidence and the scenario IDs in `resolved_scenario_additions`.
 Require completed passing validation and preserve strict warnings and
 interruption precedence. Existing deletion coverage is independent.
+
+Reuse the scenario removal proof and prepared effect restoration to resolve
+one direct integer literal or existing single-use local integer operand
+change on the same singleton field of an explicitly registered
+non-parameterized action. Permit only additive root scenarios in that module.
+Restoring the old operand or definition and removing exactly those scenarios
+must reproduce the complete base syntax. Keep the same registration,
+namespace, loaded identity, domain and supplemental-source gates. A named
+operand used by any other rule or check cannot qualify. Require completed
+passing validation, an accepted execution and independent detections of
+deletion at the exact current effect index and empty path and of restoration
+of its old value. Unresolved or missed evidence for either keeps review open.
+Retain other trials and source evidence. Report the reason on the existing
+effect restoration row as `review_resolution`.
 
 The MCP server (`analint-mcp`, optional `mcp` extra, `src/analint/mcp_server.py`)
 exposes `check`, `show`, `refs`, `impact`, `explore` and `trace`.

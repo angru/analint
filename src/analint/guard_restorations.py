@@ -1097,12 +1097,13 @@ def exact_description_edit(
     }
 
 
-def _fresh_use(
+def _single_use(
     source: _SourceRestorations,
     module: str,
     assignment: ast.Assign | ast.AnnAssign,
     *,
     allow_literals: bool = False,
+    existing: bool = False,
 ) -> ast.Name | None:
     target = assignment.targets[0] if isinstance(assignment, ast.Assign) else assignment.target
     assert isinstance(target, ast.Name)
@@ -1110,7 +1111,7 @@ def _fresh_use(
     if (
         name.startswith("__")
         or name in vars(builtins)
-        or source.writes[0][module][name]
+        or source.writes[0][module][name] != int(existing)
         or source.writes[1][module][name] != 1
     ):
         return None
@@ -1355,13 +1356,25 @@ def _scenario_members(
     return composed["scenarios"], {field: composed[field] for field in domains}
 
 
-def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict | None:
-    """Prove that removing only fresh scenarios restores the previous model source."""
+def _scenario_addition_proof(
+    source: _SourceRestorations,
+    review: dict,
+    substitution: tuple[str, ast.expr, ast.expr] | None = None,
+) -> list[str] | None:
+    """Remove checked scenario additions, optionally restoring one verified operand."""
     before, after = source.before, source.after
-    if not review["added"] or len(review["changed"]) != 1 or len(review["source_edits"]) != 1:
+    if len(review["source_edits"]) != 1 or (not review["added"] and substitution is None):
         return None
-    (key,), (module,) = review["changed"], review["source_edits"]
-    if any(k.rpartition(":")[0] != module for k in (*review["added"], key)):
+    (module,) = review["source_edits"]
+    changed = set(review["changed"])
+    copies: dict = {}
+    if substitution is not None:
+        key, current, previous = substitution
+        if key not in changed or key.rpartition(":")[0] != module:
+            return None
+        changed.remove(key)
+        copies[id(current)] = previous
+    if any(k.rpartition(":")[0] != module for k in (*review["added"], *changed)):
         return None
     if not _declarative_registration_uses(source) or not _namespace_independent(source):
         return None
@@ -1369,23 +1382,37 @@ def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict 
         registrations = _composed_membership(snapshot, {**_MEMBERSHIP_KINDS, "actions": {"Action"}})
         if registrations is None or any(reg.opaque for reg in registrations.values()):
             return None
+    roots = [
+        key
+        for key in after.definitions
+        if (call := _named_call(after, key)) is not None and call.kind == "Spec"
+    ]
+    if len(roots) != 1:
+        return None
+    (key,) = roots
+    if key not in before.definitions or changed != ({key} if review["added"] else set()):
+        return None
+    root_module = key.rpartition(":")[0]
+    restored = deepcopy(after.module_nodes[module], copies)
     try:
         call, loaded = _loaded_declaration(source, key, Spec)
         old = _direct_value(before.definitions[key].node)
         if loaded is not source.spec or not isinstance(old, ast.Call):
             return None
         keyword = next((kw for kw in call.keywords if kw.arg == "scenarios"), None)
-        if keyword is None or not isinstance(keyword.value, ast.List):
+        scenarios, domains = _scenario_members(source, root_module, call)
+        if not review["added"]:
+            return [] if ast.dump(restored) == before.module_syntax[module] else None
+        if root_module != module or keyword is None or not isinstance(keyword.value, ast.List):
             return None
         registrations = _explicit_members(call, "scenarios")
-        scenarios, domains = _scenario_members(source, module, call)
         assignments, uses, added = [], [], []
         for definition in review["added"]:
             assignment = after.definitions[definition].node
             if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
                 return None
             scenario_call, scenario = _loaded_declaration(source, definition, Scenario)
-            use = _fresh_use(source, module, assignment, allow_literals=True)
+            use = _single_use(source, module, assignment, allow_literals=True)
             if (
                 use is None
                 or use not in registrations
@@ -1414,8 +1441,6 @@ def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict 
     except _Unavailable:
         return None
 
-    copies: dict = {}
-    restored = deepcopy(after.module_nodes[module], copies)
     for assignment in assignments:
         restored.body.remove(copies[id(assignment)])
     for use in uses:
@@ -1435,7 +1460,70 @@ def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict 
         for field in domains
     ):
         return None
-    return {"component": "scenarios", "scenario_ids": [item.id for item in added]}
+    return [item.id for item in added]
+
+
+def exact_scenario_additions(source: _SourceRestorations, review: dict) -> dict | None:
+    scenario_ids = _scenario_addition_proof(source, review)
+    if scenario_ids is None:
+        return None
+    return {"component": "scenarios", "scenario_ids": scenario_ids}
+
+
+def exact_integer_effect_edit(
+    source: _SourceRestorations, review: dict, action_ids: list[str], plans: dict[int, Trial]
+) -> dict | None:
+    """Use the verified restoration to identify the sole edited integer operand."""
+    rows = review["effect_restorations"]["rows"]
+    if len(rows) != 1 or not (trial := plans.get(0)) or trial.path:
+        return None
+    (row,) = rows
+    key = row["source"]["id"]
+    module = key.rpartition(":")[0]
+    index = row["target_index"]
+    if row["after"] is None or index != trial.index:
+        return None
+    try:
+        action, old_call, new_call = _identity_action(source, key, action_ids, "effect")
+        if action is not trial.action:
+            return None
+        old = _effect_list(source.before, key, old_call)[index]
+        new = _effect_list(source.after, key, new_call)[index]
+        old_factory, _, previous = source._effect_parts(source.before, key, old)
+        new_factory, _, current = source._effect_parts(source.after, key, new)
+        if old_factory is not new_factory:
+            return None
+        if definition := row.get("definition_key"):
+            if definition.rpartition(":")[0] != module:
+                return None
+            assignment = source.after.definitions[definition].node
+            if not isinstance(assignment, (ast.Assign, ast.AnnAssign)):
+                return None
+            if (
+                not isinstance(current, ast.Name)
+                or _single_use(source, module, assignment, existing=True) is not current
+            ):
+                return None
+            previous = _direct_value(source.before.definitions[definition].node)
+            current = _direct_value(assignment)
+            key = definition
+        if previous is None or current is None:
+            return None
+        if type(_literal(previous)) is not int or type(_literal(current)) is not int:
+            return None
+        if _literal(previous) == _literal(current):
+            return None
+    except _Unavailable:
+        return None
+    scenario_ids = _scenario_addition_proof(source, review, (key, current, previous))
+    if scenario_ids is None:
+        return None
+    return {
+        "component": "effect",
+        "action_id": action.id,
+        "index": index,
+        "scenario_ids": scenario_ids,
+    }
 
 
 def exact_name_extraction(
@@ -1459,7 +1547,7 @@ def exact_name_extraction(
     position = body.index(assignment) + 1
     if position == len(body) or body[position] is not after.definitions[key].node:
         return None
-    use = _fresh_use(source, module, assignment)
+    use = _single_use(source, module, assignment)
     if (
         use is None
         or not _identical_substitution(

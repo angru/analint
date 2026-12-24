@@ -3615,6 +3615,41 @@ spec = Spec(id="fee", name="Fee", actions=[charge], scenarios=[example])
 """
 
 
+@pytest.mark.parametrize("detected_by", ["scenario", "property", "split"])
+def test_covered_effect_edit_without_added_scenarios(tmp_path, detected_by):
+    source = FEE_RESTORATION_MODEL
+    if detected_by == "scenario":
+        source = source.replace("Account.fee > 0", "Account.fee == 7")
+    else:
+        if detected_by == "property":
+            source = source.replace("Account.fee > 0", "Account.fee >= 0")
+        source = source.replace(
+            "spec = Spec", "exact = Reachable(Account.fee == 7)\nspec = Spec"
+        ).replace("scenarios=[example]", "scenarios=[example], queries=[exact]")
+    path, _ = baseline(tmp_path, source)
+    path.write_text(source.replace("Account.fee, 5", "Account.fee, 7"))
+    args = ("--base", "HEAD", "--full")
+    report = json.loads(check(path, *args, "-f", "json"))
+    review = report["change_review"]
+    assert report["verdict"] == "PASS" and not review["open_reasons"]
+    assert not review["added"]
+    (restored,) = review["effect_restorations"]["rows"]
+    assert restored["status"] == "detected"
+    assert restored["example_status"] == ("detected" if detected_by == "scenario" else "missed")
+    assert restored["property_status"] == (
+        "not_needed" if detected_by == "scenario" else "detected"
+    )
+    (deleted,) = review["example_trials"]["rows"]
+    assert deleted["status"] == ("missed" if detected_by == "property" else "detected")
+    if detected_by == "property":
+        (prop,) = review["property_trials"]["rows"]
+        assert prop["status"] == "detected"
+    assert "independently detected" in restored["review_resolution"]
+    compact = json.loads(check(path, *args, "-f", "json", "--compact"))
+    assert compact["change_review"]["effect_restorations"] == review["effect_restorations"]
+    assert restored["review_resolution"] in " ".join(check(path, *args).split())
+
+
 @pytest.mark.parametrize("detected_by", [None, "scenario", "flow", "property"])
 @pytest.mark.parametrize("named", [False, True])
 def test_restore_previous_effect_value(tmp_path, detected_by, named):

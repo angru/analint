@@ -270,7 +270,6 @@ CASES = [
         (DOUBLE_STOCK, *stock_check("== 3")),
         ("PASS", "INCONCLUSIVE"),
         "PASS",
-        gap=True,
         probes=(
             ((("spec.py", DOUBLE_STOCK_EFFECT, ""),), ("checkout/stock",)),
             ((("spec.py", DOUBLE_STOCK_EFFECT, STOCK_EFFECT),), ("checkout/stock",)),
@@ -285,6 +284,17 @@ CASES = [
         probes=(
             ((("spec.py", DOUBLE_STOCK_EFFECT, ""),), ("checkout/stock",)),
             ((("spec.py", DOUBLE_STOCK_EFFECT, STOCK_EFFECT),), ()),
+        ),
+    ),
+    Case(
+        "double-stock-missed-deletion",
+        "ecommerce",
+        (DOUBLE_STOCK, *stock_check("!= 4")),
+        ("PASS", "INCONCLUSIVE"),
+        "INCONCLUSIVE",
+        probes=(
+            ((("spec.py", DOUBLE_STOCK_EFFECT, ""),), ()),
+            ((("spec.py", DOUBLE_STOCK_EFFECT, STOCK_EFFECT),), ("checkout/stock",)),
         ),
     ),
     Case(
@@ -484,17 +494,37 @@ def test_full_review_oauth(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("assertion", "restored_status"), [("== 3", "detected"), ("< 5", "missed")]
+    ("assertion", "restored_status", "deletion_status", "other_edit"),
+    [
+        ("== 3", "detected", "detected", None),
+        ("< 5", "missed", "detected", None),
+        ("!= 4", "detected", "missed", None),
+        ("== 3", "detected", "detected", "weaken"),
+        ("== 3", "detected", "detected", "shared"),
+    ],
 )
-def test_named_stock_constant_change(tmp_path, assertion, restored_status):
+def test_named_stock_constant_change(
+    tmp_path, assertion, restored_status, deletion_status, other_edit
+):
     named_base = next(case.edits for case in CASES if case.name == "named-constant")
+    if other_edit == "shared":
+        named_base += (
+            (
+                "spec.py",
+                "Wallet.balance == 50.0,",
+                "Wallet.balance == 50.0, Product.stock >= ITEMS_PER_ORDER,",
+            ),
+        )
     path, env = isolated_example(tmp_path, "ecommerce", base_edits=named_base)
     apply_edits(
         path, (("spec.py", "ITEMS_PER_ORDER = 1", "ITEMS_PER_ORDER = 2"), *stock_check(assertion))
     )
+    if other_edit == "weaken":
+        apply_edits(path, (("spec.py", "Wallet.balance == 50.0,", "Wallet.balance >= 0.0,"),))
     ordinary, _ = check(path, env)
     full, _ = check(path, env, "--base", "HEAD", "--full")
-    assert ordinary["verdict"] == "PASS" and full["verdict"] == "INCONCLUSIVE"
+    expected = "PASS" if assertion == "== 3" and other_edit is None else "INCONCLUSIVE"
+    assert ordinary["verdict"] == "PASS" and full["verdict"] == expected
     assert_failed_scenarios(full, ())
     review = full["change_review"]
     deletion = next(
@@ -503,7 +533,11 @@ def test_named_stock_constant_change(tmp_path, assertion, restored_status):
         if row["action_id"] == "checkout" and row["component"] == "effect" and row["index"] == 2
     )
     failure = {"kind": "scenario", "id": "checkout/stock"}
-    assert deletion["status"] == "detected" and deletion["first_failure"] == failure
+    assert deletion["status"] == deletion_status
+    if deletion_status == "detected":
+        assert deletion["first_failure"] == failure
+    else:
+        assert "first_failure" not in deletion
     restorations = review["effect_restorations"]
     assert restorations["status"] == "completed" and restorations["pending"] == 0
     (row,) = restorations["rows"]
@@ -522,4 +556,14 @@ def test_named_stock_constant_change(tmp_path, assertion, restored_status):
         assert row["first_failure"] == failure and row["property_status"] == "not_needed"
     else:
         assert "first_failure" not in row and row["property_status"] == "passed"
-    assert review["open_reasons"]["changed"]
+    assert review["changed"]
+    if expected == "PASS":
+        assert not review["open_reasons"]
+        assert "independently detected" in row["review_resolution"]
+    else:
+        assert review["open_reasons"]["changed"]
+        if other_edit is None:
+            missed = "Restoration" if restored_status == "missed" else "Deletion"
+            assert f"{missed} probe missed" in row["review_resolution"]
+        else:
+            assert "review_resolution" not in row

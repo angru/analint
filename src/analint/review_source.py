@@ -9,11 +9,11 @@ from types import ModuleType
 from typing import Any
 
 
-def normalize(tree: ast.Module, calls: dict) -> ast.Module:
+def normalize(tree: ast.Module, calls: dict, observed: set[str]) -> ast.Module:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             site = (node.lineno, node.end_lineno, node.col_offset, node.end_col_offset)
-            fields = calls.get(site, ())
+            fields = {arg for arg, name in calls.get(site, ()) if name not in observed}
             if not any(isinstance(arg, ast.Starred) for arg in node.args):
                 for i, arg in enumerate(node.args):
                     if i in fields and isinstance(arg, ast.Constant) and type(arg.value) is str:
@@ -31,7 +31,11 @@ def normalize(tree: ast.Module, calls: dict) -> ast.Module:
 
 
 def sources(
-    root: Path, modules: list[ModuleType], loaded: dict[Path, bytes], calls: dict
+    root: Path,
+    modules: list[ModuleType],
+    loaded: dict[Path, bytes],
+    calls: dict,
+    observed: set[str],
 ) -> tuple[dict, list[str]]:
     reasons = []
     result = {}
@@ -55,7 +59,8 @@ def sources(
             if source.read_bytes() != loaded[source]:
                 reasons.append(f"Source changed during loading or checking: {path}")
             name = module.__name__ if not module.__name__.startswith("_analint_entry_") else path
-            result[path] = (name, normalize(ast.parse(loaded[source]), calls.get(str(source), {})))
+            tree = ast.parse(loaded[source])
+            result[path] = (name, normalize(tree, calls.get(str(source), {}), observed))
         except (OSError, SyntaxError, UnicodeError) as exc:
             reasons.append(f"Cannot inspect {path}: {exc}")
     for source in loaded.keys() - verified:

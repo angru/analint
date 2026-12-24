@@ -649,7 +649,8 @@ Exit codes: 0 ok · 1 findings · 2 usage · 3 spec failed to load · 4 inconclu
 
 Full review executes trusted historical Python in a disposable Git tree and a
 fresh interpreter, using the same Analint and entry loader as the current
-model. Process separation does not sandbox side effects. History remains static
+model. Process separation does not sandbox side effects. Both workers use
+route locks read-only, even with `--fast`. History remains static
 for impact, refs and ordinary `--base`. Keep review machinery lazy.
 
 Full PASS requires completed passing unfiltered current validation, identical

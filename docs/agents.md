@@ -98,6 +98,7 @@ finish the review. Unfinished work leaves the verdict INCONCLUSIVE unless a
 failure already takes precedence.
 Full review executes trusted historical Python in a separate process. Process
 separation does not sandbox side effects. Use only a revision you trust.
+Full review reads route locks without updating them, even with `--fast`.
 Follow `change_review.open_reasons` to removed and changed rules, checks and
 loaded registrations in `changes`. Inspect `unsupported`, `source_locations`, `read_edits`
 and `new_diagnostics` for uncertainty beyond the loaded comparison.

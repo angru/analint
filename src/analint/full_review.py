@@ -11,8 +11,17 @@ from typing import Any
 from analint.models.enabled import _Enabled
 from analint.models.root import Spec, model_nodes
 from analint.reporter.base import ValidationResult
-from analint.review_loader import Observation
+from analint.review_loader import (
+    Observation,
+    checkpoint,
+    describe_prepared,
+    describe_sources,
+    diagnostics,
+    historical_snapshot,
+    revision,
+)
 from analint.review_snapshot import encoded
+from analint.review_source import changed_lines
 
 
 def row(kind: str, key: str, part: str, before: Any, after: Any, **indices: Any) -> dict:
@@ -105,8 +114,6 @@ def compare(before: dict, after: dict, commit: str) -> dict:
         set(before["unsupported"] + after["unsupported"])
         | set(before["source_reasons"] + after["source_reasons"])
     )
-    from analint.review_source import changed_lines
-
     phase_changes = before["loading_sources"] ^ after["loading_sources"]
     locations = {}
     for name in sorted(before["syntax"].keys() | after["syntax"].keys() | phase_changes):
@@ -284,12 +291,6 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         record_property_baseline,
         replay_property_trials,
     )
-    from analint.review_loader import (
-        describe_prepared,
-        diagnostics,
-        historical_snapshot,
-        revision,
-    )
     from analint.validator.engine import _validate_prepared, prepare_model
     from analint.validator.run_budget import current_budget, run_bounded
     from analint.validator.selection import SelectionError, select_checks
@@ -306,7 +307,7 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         if prepared.spec is not None:
             timer.result.spec_id = prepared.spec.id
             timer.result.spec_name = prepared.spec.name
-        options = dict(payload["options"])
+        options: dict[str, Any] = {**payload["options"], "write_lock": False}
         options["lock_entry"] = path if prepared.spec is not None else None
         if not prepared.spec or prepared.load_errors:
             return _validate_prepared(prepared, **options)
@@ -330,8 +331,6 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         observation.active = True
         result = _validate_prepared(prepared, **options)
         observation.active = False
-        from analint.review_loader import describe_sources
-
         after.update(describe_sources(prepared, root, observation))
         observation.finish(after, root)
         after["diagnostics"] = diagnostics(result, root)
@@ -341,8 +340,6 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
             "base": commit,
             "open_reasons": {"pending": "Historical comparison unfinished."},
         }
-        from analint.review_loader import checkpoint
-
         checkpoint(Path(payload["directory"]), result)
         timer.stage, timer.backend = "history", None
         timer.focus("historical model")

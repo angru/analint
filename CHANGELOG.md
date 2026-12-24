@@ -16,7 +16,9 @@ All notable changes to this project are documented here. The format is based on
   completed passing current validation, equal supported loaded models, no new
   diagnostics and equal syntax across loaded project modules. Comments,
   formatting and verified literal display metadata can pass even in generated
-  specs. Changed read files or unverified inputs keep review open. Equal models
+  specs. Display fields read through representations or serialization remain
+  part of the source comparison. Route locks are read-only during full review.
+  Changed read files or unverified inputs keep review open. Equal models
   with other syntax edits report INCONCLUSIVE with file and line locations.
   The review shares a five-second default
   deadline across validation and review work; `--deadline` overrides it.

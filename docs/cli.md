@@ -495,7 +495,9 @@ uncertainty. A historical comparison input error returns exit 2; failure to
 load the current spec returns exit 3.
 The current invocation governs verification. For a potential PASS with equal
 loaded models, the historical worker also runs checks to compare diagnostics
-and observe reads that occur during validation. No historical route lock is written.
+and observe reads that occur during validation. Both workers use route locks
+read-only, including with `--fast`. Use an ordinary `check --fast` to learn
+routes before full review. Changes to a lock that was read still require review.
 
 PASS requires completed passing current validation, equal supported loaded
 models, no new diagnostics, and the same project modules with equal Python
@@ -503,7 +505,8 @@ syntax trees. The typed snapshot covers composed membership, declared and bound
 actions, ordered rules, checks and fixtures, field domains, lifecycles, scopes,
 initial relations and exploration restrictions. Tags and domain fields named
 `name` or `description` participate in comparison. Literal display metadata on
-verified DSL constructors may be ignored when the project does not observe it.
+verified DSL constructors may be ignored when the project does not observe the
+field, including through record representations, comparisons or serialization.
 Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
 Project files opened during loading or checks are compared across both trees,
@@ -512,6 +515,8 @@ modules first imported during checking count as read files. Changed read files, 
 (such as project subprocesses) keep review open. Changes to unread files alone
 do not block PASS. Full review observes trusted Python execution and is not a
 sandbox or a proof of independence from arbitrary native or external code.
+File observation covers opens, including attempted opens. Filesystem metadata
+queries such as `Path.exists()` or `stat()` alone do not count as file reads.
 
 A different syntax tree with equal loaded values returns INCONCLUSIVE. Review
 the listed `file:line` locations, including the base line for removed syntax.

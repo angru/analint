@@ -244,7 +244,8 @@ relevant inputs. A missing note cannot prove the changed branch ran.
 Full review can pass when current verification completes successfully, supported
 loaded models agree, no diagnostics are new, and loaded project modules have
 identical syntax apart from comments, formatting and verified display metadata.
-Unchanged functions, loops and generated declarations can pass. Changed files
+Unchanged functions, loops and generated declarations can pass. Full review
+reads route locks without updating them, including with `--fast`. Changed files
 read during loading or checking and unverified inputs keep review open. Equal
 loaded models with other source edits return INCONCLUSIVE with file and line
 locations. Changed rules and checks stay open even when current checks pass. See the [full change

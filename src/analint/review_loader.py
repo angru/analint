@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import dis
+import dataclasses
 import hashlib
 import importlib.abc
 import importlib.machinery
@@ -15,6 +15,7 @@ import sys
 import sysconfig
 import tempfile
 import unicodedata
+from collections import namedtuple
 from collections.abc import Callable, Sequence, Set
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -24,6 +25,7 @@ from types import CodeType, FunctionType, MethodType, ModuleType
 from typing import TYPE_CHECKING, Any
 
 from analint.loader.python_loader import resolve_entry
+from analint.review_source import sources
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
@@ -134,11 +136,10 @@ def project_modules(root: Path) -> list[ModuleType]:
         if not isinstance(module, ModuleType):
             continue
         filename = vars(module).get("__file__")
-        if not filename or not Path(filename).absolute().is_relative_to(root):
-            continue
-        file = Path(filename).absolute()
-        if not runtime_path(file.resolve()):
-            result.append(module)
+        if filename:
+            file = Path(filename).absolute()
+            if file.is_relative_to(root) and not runtime_path(file.resolve()):
+                result.append(module)
     return result
 
 
@@ -184,29 +185,33 @@ class Observation:
         self.direct_reads: set[str] = set()
         self.reasons: set[str] = set()
         self.codes: set[CodeType] = set()
-        self.filenames: set[str] = set()
-        self.observed_display = False
+        self.observed_display: set[str] = set()
+        from pydantic import main as pydantic_main
+
         from analint import Field
+        from analint.models.param import bind_action, instantiate_action
+        from analint.models.root import model_nodes
         from analint.review_snapshot import DISPLAY
 
-        metadata: dict[Any, set] = {Field: {"description"}, **DISPLAY}
-        for cls, fields in metadata.items():
+        metadata = {}
+        for cls, fields in {Field: {"description"}, **DISPLAY}.items():
+            parameters = inspect.signature(cls).parameters.values()
             positional = [
-                p
-                for p in inspect.signature(cls).parameters.values()
-                if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+                p.name for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
             ]
-            fields = set(fields)
-            fields.update(i for i, parameter in enumerate(positional) if parameter.name in fields)
-            metadata[cls] = fields
+            metadata[cls] = {(name, name) for name in fields} | {
+                (i, name) for i, name in enumerate(positional) if name in fields
+            }
         monitoring = sys.monitoring
         monitoring.use_tool_id(4, "analint review")
 
         def call(code: CodeType, offset: int, target: Any, arg: Any) -> None:
             if isinstance(target, MethodType) and target.__func__ is Thread.start:
                 self.reasons.add("Cannot track all file reads in project threads")
-            if (target is getattr or target is vars) and type(arg) in DISPLAY:
-                self.observed_display = True
+            if arg is object.__getattribute__:
+                self.observed_display.update(("name", "description", "label"))
+            elif type(arg) in DISPLAY and not isinstance(target, (FunctionType, MethodType, type)):
+                self.observed_display.update(DISPLAY[type(arg)])
             site = tuple(list(code.co_positions())[offset // 2])
             fields = next((fields for cls, fields in metadata.items() if target is cls), set())
             calls = _CALLS.setdefault(code.co_filename, {})
@@ -214,15 +219,36 @@ class Observation:
 
         monitoring.register_callback(4, monitoring.events.CALL, call)
 
-        def equality(code: CodeType, offset: int) -> None:
-            if self.active and self.project_caller():
-                self.observed_display = True
+        # These operations traverse, copy or assign records without exposing display text.
+        plumbing = {
+            model_nodes.__code__,
+            instantiate_action.__code__,
+            pydantic_main.BaseModel.__setattr__.__code__,
+        }
+        if setter := getattr(pydantic_main, "_model_field_setattr_handler", None):
+            plumbing.add(setter.__code__)
 
-        monitoring.register_callback(4, monitoring.events.PY_START, equality)
-        for cls in DISPLAY:
-            eq = getattr(cls, "__eq__", None)
-            if isinstance(eq, FunctionType):
-                monitoring.set_local_events(4, eq.__code__, monitoring.events.PY_START)
+        def watch(fields: set[str]) -> Callable:
+            def read(obj: Any, name: str) -> Any:
+                if self.active and (
+                    name in fields or name in {"__dict__", "__pydantic_serializer__"}
+                ):
+                    caller = sys._getframe(1)
+                    copying = (
+                        caller.f_code is bind_action.__code__
+                        and caller.f_locals.get("concrete") is obj
+                    )
+                    if caller.f_code not in plumbing and not copying and self.project_caller():
+                        self.observed_display.update({name} if name in fields else fields)
+                return object.__getattribute__(obj, name)
+
+            return read
+
+        for cls, fields in DISPLAY.items():
+            cls.__getattribute__ = watch(fields)  # ty: ignore[invalid-assignment]
+        builder = getattr(dataclasses, "_FuncBuilder", None)
+        generate = builder.add_fns_to_class if builder else dataclasses._create_fn  # ty: ignore[missing-attribute]
+        self.generators = {generate.__code__, namedtuple.__code__}
         self.runtime = runtime_bindings()
 
         sys.addaudithook(self.audit)
@@ -239,14 +265,8 @@ class Observation:
             setattr(os._Environ, name, observe(getattr(os._Environ, name)))
 
     def register_code(self, code: CodeType) -> None:
-        events = sys.monitoring.events.CALL
-        if any(
-            i.opname in ("LOAD_ATTR", "LOAD_METHOD", "LOAD_SUPER_ATTR")
-            and i.argval in ("name", "description", "label", "__dict__")
-            for i in dis.get_instructions(code)
-        ):
-            events |= sys.monitoring.events.PY_START
-        sys.monitoring.set_local_events(4, code, events)
+        self.codes.add(code)
+        sys.monitoring.set_local_events(4, code, sys.monitoring.events.CALL)
         for child in code.co_consts:
             if isinstance(child, CodeType):
                 self.register_code(child)
@@ -254,7 +274,7 @@ class Observation:
     def project_caller(self) -> bool:
         frame = sys._getframe(1)
         while frame:
-            if frame.f_code.co_filename in self.filenames:
+            if frame.f_code in self.codes:
                 return True
             frame = frame.f_back
         return False
@@ -309,7 +329,7 @@ class Observation:
             self.reasons.add(f"Unverified external input or side effect ({event})")
         elif event == "exec":
             code = args[0]
-            if code in self.codes:
+            if code in self.codes or sys._getframe(1).f_code in self.generators:
                 return
             filename = Path(code.co_filename)
             if (filename.is_absolute() and not runtime_path(filename.resolve())) or (
@@ -360,12 +380,8 @@ def file_digest(path: Path) -> str | None:
 
 
 def describe_sources(prepared: PreparedModel, root: Path, observation: Observation) -> dict:
-    from analint.review_source import sources
-
     modules = project_modules(root)
-    syntax, reasons = sources(
-        root, modules, _LOADED_SOURCES, {} if observation.observed_display else _CALLS
-    )
+    syntax, reasons = sources(root, modules, _LOADED_SOURCES, _CALLS, observation.observed_display)
     local_names = {module.__name__ for module in modules}
     for module in prepared.modules:
         if module not in modules:
@@ -507,9 +523,7 @@ def worker(request: str) -> None:
                     )
                 _LOADED_SOURCES[source] = data
                 code = self.source_to_code(data, str(source))
-                observation.codes.add(code)
                 observation.register_code(code)
-                observation.filenames.add(str(source))
                 return code
             finally:
                 observation.active = active
@@ -637,6 +651,7 @@ def validate_full(
 
     from analint.loader.python_loader import LoadError
     from analint.reporter.base import ValidationResult
+    from analint.validator.run_budget import RunBudget
 
     seconds = 5 if deadline is None else deadline
     for value in (seconds, coverage):
@@ -689,29 +704,12 @@ def validate_full(
                 result.interruption["elapsed_seconds"] = monotonic() - started
             return result
         except subprocess.TimeoutExpired:
+            timer = RunBudget(None, None)
             saved = directory / "checkpoint.pickle"
-            result = (
-                pickle.loads(saved.read_bytes())
-                if saved.is_file()
-                else ValidationResult("__partial__", "loading model")
-            )
-            if result.change_review is not None and "rule_deletions" in result.change_review:
-                from analint.full_review import mark_edited_checks
-                from analint.property_trials import finish_deletion_trials
-
-                finish_deletion_trials(result.change_review)
-                mark_edited_checks(result.change_review)
-            result.interruption = {
-                "limit": "deadline",
-                "stage": "worker",
-                "location": "fresh model process",
-                "backend": None,
-                "pending_checks": [],
-                "pending_actions": [],
-                "pending_change_rules": [],
-                "elapsed_seconds": monotonic() - started,
-                "obligation": "fresh model process",
-                "attempts": [],
-                "root_decisions": [],
-            }
-            return result
+            if saved.is_file():
+                timer.result = pickle.loads(saved.read_bytes())
+            timer.started = started
+            timer.stage = "worker"
+            timer.invariants_pending = False
+            timer.focus("fresh model process")
+            return timer.partial()

@@ -1081,12 +1081,33 @@ def test_default_shared_deadline_and_longer_override(tmp_path):
     assert complete["change_review"]["source_edits"]
 
 
-def test_metadata_observed_through_record_comparison_stays_open(tmp_path):
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "approve == other",
+        "repr(approve) == repr(other)",
+        "str(approve) == str(other)",
+        "f'{approve}' == f'{other}'",
+        "approve.model_dump()['description'] == other.model_dump()['description']",
+        "dict(approve)['description'] == dict(other)['description']",
+        "attrgetter('description')(approve) == attrgetter('description')(other)",
+        "object.__getattribute__(approve, 'description') == 'Other'",
+        "TypeAdapter(Action).dump_python(approve)['description'] == 'Other'",
+        "Action.__pydantic_serializer__.to_python(approve)['description'] == 'Other'",
+        "next(map(object.__getattribute__, [approve], ['description'])) == 'Other'",
+        "partial(object.__getattribute__, approve)('description') == 'Other'",
+    ],
+)
+def test_metadata_observed_through_record_comparison_stays_open(tmp_path, expression):
     source = (
-        MODEL.replace("approve = Action(", 'approve = Action(description="First", ')
+        (
+            "from functools import partial\nfrom operator import attrgetter\nfrom pydantic import TypeAdapter\n"
+            + MODEL
+        )
+        .replace("approve = Action(", 'approve = Action(description="First", ')
         .replace(
             "accept = Scenario",
-            'other = Action(id="other")\nsame = approve == other\naccept = Scenario',
+            f'other = Action(id="other")\nsame = {expression}\naccept = Scenario',
         )
         .replace("Applicant(age=18)", "Applicant(age=18, approved=same)")
         .replace("actions=[approve]", "actions=[approve, other]")
@@ -1903,3 +1924,94 @@ scenario_runner.evaluate = read_during_check
     path.with_name("late.py").write_text("# comment\nvalue = 18\n")
     review = full(path)["change_review"]
     assert review["read_edits"] == ["late.py"]
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "from dataclasses import dataclass\n@dataclass\nclass Row:\n    age: int = 18",
+        "from collections import namedtuple\nRow = namedtuple('Row', 'age', defaults=[18])",
+        "from typing import NamedTuple\nclass Row(NamedTuple):\n    age: int = 18",
+    ],
+)
+@pytest.mark.parametrize("edit", ["comment", "description"])
+def test_unchanged_standard_generated_methods(tmp_path, declaration, edit):
+    source = declaration + "\n" + MODEL.replace("age >= 18", "age >= Row().age")
+    path = baseline(tmp_path, source)
+    if edit == "comment":
+        path.write_text("# comment\n" + source)
+    else:
+        path.write_text(
+            source.replace("approve = Action(", 'approve = Action(description="New words", ')
+        )
+    full(path, code=0)
+
+
+def test_full_fast_comparison_keeps_routes_read_only(tmp_path):
+    path = baseline(
+        tmp_path,
+        MODEL
+        + "\nfrom analint import AlwaysHolds\nspec.queries.append(AlwaysHolds(Applicant.age >= 16, id='adult'))\n",
+    )
+    lock = path.with_name("analint.lock")
+    path.write_text("# comment\n" + path.read_text())
+    args = ("--base", "HEAD", "--full", "--fast", "-f", "json")
+    for _ in range(2):
+        check(path, *args)
+        assert not lock.exists()
+    check(path, "--fast")
+    assert lock.is_file()
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "add", "."],
+        cwd=tmp_path,
+        check=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "routes",
+            "--no-gpg-sign",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    check(path, *args)
+    lock.write_text(lock.read_text() + "\n# changed by user\n")
+    before = lock.read_bytes()
+    report = json.loads(check(path, *args, code=4))["change_review"]
+    assert report["read_edits"] == ["analint.lock"]
+    assert lock.read_bytes() == before
+
+
+def test_description_used_as_numeric_input(tmp_path):
+    source = (
+        ("from operator import attrgetter\n" + MODEL)
+        .replace("approve = Action(", 'approve = Action(description="18", ')
+        .replace(
+            "accept = Scenario",
+            'LIMIT = int(attrgetter("description")(approve))\naccept = Scenario',
+        )
+        .replace("Applicant(age=15)", "Applicant(age=min(LIMIT, 16) - 1)")
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace('description="18"', 'description="17"'))
+    review = full(path)["change_review"]
+    assert review["changes"] == []
+    assert review["source_locations"]
+
+
+def test_project_exec_remains_unverified(tmp_path):
+    source = 'exec("VALUE = 18")\n' + MODEL.replace("age >= 18", "age >= VALUE")
+    path = baseline(tmp_path, source)
+    path.write_text("# comment\n" + source)
+    assert any(
+        "Unverified executed code" in reason
+        for reason in full(path)["change_review"]["unsupported"]
+    )

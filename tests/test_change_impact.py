@@ -2738,3 +2738,295 @@ def test_unresolved_review_ignores_static_additions_and_unrelated_edits(spec):
         .replace("pre=[p]", "pre=[q]"),
     )
     assert report["unresolved_check_review"] == []
+
+
+def test_action_rules_record_last_guard_and_effect_without_execution(spec):
+    before = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('before-executed').touch()\n"
+        "stop = Action(id='payment/capture',\n"
+        "    pre=Payment.reviewed == True,\n"
+        "    effect=Set(Payment.paid, True),\n"
+        "    post=[Payment.paid == True], ensures=[Old(Payment.reviewed)],\n"
+        "    explore_pre=[Payment.open == True])\n"
+    )
+    after = (
+        "from pathlib import Path\n"
+        "Path(__file__).with_name('after-executed').touch()\n"
+        "stop = Action(id='payment/capture', effect=None, post=[])\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_action_rules"] == [
+        _check_row(
+            "stop",
+            "action",
+            "pre",
+            "removed",
+            _at("Payment.reviewed == True", 4, 0),
+            None,
+            check_id="payment/capture",
+        ),
+        _check_row(
+            "stop",
+            "action",
+            "effect",
+            "removed",
+            _at("Set(Payment.paid, True)", 5, 0),
+            None,
+            check_id="payment/capture",
+        ),
+    ]
+    assert report["changed_checks"] == [
+        _check_row(
+            "stop",
+            "action",
+            "post",
+            "removed",
+            _at("Payment.paid == True", 6, 0),
+            None,
+            check_id="payment/capture",
+        ),
+        _check_row(
+            "stop",
+            "action",
+            "ensures",
+            "removed",
+            _at("Old(Payment.reviewed)", 6, 0),
+            None,
+            check_id="payment/capture",
+        ),
+        _check_row(
+            "stop",
+            "action",
+            "explore_pre",
+            "removed",
+            _at("Payment.open == True", 7, 0),
+            None,
+            check_id="payment/capture",
+        ),
+    ]
+    assert report["changed"] == ["book/actions.py:stop"]
+    assert report == impact("HEAD", spec)
+    for marker in ("before-executed", "after-executed", "executed"):
+        assert not (spec / marker).exists()
+
+
+def test_action_rule_occurrences_and_replacements(spec):
+    before = "stop = Action(pre=[Box.n >= 1, p, p, q], effect=[e, e, f])\nclose = Action()\n"
+    after = (
+        "# shifted\n"
+        "stop = Action(pre=[Box.n >= 2, p, q, r, r], effect=[f, e])\n"
+        "close = Action(pre=True, effect=Add(Box.n, 1))\n"
+    )
+    assert _guards(spec, before, after)["changed_action_rules"] == [
+        _check_row("close", "action", "pre", "added", None, _at("True", 3, 0)),
+        _check_row("close", "action", "effect", "added", None, _at("Add(Box.n, 1)", 3, 0)),
+        _check_row(
+            "stop", "action", "pre", "review", _at("Box.n >= 1", 1, 0), _at("Box.n >= 2", 2, 0)
+        ),
+        _check_row("stop", "action", "pre", "review", _at("p", 1, 2), _at("r", 2, 3)),
+        _check_row("stop", "action", "pre", "added", None, _at("r", 2, 4)),
+        _check_row("stop", "action", "effect", "removed", _at("e", 1, 1), None),
+    ]
+
+
+def test_action_rule_order_tracks_relative_guard_order_only(spec):
+    before = (
+        "stop = Action(pre=[p, q, p], effect=[e, f, e])\n"
+        "close = Action(pre=[q, p])\n"
+        "shrink = Action(pre=[p, q, p])\n"
+    )
+    after = (
+        "stop = Action(pre=[q, p, p], effect=[f, e, e])\n"
+        "close = Action(pre=[p, q, p])\n"
+        "shrink = Action(pre=[q, p])\n"
+    )
+    assert _guards(spec, before, after)["changed_action_rules"] == [
+        _check_row("close", "action", "pre", "added", None, _at("p", 2, 0)),
+        _check_row("shrink", "action", "pre", "removed", _at("p", 3, 0), None),
+        _check_row("stop", "action", "pre", "review", _at("p", 1, 0), _at("p", 1, 1)),
+        _check_row("stop", "action", "pre", "review", _at("q", 1, 1), _at("q", 1, 0)),
+    ]
+
+
+def test_action_rule_declaration_changes(spec):
+    before = (
+        "deleted = Action()\n"
+        "factory = Action(id='direct/id', pre=[p], effect=[e])\n"
+        "direct = make_action(1)\n"
+        "opaque = make_action(1)\n"
+        "left, right = Action(), Action()\n"
+        "for i in items: save(Action(pre=[p]))\n"
+    )
+    after = (
+        "added: Action = analint.Action(id='added/id', pre=[p], effect=[e])\n"
+        "empty = Action()\n"
+        "factory = make_action()\n"
+        "direct = Action(id='new/id')\n"
+        "opaque = make_action(2)\n"
+        "left, right = Action(pre=[q]), Action(effect=[e])\n"
+        "for i in items: save(Action(pre=[q]))\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_action_rules"] == [
+        _check_row(
+            "added",
+            "action",
+            "declaration",
+            "added",
+            None,
+            _at(after.splitlines()[0], 1),
+            check_id="added/id",
+        ),
+        _check_row(
+            "deleted", "action", "declaration", "removed", _at(before.splitlines()[0], 1), None
+        ),
+        _check_row(
+            "direct",
+            "action",
+            "declaration",
+            "review",
+            _at(before.splitlines()[2], 3),
+            _at(after.splitlines()[3], 4),
+            check_id="new/id",
+        ),
+        _check_row("empty", "action", "declaration", "added", None, _at("empty = Action()", 2)),
+        _check_row(
+            "factory",
+            "action",
+            "declaration",
+            "review",
+            _at(before.splitlines()[1], 2),
+            _at(after.splitlines()[2], 3),
+            check_id="direct/id",
+        ),
+    ]
+    assert report["changed_checks"] == []
+    assert report["loop_review"] == [{"path": "book/actions.py", "before": [6], "after": [7]}]
+
+
+def test_action_rule_emissions_parameters_and_binding_filters(spec):
+    before = "stop = Action(emits=[Signal(code=1)], params=[src], where=src != dst)\n"
+    after = "stop = Action(emits=[Signal(code=2)], params=[src, dst], where=src == dst)\n"
+    assert _guards(spec, before, after)["changed_action_rules"] == [
+        _check_row(
+            "stop",
+            "action",
+            "emits",
+            "review",
+            _at("[Signal(code=1)]", 1),
+            _at("[Signal(code=2)]", 1),
+        ),
+        _check_row("stop", "action", "params", "review", _at("[src]", 1), _at("[src, dst]", 1)),
+        _check_row("stop", "action", "where", "review", _at("src != dst", 1), _at("src == dst", 1)),
+    ]
+
+
+def test_action_rule_opaque_inputs_and_independent_components(spec):
+    before = (
+        "stop = Action(pre=guards, effect=[*writes], emits=signals(1))\n"
+        "close = Action(pre=[p], effect=[e], **options)\n"
+        "unknown = Action(pre=make_rule(1), **options)\n"
+        "unpacked = Action(**options, pre=[p], effect=[e])\n"
+        "wrapped = Action(pre=make_rule())\n"
+    )
+    after = (
+        "stop = Action(pre=[], effect=[], emits=signals(2))\n"
+        "close = Action(effect=[f], **options)\n"
+        "unknown = Action(pre=make_rule(2), effect=[e], **options)\n"
+        "unpacked = Action(**new_options, pre=[q], effect=[])\n"
+        "wrapped = Action(pre=[make_rule()])\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_action_rules"] == [
+        _check_row("close", "action", "pre", "review", _at("[p]", 2), None),
+        _check_row("close", "action", "effect", "review", _at("e", 2, 0), _at("f", 2, 0)),
+        _check_row("stop", "action", "pre", "review", _at("guards", 1), _at("[]", 1)),
+        _check_row("stop", "action", "effect", "review", _at("[*writes]", 1), _at("[]", 1)),
+        _check_row("stop", "action", "emits", "review", _at("signals(1)", 1), _at("signals(2)", 1)),
+        _check_row(
+            "unknown", "action", "pre", "review", _at("make_rule(1)", 3), _at("make_rule(2)", 3)
+        ),
+        _check_row("unknown", "action", "effect", "review", None, _at("[e]", 3)),
+        _check_row(
+            "unpacked",
+            "action",
+            "declaration",
+            "review",
+            _at(before.splitlines()[3].partition(" = ")[2], 4),
+            _at(after.splitlines()[3].partition(" = ")[2], 4),
+        ),
+        _check_row("unpacked", "action", "pre", "review", _at("p", 4, 0), _at("q", 4, 0)),
+        _check_row("unpacked", "action", "effect", "removed", _at("e", 4, 0), None),
+        _check_row(
+            "wrapped", "action", "pre", "review", _at("make_rule()", 5), _at("[make_rule()]", 5)
+        ),
+    ]
+    assert report["changed_checks"] == [
+        _check_row(
+            "unpacked",
+            "action",
+            "declaration",
+            "review",
+            _at(before.splitlines()[3].partition(" = ")[2], 4),
+            _at(after.splitlines()[3].partition(" = ")[2], 4),
+        ),
+    ]
+
+
+def test_action_rule_constructor_aliases_resolve_per_revision(spec):
+    before = (
+        "from analint.models.action import Action as Make\n"
+        "from analint import Delete as Drop\n"
+        "from elsewhere import Action as Other\n"
+        "stop: Make = Make(pre=Box.n >= 1, effect=Drop(slot))\n"
+        "close = Other()\n"
+    )
+    after = (
+        "import analint as a\n"
+        "from analint import Action as Other\n"
+        "stop: a.Action = a.Action(pre=Box.n >= 2, effect=None)\n"
+        "close = Other()\n"
+    )
+    assert _guards(spec, before, after)["changed_action_rules"] == [
+        _check_row(
+            "close",
+            "action",
+            "declaration",
+            "review",
+            {**_at("close = Other()", 5), "constructor": None},
+            {**_at("close = Other()", 4), "constructor": "Action"},
+        ),
+        _check_row(
+            "stop", "action", "pre", "review", _at("Box.n >= 1", 4, 0), _at("Box.n >= 2", 3, 0)
+        ),
+        _check_row("stop", "action", "effect", "removed", _at("Drop(slot)", 4, 0), None),
+    ]
+
+
+def test_action_rule_benign_edits(spec):
+    before = (
+        "from analint import Action as Make\n"
+        "p = Box.n > 0\n"
+        "class Signal(Event): pass\n"
+        "stop: Make = Make(id='old', name='old', description='old', tags=['old'], family='old', "
+        "pre=Not(Box.flag), effect=Set(Box.n, 0), emits=Signal(), params=src, where=src != dst)\n"
+        "close = Make(pre=None, effect=[], emits=None, params=[], where=None)\n"
+        "opaque = Make(**options, pre=rules, effect=[e, f], post=[p])\n"
+        "shared = Make(pre=[p])\n"
+        "model = Spec(actions=[stop, close])\n"
+    )
+    after = (
+        "import analint as a\n"
+        "# shifted\n"
+        "p = Box.n > 1\n"
+        "class Signal(Event): pass\n"
+        "stop = a.Action(where=[src != dst], params=[src], emits=[Signal()], effect=[Set(Box.n,0)], "
+        "pre=[Not(Box.flag)], id='new', name='new', description='new', tags=[], family='new')\n"
+        "close = a.Action()\n"
+        "opaque = a.Action(effect=[f,e], pre=rules, post=[p, q], **options)\n"
+        "shared = a.Action(pre=[p])\n"
+        "model = Spec(actions=[close])\n"
+    )
+    report = _guards(spec, before, after)
+    assert report["changed_action_rules"] == report["changed_checks"] == []

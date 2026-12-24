@@ -1023,6 +1023,201 @@ def changed_checks(before: _Snapshot, after: _Snapshot) -> list[dict]:
     return rows
 
 
+_ACTION_COMPONENTS = ("pre", "effect", "emits", "params", "where")
+_GUARD_CALLS = {
+    "And",
+    "Or",
+    "Not",
+    "Implies",
+    "In",
+    "IsNull",
+    "IsNotNull",
+    "Present",
+    "Exists",
+    "ForAll",
+    "Enabled",
+    "If",
+    "Param",
+}
+
+
+def _action_items(
+    snapshot: _Snapshot, key: str, node: ast.expr | None, component: str
+) -> list[ast.expr] | None:
+    """Listify only where the number of occurrences is visible in source."""
+    match node:
+        case None | ast.Constant(value=None):
+            return []
+        case ast.List(elts=items):
+            return None if any(isinstance(item, ast.Starred) for item in items) else items
+        case ast.Compare() | ast.Constant(value=True | False) if component in ("pre", "where"):
+            return [node]
+        case ast.Call(func=func):
+            kind = _constructor_kind(snapshot, key, func)
+            if (
+                (component in ("pre", "where") and kind in _GUARD_CALLS)
+                or (
+                    component == "effect" and kind in ("Set", "Add", "Subtract", "Create", "Delete")
+                )
+                or (component == "params" and kind == "Param")
+            ):
+                return [node]
+    if component == "emits":
+        target = _registration_target(
+            snapshot, key, node.func if isinstance(node, ast.Call) else node
+        )
+        if (
+            target is not None
+            and target in snapshot.definitions
+            and isinstance(snapshot.definitions[target].node, ast.ClassDef)
+        ):
+            return [node]
+    return None
+
+
+def _action_occurrence_changes(
+    old: list[ast.expr], new: list[ast.expr], component: str
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    old_keys, new_keys = [_syntax(node) for node in old], [_syntax(node) for node in new]
+    # Prefer order-preserving matches for pure insertions or deletions, even
+    # with duplicates. Otherwise match identical occurrences globally.
+    if (positions := _subsequence(old_keys, new_keys)) is not None:
+        retained = dict(enumerate(positions))
+    elif (positions := _subsequence(new_keys, old_keys)) is not None:
+        retained = {i: j for j, i in enumerate(positions)}
+    else:
+        by_syntax = defaultdict(deque)
+        for j, syntax in enumerate(new_keys):
+            by_syntax[syntax].append(j)
+        retained = {}
+        for i, syntax in enumerate(old_keys):
+            if by_syntax[syntax]:
+                retained[i] = by_syntax[syntax].popleft()
+    if component == "pre":
+        # Insertions and deletions alone preserve the order of retained guards.
+        for (i, j), expected in zip(retained.items(), sorted(retained.values()), strict=True):
+            if j != expected:
+                yield "review", _evidence(old[i], i), _evidence(new[j], j)
+    matched = set(retained.values())
+    removed = (i for i in range(len(old)) if i not in retained)
+    added = (j for j in range(len(new)) if j not in matched)
+    for i, j in zip_longest(removed, added):
+        yield (
+            "added" if i is None else "removed" if j is None else "review",
+            _evidence(old[i], i) if i is not None else None,
+            _evidence(new[j], j) if j is not None else None,
+        )
+
+
+def _action_component_changes(
+    before: _Snapshot,
+    after: _Snapshot,
+    key: str,
+    old: _Constructor,
+    new: _Constructor,
+    component: str,
+) -> Iterator[tuple[str, dict | None, dict | None]]:
+    previous = next((kw.value for kw in old.call.keywords if kw.arg == component), None)
+    current = next((kw.value for kw in new.call.keywords if kw.arg == component), None)
+    if _syntax(previous) == _syntax(current):
+        return
+
+    def items(
+        snapshot: _Snapshot, constructor: _Constructor, value: ast.expr | None
+    ) -> list[ast.expr] | None:
+        if value is None and (
+            constructor.call.args or any(kw.arg is None for kw in constructor.call.keywords)
+        ):
+            return None  # The omitted field may be supplied by unpacking.
+        return _action_items(snapshot, key, value, component)
+
+    a, b = items(before, old, previous), items(after, new, current)
+    if a is not None and b is not None:
+        if component in ("pre", "effect"):
+            yield from _action_occurrence_changes(a, b, component)
+            return
+        if [_syntax(item) for item in a] == [_syntax(item) for item in b]:
+            return
+    # An explicit singleton is evidence of a reference's use as a scalar.
+    # Unknown helper calls may change the number of items they generate.
+    if (
+        isinstance(previous, ast.Name | ast.Attribute | ast.Subscript)
+        and b is not None
+        and len(b) == 1
+        and _syntax(previous) == _syntax(b[0])
+    ) or (
+        isinstance(current, ast.Name | ast.Attribute | ast.Subscript)
+        and a is not None
+        and len(a) == 1
+        and _syntax(current) == _syntax(a[0])
+    ):
+        return
+    yield "review", _evidence(previous), _evidence(current)
+
+
+def changed_action_rules(before: _Snapshot, after: _Snapshot) -> list[dict]:
+    """Inventory directly written business rules, independently of check loss."""
+    rows = []
+    for key in sorted(before.definitions.keys() | after.definitions.keys()):
+        old, new = _named_call(before, key), _named_call(after, key)
+        old_action = old is not None and old.kind == "Action"
+        new_action = new is not None and new.kind == "Action"
+        if not (old_action or new_action):
+            continue
+        action = old if old_action else new
+        assert action is not None
+        identity = _check_identity(key, action, _check_arguments(action))
+        if not (old_action and new_action):
+            previous, current = before.definitions.get(key), after.definitions.get(key)
+            a = _evidence(previous.node if previous else None)
+            b = _evidence(current.node if current else None)
+            if a is not None and b is not None and _syntax(previous.node) == _syntax(current.node):
+                # Import-only changes can leave the rendered declaration identical.
+                a["constructor"] = old.kind if old else None
+                b["constructor"] = new.kind if new else None
+            rows.append(
+                {
+                    **identity,
+                    "component": "declaration",
+                    "classification": "added"
+                    if previous is None
+                    else "removed"
+                    if current is None
+                    else "review",
+                    "before": a,
+                    "after": b,
+                }
+            )
+            continue
+        assert old is not None and new is not None
+        if _opaque_signature(old, compared=_MODEL_PREDICATES) != _opaque_signature(
+            new, compared=_MODEL_PREDICATES
+        ):
+            rows.append(
+                {
+                    **identity,
+                    "component": "declaration",
+                    "classification": "review",
+                    "before": _evidence(old.call),
+                    "after": _evidence(new.call),
+                }
+            )
+        for component in _ACTION_COMPONENTS:
+            for classification, a, b in _action_component_changes(
+                before, after, key, old, new, component
+            ):
+                rows.append(
+                    {
+                        **identity,
+                        "component": component,
+                        "classification": classification,
+                        "before": a,
+                        "after": b,
+                    }
+                )
+    return rows
+
+
 _MEMBERSHIP_KINDS = {
     "scenarios": {"Scenario"},
     "flows": {"Flow"},
@@ -1863,6 +2058,7 @@ def impact(base: str, path: Path) -> dict:
     try:
         _, relative, commit, before, after = _source_pair(base, path)
         inventory = changed_checks(before, after)
+        action_rules = changed_action_rules(before, after)
         dependency_review = _check_dependency_review(before, after)
         membership = _membership_review(before, after)
         unresolved = _unresolved_check_review(before, after)
@@ -1878,6 +2074,10 @@ def impact(base: str, path: Path) -> dict:
             "Changed top-level loops require review. Compare loaded checks and examples.",
             "Independent copies of a rule may have no shared reference.",
             "Comparison hints cover simple same-module Action.pre comparisons only.",
+            "Action rule changes are source evidence for directly written named Action declarations,"
+            " including unregistered declarations. Shared-definition-only and registration changes"
+            " are outside this inventory, as are actions generated by unpacking, loops or factories"
+            " in both revisions. The evidence cannot prove registration, reachability or weakening.",
             "Membership review covers one explicit Spec and its directly imported Contracts.",
             "Check dependency review follows retained chains of simple module-level values."
             " Generated expressions, model declarations and opaque unpackings remain outside its scope.",
@@ -1888,6 +2088,7 @@ def impact(base: str, path: Path) -> dict:
         "loop_review": _loop_review(before, after),
         "statement_review": _statement_changes(before.statements, after.statements),
         "changed_checks": inventory,
+        "changed_action_rules": action_rules,
         "check_dependency_review": dependency_review,
         "membership_review": membership,
         "unresolved_check_review": unresolved,

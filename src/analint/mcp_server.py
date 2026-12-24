@@ -303,6 +303,14 @@ def build_server() -> Any:
         per declaring module, including from analint import Reachable as Goal
         and import analint as a with a.Reachable(...), also for Spec and Contract.
         Direct imports from Analint submodules work with or without aliases.
+        `changed_action_rules` inventories directly written named Action
+        declarations, including additions, deletions and replacements. For
+        matched actions it reports added, removed and edited guard and effect
+        occurrences, guard order changes, and edits to emits, params and where.
+        Changed opaque arguments receive review. This is source evidence and
+        cannot prove registration, reachability or weakening. Changes confined
+        to shared definitions or registrations, and actions produced by tuple
+        unpacking, loops or factories in both revisions, are outside its scope.
         `check_dependency_review` follows retained chains of named values in
         matched checks, including explicit local import aliases and module
         attributes. Whole named arguments forwarded through pure aliases use

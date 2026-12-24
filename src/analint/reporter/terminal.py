@@ -507,20 +507,25 @@ def _deletion_location(row: dict) -> str:
     return f"{location}.{row['path']}" if "path" in row else location
 
 
-def _print_guard_restorations(report: dict) -> None:
+def _print_restorations(report: dict, label: str, component: str) -> None:
     console.print(
-        f"  Guard restorations ({len(report['rows'])}, {report['pending']} pending)", markup=False
+        f"  {label} restorations ({len(report['rows'])}, {report['pending']} pending)", markup=False
     )
     for row in report["rows"]:
         before, after = row["before"], row["after"]
         sides = [
             f"{item['expression']} (line {item['line']}"
-            + (f", pre[{item['index']}]" if "index" in item else "")
+            + (f", {component}[{item['index']}]" if "index" in item else "")
             + ")"
             if item
             else "absent"
             for item in (before, after)
         ]
+        if component == "effect" and row["status"] == "unavailable":
+            if before is None:
+                sides[0] = "unknown"
+            if after is None:
+                sides[1] = "unmatched"
         detail = f"{row['action_id']} ({row['source']['id']}) {' → '.join(sides)}: {row['status']}"
         if failure := row.get("first_failure"):
             check = (
@@ -663,7 +668,8 @@ def _print_change_review(review: dict) -> None:
             f"    {inventory['pending_examples']} unfinished example trials (rows unavailable)"
         )
     console.print("    Missed removals may be redundant. Missed replacements may be equivalent.")
-    _print_guard_restorations(review["guard_restorations"])
+    _print_restorations(review["guard_restorations"], "Guard", "pre")
+    _print_restorations(review["effect_restorations"], "Effect", "effect")
     console.print("  See change_review in -f json for all review evidence.")
 
 

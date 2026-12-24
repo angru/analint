@@ -1,4 +1,4 @@
-"""Plan full-review guard trials from source evidence and the loaded model."""
+"""Plan and replay full-review restoration trials."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from typing import Any, cast
 from analint import (
     And,
     Enabled,
+    If,
     Implies,
     In,
     IsNotNull,
@@ -23,12 +24,16 @@ from analint import (
 )
 from analint.example_trials import Trial, example_outcome, example_skip_reason, relevant_examples
 from analint.impact import (
+    _action_items,
+    _evidence,
     _named_call,
     _reads,
     _retained_occurrences,
     _Snapshot,
 )
 from analint.models.action import Action
+from analint.models.conditional import _If
+from analint.models.effect import Add, Set, Subtract
 from analint.models.enabled import _Enabled
 from analint.models.entity import Entity, EntityMeta, FieldDescriptor
 from analint.models.expr import _AddExpr, _FloorDivExpr, _MulExpr, _SubExpr
@@ -83,6 +88,8 @@ _DSL_NODES = (
     *_ARITHMETIC.values(),
 )
 _MISSING = object()
+RESTORATION_SECTIONS = {"pre": "guard_restorations", "effect": "effect_restorations"}
+_EFFECTS = (Set, Add, Subtract)
 
 
 class _Unavailable(ValueError):
@@ -98,28 +105,32 @@ def _direct_value(node: ast.stmt) -> ast.expr | None:
     return None
 
 
-def _guard_list(snapshot: _Snapshot, key: str) -> tuple[ast.Call, list[ast.expr]]:
+def _opaque_action_arguments(call: ast.Call) -> bool:
+    return bool(call.args) or any(kw.arg is None for kw in call.keywords)
+
+
+def _action_call(snapshot: _Snapshot, key: str, kind: str) -> ast.Call:
     constructor = _named_call(snapshot, key)
     if constructor is None or constructor.kind != "Action":
         raise _Unavailable("Both versions need a direct Action declaration.")
     call = constructor.call
-    if (
-        _direct_value(snapshot.definitions[key].node) is not call
-        or call.args
-        or any(kw.arg is None for kw in call.keywords)
-    ):
+    if _direct_value(snapshot.definitions[key].node) is not call or _opaque_action_arguments(call):
         raise _Unavailable("Action declarations must be direct and use explicit keywords.")
     for kw in call.keywords:
         if kw.arg in ("params", "family") and not (
             isinstance(kw.value, ast.List) and not kw.value.elts and kw.arg == "params"
         ):
-            raise _Unavailable("Parameterized actions are outside guard restoration scope.")
+            raise _Unavailable(f"Parameterized actions are outside {kind} restoration scope.")
+    return call
+
+
+def _guard_list(call: ast.Call) -> list[ast.expr]:
     pre = next((kw.value for kw in call.keywords if kw.arg == "pre"), None)
     if pre is None:
-        return call, []
+        return []
     if not isinstance(pre, ast.List) or any(isinstance(item, ast.Starred) for item in pre.elts):
         raise _Unavailable("Both versions need an explicit pre list without unpacking.")
-    return call, pre.elts
+    return pre.elts
 
 
 type _Alignment = tuple[dict[int, int], list[int], list[int]]
@@ -202,7 +213,7 @@ def _writes(tree: ast.Module) -> Counter[str]:
     return names
 
 
-def _same_value(expected: Any, actual: Any) -> bool:
+def _same_value(expected: Any, actual: Any, *, effect: bool = False) -> bool:
     """Compare known DSL shapes without calling overloaded predicate equality."""
     if expected is actual:
         return True
@@ -212,17 +223,20 @@ def _same_value(expected: Any, actual: Any) -> bool:
         return expected == actual
     if type(expected) is list:
         return len(expected) == len(actual) and all(
-            _same_value(a, b) for a, b in zip(expected, actual, strict=True)
+            _same_value(a, b, effect=effect) for a, b in zip(expected, actual, strict=True)
         )
     if type(expected) is dict:
         return (
             all(type(key) is str for key in actual)
             and expected.keys() == actual.keys()
-            and all(_same_value(value, actual[key]) for key, value in expected.items())
+            and all(
+                _same_value(value, actual[key], effect=effect) for key, value in expected.items()
+            )
         )
-    if type(expected) in _DSL_NODES:
+    if type(expected) in _DSL_NODES or (effect and type(expected) in (*_EFFECTS, _If)):
         return all(
-            _same_value(vars(expected)[f.name], vars(actual)[f.name]) for f in fields(expected)
+            _same_value(vars(expected)[f.name], vars(actual)[f.name], effect=effect)
+            for f in fields(expected)
         )
     return False
 
@@ -262,13 +276,14 @@ def _local_key(snapshot: _Snapshot, key: str, spelling: str) -> str | None:
     return None
 
 
-class _SourceGuards:
+class _SourceRestorations:
     def __init__(
         self, before: _Snapshot, after: _Snapshot, spec: Spec, modules: dict[str, dict]
     ) -> None:
         self.before = before
         self.after = after
         self.actions = {id(action) for action in spec.actions}
+        self.entities = {id(entity) for entity in spec.entities}
         self.scoped = {id(scope.entity_cls) for scope in spec.scopes}
         self.modules = modules
         self.writes = [
@@ -315,24 +330,24 @@ class _SourceGuards:
                 return vars(owner)["_member_map_"].get(node.attr, _MISSING)
         return _MISSING
 
-    def _local(self, key: str, node: ast.expr) -> tuple[str, Any]:
+    def _local(self, key: str, node: ast.expr, kind: str = "guard") -> tuple[str, Any]:
         file = key.rpartition(":")[0]
         spelling = _dotted_name(node)
         old = _local_key(self.before, key, spelling)
         new = _local_key(self.after, key, spelling)
         if old is None or old != new or not self._single(f"{file}:{spelling.split('.')[0]}"):
-            raise _Unavailable("A guard binding changed between revisions.")
+            raise _Unavailable(f"A {kind} binding changed between revisions.")
         self._unchanged(old)
         origin, _, name = old.rpartition(":")
         value = self.modules.get(origin, {}).get(name, _MISSING)
         if value is _MISSING or self._read(file, node) is not value:
-            raise _Unavailable("A local guard binding does not match the loaded module.")
+            raise _Unavailable(f"A local {kind} binding does not match the loaded module.")
         return old, value
 
-    def _field(self, key: str, node: ast.expr) -> tuple[str, FieldDescriptor]:
+    def _field(self, key: str, node: ast.expr, kind: str = "guard") -> tuple[str, FieldDescriptor]:
         if not isinstance(node, ast.Attribute):
             raise _Unavailable("Expected a direct singleton entity field.")
-        ref, entity = self._local(key, node.value)
+        ref, entity = self._local(key, node.value, kind)
         declaration = self.after.definitions[ref].node
         if (
             not isinstance(declaration, ast.ClassDef)
@@ -340,11 +355,33 @@ class _SourceGuards:
             or not issubclass(entity, Entity)
             or id(entity) in self.scoped
         ):
-            raise _Unavailable("Guard field needs an unchanged local singleton entity.")
+            raise _Unavailable(
+                f"{kind.capitalize()} field needs an unchanged local singleton entity."
+            )
         desc = vars(entity).get(node.attr)
         if type(desc) is not FieldDescriptor or desc.entity_cls is not entity:
-            raise _Unavailable("Guard field must be declared directly on its entity.")
+            raise _Unavailable(
+                f"{kind.capitalize()} field must be declared directly on its entity."
+            )
         return ref, desc
+
+    def _enum_member(
+        self, key: str, ref: str, desc: FieldDescriptor, node: ast.Attribute, kind: str
+    ) -> Any:
+        enum_ref, enum = self._local(key, node.value, kind)
+        annotation = desc.entity_cls.__annotations__.get(desc.field_name)
+        if isinstance(annotation, str):
+            annotation = self.modules[ref.rpartition(":")[0]].get(annotation)
+        if (
+            type(enum) is EnumType
+            and annotation is enum
+            and isinstance(self.after.definitions[enum_ref].node, ast.ClassDef)
+            and enum.__bases__ in ((Enum,), (StrEnum,))
+        ):
+            member = vars(enum)["_member_map_"].get(node.attr)
+            if type(member) is enum:
+                return member
+        return _MISSING
 
     def simple(
         self, key: str, node: ast.expr | None, *, named: bool = True
@@ -372,35 +409,27 @@ class _SourceGuards:
                 if type(value) in (bool, int):
                     return desc, operators[reverse](desc, value)
                 if isinstance(rhs, ast.Attribute) and operators[0] in (_Eq, _Ne):
-                    enum_ref, enum = self._local(key, rhs.value)
-                    entity = desc.entity_cls
-                    annotation = entity.__annotations__.get(desc.field_name)
-                    if isinstance(annotation, str):
-                        annotation = self.modules[ref.rpartition(":")[0]].get(annotation)
-                    if (
-                        type(enum) is EnumType
-                        and annotation is enum
-                        and isinstance(self.after.definitions[enum_ref].node, ast.ClassDef)
-                        and enum.__bases__ in ((Enum,), (StrEnum,))
-                    ):
-                        member = vars(enum)["_member_map_"].get(rhs.attr)
-                        if type(member) is enum:
-                            return desc, operators[0](desc, member)
+                    member = self._enum_member(key, ref, desc, rhs, "guard")
+                    if member is not _MISSING:
+                        return desc, operators[0](desc, member)
         raise _Unavailable("Guard is outside the simple boolean, literal or enum whitelist.")
 
-    def _current(self, file: str, node: ast.expr) -> Any:
+    def _current(self, file: str, node: ast.expr, *, effect: bool = False) -> Any:
         """Recognize retained expressions for order checking without running spec code."""
         if (value := _literal(node)) is not _MISSING:
             return value
         if isinstance(node, ast.List):
-            return [self._current(file, item) for item in node.elts]
+            return [self._current(file, item, effect=effect) for item in node.elts]
         if isinstance(node, ast.BinOp) and (op := _ARITHMETIC.get(type(node.op))) is not None:
-            return op(self._current(file, node.left), self._current(file, node.right))
+            return op(
+                self._current(file, node.left, effect=effect),
+                self._current(file, node.right, effect=effect),
+            )
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             operators = _COMPARISONS.get(type(node.ops[0]))
             if operators is not None:
-                left = self._current(file, node.left)
-                right = self._current(file, node.comparators[0])
+                left = self._current(file, node.left, effect=effect)
+                right = self._current(file, node.comparators[0], effect=effect)
                 symbolic = (FieldDescriptor, *_ARITHMETIC.values())
                 if type(left) in symbolic:
                     return operators[0](left, right)
@@ -408,10 +437,11 @@ class _SourceGuards:
                     return operators[1](right, left)
         if isinstance(node, ast.Call) and all(kw.arg is not None for kw in node.keywords):
             factory = self._read(file, node.func)
-            if any(factory is item for item in _FACTORIES):
-                args = [self._current(file, arg) for arg in node.args]
+            factories = (*_FACTORIES, If) if effect else _FACTORIES
+            if any(factory is item for item in factories):
+                args = [self._current(file, arg, effect=effect) for arg in node.args]
                 kwargs = {
-                    kw.arg: self._current(file, kw.value)
+                    kw.arg: self._current(file, kw.value, effect=effect)
                     for kw in node.keywords
                     if kw.arg is not None
                 }
@@ -430,23 +460,29 @@ class _SourceGuards:
                     return _MISSING
         return self._read(file, node)
 
-    def action(self, key: str) -> tuple[Action, list[ast.expr], list[ast.expr], _Alignment]:
-        old_call, old = _guard_list(self.before, key)
-        new_call, new = _guard_list(self.after, key)
+    def _action(self, key: str, old_call: ast.Call, new_call: ast.Call, kind: str) -> Action:
         file, _, name = key.rpartition(":")
         loaded = self.modules.get(file, {}).get(name)
-        if (
-            not self._single(key)
-            or self._read(file, new_call.func) is not Action
-            or self._constructor_binding(self.before, file, old_call.func)
-            != self._constructor_binding(self.after, file, new_call.func)
-            or type(loaded) is not Action
-            or id(loaded) not in self.actions
-        ):
+        if not self._single(key) or self._read(file, new_call.func) is not Action:
+            raise _Unavailable("No unambiguous registered non-parameterized Action binding.")
+        stable = kind == "guard"
+        previous = self._constructor_binding(self.before, file, old_call.func, stable=stable)
+        current = self._constructor_binding(self.after, file, new_call.func, stable=stable)
+        origins = {"analint.Action", "analint.models.action.Action"}
+        matched = previous == current if stable else {previous, current} <= origins
+        if not matched or type(loaded) is not Action or id(loaded) not in self.actions:
             raise _Unavailable("No unambiguous registered non-parameterized Action binding.")
         action = cast(Action, loaded)
         if action.params or action.family or action._bindings is not None:
-            raise _Unavailable("Parameterized actions are outside guard restoration scope.")
+            raise _Unavailable(f"Parameterized actions are outside {kind} restoration scope.")
+        return action
+
+    def guards(self, key: str) -> tuple[Action, list[ast.expr], list[ast.expr], _Alignment]:
+        old_call = _action_call(self.before, key, "guard")
+        new_call = _action_call(self.after, key, "guard")
+        old, new = _guard_list(old_call), _guard_list(new_call)
+        action = self._action(key, old_call, new_call, "guard")
+        file = key.rpartition(":")[0]
         if (
             type(action.pre) is not list
             or len(new) != len(action.pre)
@@ -460,7 +496,110 @@ class _SourceGuards:
             )
         return action, old, new, _alignment(old, new)
 
-    def _constructor_binding(self, snapshot: _Snapshot, file: str, func: ast.expr) -> str:
+    def _effect_parts(
+        self, snapshot: _Snapshot, key: str, node: ast.expr
+    ) -> tuple[type[Set] | type[Add] | type[Subtract], ast.expr, ast.expr]:
+        if not isinstance(node, ast.Call):
+            raise _Unavailable("Expected a direct Set, Add or Subtract effect.")
+        file = key.rpartition(":")[0]
+        origin = self._constructor_binding(snapshot, file, node.func, "Effect", stable=False)
+        factory = next(
+            (
+                cls
+                for cls in _EFFECTS
+                if origin in (f"analint.{cls.__name__}", f"{cls.__module__}.{cls.__name__}")
+            ),
+            None,
+        )
+        if factory is None or (
+            snapshot is self.after and self._read(file, node.func) is not factory
+        ):
+            raise _Unavailable(
+                "Effect constructor does not match a directly imported Analint effect."
+            )
+        operand = "value" if factory is Set else "amount"
+        names = ("field", operand)
+        args = dict(zip(names, node.args, strict=False))
+        if len(node.args) <= 2 and not any(isinstance(arg, ast.Starred) for arg in node.args):
+            for kw in node.keywords:
+                if kw.arg not in names or kw.arg in args:
+                    break
+                args[kw.arg] = kw.value
+            else:
+                if args.keys() == set(names):
+                    return factory, args["field"], args[operand]
+        raise _Unavailable("Effect needs explicit field and operand arguments without unpacking.")
+
+    def _simple_effect(self, snapshot: _Snapshot, key: str, node: ast.expr) -> Set | Add | Subtract:
+        factory, field, operand = self._effect_parts(snapshot, key, node)
+        ref, desc = self._field(key, field, "effect")
+        assert isinstance(field, ast.Attribute)
+        if id(desc.entity_cls) not in self.entities or desc.field_name != field.attr:
+            raise _Unavailable("Effect target must be a field of an entity in the current model.")
+        value = _literal(operand)
+        if factory is Set and isinstance(operand, ast.Attribute):
+            value = self._enum_member(key, ref, desc, operand, "effect")
+            if value is not _MISSING:
+                return Set(desc, value)
+        if type(value) is int or (factory is Set and type(value) is bool):
+            return factory(desc, value)
+        raise _Unavailable("Effect operand is outside the integer, boolean or enum whitelist.")
+
+    def effects(
+        self, key: str
+    ) -> tuple[Action, list[ast.expr], list[ast.expr], list[int | None], list[int]]:
+        old_call = _action_call(self.before, key, "effect")
+        new_call = _action_call(self.after, key, "effect")
+        action = self._action(key, old_call, new_call, "effect")
+        file = key.rpartition(":")[0]
+        lists = []
+        for snapshot, call in ((self.before, old_call), (self.after, new_call)):
+            value = next((kw.value for kw in call.keywords if kw.arg == "effect"), None)
+            items = _action_items(snapshot, key, value, "effect")
+            if items is None:
+                raise _Unavailable("Both versions need explicit effects without unpacking.")
+            lists.append(items)
+        old, new = lists
+        if type(action.effect) is not list or len(new) != len(action.effect):
+            raise _Unavailable("Current effect list length does not match the loaded action.")
+        current_targets = []
+        for node, loaded in zip(new, action.effect, strict=True):
+            expression = ast.unparse(node)
+            try:
+                factory, field, operand = self._effect_parts(self.after, key, node)
+            except _Unavailable as exc:
+                raise _Unavailable(f"Cannot verify current effect {expression}: {exc}") from exc
+            desc = self._read(file, field)
+            value = self._current(file, operand, effect=True)
+            if value is _MISSING:
+                raise _Unavailable(f"Cannot verify the operand of current effect {expression}.")
+            expected = factory(desc, value)
+            if not _same_value(expected, loaded, effect=True):
+                raise _Unavailable(
+                    f"Current effect list order or values do not match the loaded action "
+                    f"at {expression}."
+                )
+            current_targets.append(id(desc))
+        previous_targets = []
+        for node in old:
+            try:
+                _, field, _ = self._effect_parts(self.before, key, node)
+                _, desc = self._field(key, field, "effect")
+            except _Unavailable:
+                previous_targets.append(None)
+            else:
+                previous_targets.append(id(desc))
+        return action, old, new, previous_targets, current_targets
+
+    def _constructor_binding(
+        self,
+        snapshot: _Snapshot,
+        file: str,
+        func: ast.expr,
+        label: str = "Action",
+        *,
+        stable: bool = True,
+    ) -> str:
         imports = snapshot.external_imports[file]
         match func:
             case ast.Name(id=name):
@@ -468,10 +607,22 @@ class _SourceGuards:
             case ast.Attribute(value=ast.Name(id=name), attr=attr):
                 suffix = "." + attr
             case _:
-                raise _Unavailable("Action constructor must be directly imported.")
+                raise _Unavailable(f"{label} constructor must be directly imported.")
         origin = imports.get(name, "") + suffix
-        if not self._single(f"{file}:{name}") or not origin.startswith("analint."):
-            raise _Unavailable("Action constructor binding is opaque or changed.")
+        counts = self.writes[int(snapshot is self.after)][file]
+        if (
+            not origin.startswith("analint.")
+            or counts[name] != 1
+            or (stable and not self._single(f"{file}:{name}"))
+        ):
+            raise _Unavailable(f"{label} constructor binding is opaque or changed.")
+        if not stable and not any(
+            isinstance(stmt, (ast.Import, ast.ImportFrom))
+            and (stmt.lineno, stmt.col_offset) < (func.lineno, func.col_offset)
+            and any((a.asname or a.name.split(".")[0]) == name for a in stmt.names)
+            for stmt in snapshot.module_nodes[file].body
+        ):
+            raise _Unavailable(f"{label} constructor must be directly imported before use.")
         return origin
 
 
@@ -482,11 +633,24 @@ def prepare_restorations(
     spec: Spec,
     modules: list[ModuleType],
     changes: list[dict],
-) -> tuple[dict, dict[int, Trial]]:
-    """Return JSON-ready evidence and separate executable trials keyed by row index."""
-    edits = [r for r in changes if r["component"] == "pre" and r["classification"] != "added"]
-    if not edits:
-        return {"rows": [], "pending": 0, "status": "completed"}, {}
+) -> tuple[dict[str, dict], dict[str, dict[int, Trial]]]:
+    """Return evidence by section and executable trials by component and row index."""
+    edits = {part: [] for part in RESTORATION_SECTIONS}
+    for row in changes:
+        part = row["component"]
+        if part not in edits or row["classification"] == "added":
+            continue
+        if part == "effect" and row["before"] is None:
+            previous = _named_call(before, row["key"])
+            if previous is not None and not _opaque_action_arguments(previous.call):
+                continue  # The old action truly omitted its effects.
+        edits[part].append(row)
+    if not any(edits.values()):
+        return {
+            section: {"rows": [], "pending": 0, "status": "completed"}
+            for section in RESTORATION_SECTIONS.values()
+        }, {}
+
     bindings = {}
     for module in modules:
         names = vars(module)
@@ -494,44 +658,48 @@ def prepare_restorations(
             path = Path(filename).resolve()
             if path.is_relative_to(root):
                 bindings[str(path.relative_to(root))] = names
-    source = _SourceGuards(before, after, spec, bindings)
+    source = _SourceRestorations(before, after, spec, bindings)
+    reports, plans = {}, {}
+    for part, section in RESTORATION_SECTIONS.items():
+        reports[section], plans[part] = _prepare_trials(source, edits[part], part)
+    return reports, plans
+
+
+def _prepare_trials(
+    source: _SourceRestorations, edits: list[dict], part: str
+) -> tuple[dict, dict[int, Trial]]:
     rows, plans, actions = [], {}, {}
     for change in edits:
         key = change["key"]
         row = {
             "action_id": change["id"],
-            "source": {"id": key, "line": after.definitions[key].line},
+            "source": {"id": key, "line": source.after.definitions[key].line},
             "classification": change["classification"],
             "before": change["before"],
             "after": change["after"],
         }
+        index = (row["before"] or {}).get("index")
+        if part == "effect" and index is not None:
+            # Impact pairs unmatched occurrences by order. Show only target-based pairs here.
+            row["after"] = None
         try:
             if key not in actions:
                 try:
-                    actions[key] = source.action(key)
+                    actions[key] = source.guards(key) if part == "pre" else source.effects(key)
                 except _Unavailable as exc:
                     actions[key] = str(exc)
             prepared = actions[key]
             if isinstance(prepared, str):
                 raise _Unavailable(prepared)
-            action, old, new, (retained, old_anchors, new_anchors) = prepared
+            action = prepared[0]
             row["action_id"] = action.id
-            index = (row["before"] or {}).get("index")
-            target = (row["after"] or {}).get("index")
-            if index is None or (row["after"] is not None and target is None) or index in retained:
+            if index is None:
                 raise _Unavailable("No unambiguous removed or replaced occurrence.")
-            position = _position(index, target, old_anchors, new_anchors, len(old), len(new))
-            desc, restored = source.simple(key, old[index])
-            pre = list(action.pre)
-            if target is None:
-                pre.insert(position, restored)
+            if part == "pre":
+                position, variant = _restore_guard(source, key, prepared, row, index)
             else:
-                current_desc, expected = source.simple(key, new[target])
-                if current_desc is not desc or not _same_value(expected, pre[target]):
-                    raise _Unavailable("Replacement must match the loaded guard on the same field.")
-                pre[target] = restored
-            variant = action.model_copy(update={"pre": pre})
-            plans[len(rows)] = Trial(action, variant, "pre", index, row["before"]["expression"])
+                position, variant = _restore_effect(source, key, prepared, row, index)
+            plans[len(rows)] = Trial(action, variant, part, index, row["before"]["expression"])
             row.update(
                 target_index=position,
                 status="unresolved",
@@ -545,6 +713,73 @@ def prepare_restorations(
     report = {"rows": rows}
     finish_restorations(report)
     return report, plans
+
+
+def _restore_guard(
+    source: _SourceRestorations,
+    key: str,
+    prepared: tuple[Action, list[ast.expr], list[ast.expr], _Alignment],
+    row: dict,
+    index: int,
+) -> tuple[int, Action]:
+    action, old, new, (retained, old_anchors, new_anchors) = prepared
+    target = (row["after"] or {}).get("index")
+    if (row["after"] is not None and target is None) or index in retained:
+        raise _Unavailable("No unambiguous removed or replaced occurrence.")
+    position = _position(index, target, old_anchors, new_anchors, len(old), len(new))
+    desc, restored = source.simple(key, old[index])
+    pre = list(action.pre)
+    if target is None:
+        pre.insert(position, restored)
+    else:
+        current_desc, expected = source.simple(key, new[target])
+        if current_desc is not desc or not _same_value(expected, pre[target]):
+            raise _Unavailable("Replacement must match the loaded guard on the same field.")
+        pre[target] = restored
+    return position, action.model_copy(update={"pre": pre})
+
+
+def _restore_effect(
+    source: _SourceRestorations,
+    key: str,
+    prepared: tuple[Action, list[ast.expr], list[ast.expr], list[int | None], list[int]],
+    row: dict,
+    index: int,
+) -> tuple[int, Action]:
+    action, old, new, previous_targets, current_targets = prepared
+    target = previous_targets[index]
+    if target is not None and (
+        previous_targets.count(target) != 1 or current_targets.count(target) > 1
+    ):
+        raise _Unavailable("Multiple writes make effect target correspondence ambiguous.")
+    position = (
+        current_targets.index(target) if target is not None and target in current_targets else None
+    )
+    if position is not None:
+        row.update(classification="review", after=_evidence(new[position], position))
+    restored = source._simple_effect(source.before, key, old[index])
+    effects = list(action.effect)
+    if position is not None:
+        expected = source._simple_effect(source.after, key, new[position])
+        if not _same_value(expected, effects[position], effect=True):
+            raise _Unavailable("Replacement must match the loaded effect on the same field.")
+        effects[position] = restored
+    else:
+        retained = set(
+            _retained_occurrences(
+                [ast.dump(node) for node in old], [ast.dump(node) for node in new]
+            ).values()
+        )
+        if any(
+            t not in previous_targets and i not in retained for i, t in enumerate(current_targets)
+        ):
+            raise _Unavailable(
+                "A removed target and newly written targets make the edit ambiguous."
+            )
+        row.update(classification="removed", after=None)
+        position = len(effects)
+        effects.append(restored)
+    return position, action.model_copy(update={"effect": effects})
 
 
 def finish_restorations(report: dict) -> None:
@@ -569,11 +804,12 @@ def _focus(stage: str, backend: str, trial: Trial) -> None:
 
 
 def replay_restoration_examples(
-    spec: Spec, result: ValidationResult, plans: dict[int, Trial], *, valid: bool
+    spec: Spec, result: ValidationResult, part: str, plans: dict[int, Trial], *, valid: bool
 ) -> None:
     review = result.change_review
     assert review is not None
-    rows = review["guard_restorations"]["rows"]
+    section = RESTORATION_SECTIONS[part]
+    rows = review[section]["rows"]
     reason = example_skip_reason(spec, result, valid=valid)
     skip = property_skip(review["property_trials"]["baseline"])
     for index, trial in plans.items():
@@ -586,7 +822,7 @@ def replay_restoration_examples(
                 "reason": reason,
             }
             continue
-        _focus("guard_restoration_examples", "stock", trial)
+        _focus(f"{section.removesuffix('s')}_examples", "stock", trial)
         with ModelMemo().activate():
             outcome = example_outcome(spec, relevant_examples(spec, trial.action), trial)
         row = {**row, "example_status": outcome["status"]}
@@ -607,6 +843,7 @@ def replay_restoration_examples(
 def replay_restoration_properties(
     spec: Spec,
     result: ValidationResult,
+    part: str,
     plans: dict[int, Trial],
     *,
     max_states: int | None,
@@ -614,7 +851,8 @@ def replay_restoration_properties(
     fast: bool,
 ) -> None:
     assert result.change_review is not None
-    report = result.change_review["guard_restorations"]
+    section = RESTORATION_SECTIONS[part]
+    report = result.change_review[section]
     rows = report["rows"]
     for index, trial in plans.items():
         row = rows[index]
@@ -623,7 +861,7 @@ def replay_restoration_properties(
             or row["property_status"] != "pending"
         ):
             continue
-        _focus("guard_restoration_properties", "auto" if fast else "stock", trial)
+        _focus(f"{section.removesuffix('s')}_properties", "auto" if fast else "stock", trial)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
         status = outcome["status"]
         rows[index] = {

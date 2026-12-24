@@ -125,7 +125,7 @@ class RunBudget:
         result.filter_firing_notes()
         report_action_execution(result, self.selection)
         if result.change_review is not None:
-            from analint.guard_restorations import finish_restorations
+            from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
             from analint.reporter.rule_deletions import report_rule_deletions
 
             for name in ("example_trials", "property_trials"):
@@ -150,7 +150,8 @@ class RunBudget:
                         total=total, pending=total, reason="Property trials did not start."
                     )
             report_rule_deletions(result.change_review)
-            finish_restorations(result.change_review["guard_restorations"])
+            for section in RESTORATION_SECTIONS.values():
+                finish_restorations(result.change_review[section])
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()

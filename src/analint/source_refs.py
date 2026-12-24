@@ -165,7 +165,7 @@ def _affected_actions(
 
 def review_changes(
     base: str, path: Path, spec: Spec, modules: list[ModuleType]
-) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[int, Trial]]:
+) -> tuple[str, dict[str, _ActionPath], bool, dict, dict[str, dict[int, Trial]]]:
     """Keep the source inventory and registered-action scope on the same revision pair."""
     from analint.guard_restorations import prepare_restorations
 
@@ -213,7 +213,7 @@ def review_changes(
     restorations, trials = prepare_restorations(
         root, before, after, spec, modules, report["changed_action_rules"]
     )
-    report["guard_restorations"] = restorations
+    report.update(restorations)
     return commit, concrete, edited or bool(report["open_reasons"]), report, trials
 
 

@@ -564,7 +564,7 @@ def _print_change_review(review: dict) -> None:
                 console.print(f"    … {group['omitted']} more in JSON.")
     if inventory := compact.get("rule_deletions"):
         console.print(
-            f"  Deletion trials: {escape(str(inventory['counts']))}; {review['example_trials']['pending']} example trials pending, {review['property_trials']['pending']} property trials pending."
+            f"  Deletion trials: {', '.join(f'{count} {status}' for status, count in inventory['counts'].items())}; {review['example_trials']['pending']} example trials pending, {review['property_trials']['pending']} property trials pending."
         )
         for item in inventory["examples"]:
             console.print(

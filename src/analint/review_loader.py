@@ -183,12 +183,7 @@ class Observation:
         self.direct_reads: set[str] = set()
         self.reasons: set[str] = set()
         self.codes: set[CodeType] = set()
-        self.observed_display: set[str] = set()
-        from pydantic import main as pydantic_main
-
         from analint import Field
-        from analint.models.param import bind_action, instantiate_action
-        from analint.models.root import model_nodes
 
         metadata = {}
         for cls, fields in {Field: {"description"}, **DISPLAY}.items():
@@ -200,85 +195,21 @@ class Observation:
                 (i, name) for i, name in enumerate(positional) if name in fields
             }
 
-        def constructor(cls: Any) -> tuple:
-            members = tuple((name, id(value)) for name, value in vars(cls).items())
-            methods = (cls, cls.__init__, cls.__new__)
-            return members, tuple((method, getattr(method, "__code__", None)) for method in methods)
-
-        reflection = (*DISPLAY, object, pydantic_main.BaseModel, object.__getattribute__)
         monitoring = sys.monitoring
         monitoring.use_tool_id(4, "analint review")
 
         def call(code: CodeType, offset: int, target: Any, arg: Any) -> None:
             if isinstance(target, MethodType) and target.__func__ is Thread.start:
                 self.reasons.add("Cannot track all file reads in project threads")
-            if any(arg is obj for obj in reflection):
-                self.observed_display.update(*DISPLAY.values())
-            elif type(arg) in DISPLAY and not (
-                isinstance(target, (FunctionType, MethodType, type))
-                and str(target.__module__).startswith("analint.")
-            ):
-                self.observed_display.update(DISPLAY[type(arg)])
             site = tuple(list(code.co_positions())[offset // 2])
             fields = next((fields for cls, fields in metadata.items() if target is cls), set())
-            if fields and constructor(target) != constructors[target]:
-                self.reasons.add(f"Runtime constructor changed: {target.__name__}")
             calls = _CALLS.setdefault(code.co_filename, {})
             calls[site] = calls.get(site, fields) & fields
 
-        events = monitoring.events
-        monitoring.register_callback(4, events.CALL, call)
-
-        def entered(code: CodeType, offset: int) -> Any:
-            frame = sys._getframe(1)
-            if code not in self.codes and frame.f_globals.get("__name__", "").startswith(
-                ("analint.", "pydantic.")
-            ):
-                return monitoring.DISABLE
-            if self.active and code in self.codes and self.project_caller(constructor_codes):
-                self.observed_display.update(*DISPLAY.values())
-            elif self.active:
-                for value in frame.f_locals.values():
-                    if type(value) in DISPLAY and self.project_caller():
-                        self.observed_display.update(DISPLAY[type(value)])
-            return None
-
-        monitoring.register_callback(4, events.PY_START, entered)
-        monitoring.register_callback(4, events.PY_RESUME, entered)
-        monitoring.set_events(4, events.PY_START | events.PY_RESUME)
-
-        # These operations traverse, copy or assign records without exposing display text.
-        plumbing = {
-            model_nodes.__code__,
-            instantiate_action.__code__,
-            pydantic_main.BaseModel.__setattr__.__code__,
-        }
-        if setter := getattr(pydantic_main, "_model_field_setattr_handler", None):
-            plumbing.add(setter.__code__)
-
-        def watch(fields: set[str]) -> Callable:
-            inspected = fields | {"__dict__", "__pydantic_serializer__", "__pydantic_fields_set__"}
-
-            def read(obj: Any, name: str) -> Any:
-                if self.active and name in inspected:
-                    caller = sys._getframe(1)
-                    copying = (
-                        caller.f_code is bind_action.__code__
-                        and caller.f_locals.get("concrete") is obj
-                    )
-                    if caller.f_code not in plumbing and not copying and self.project_caller():
-                        self.observed_display.update({name} if name in fields else fields)
-                return object.__getattribute__(obj, name)
-
-            return read
-
-        for cls, fields in DISPLAY.items():
-            cls.__getattribute__ = watch(fields)  # ty: ignore[invalid-assignment]
+        monitoring.register_callback(4, monitoring.events.CALL, call)
         builder = getattr(dataclasses, "_FuncBuilder", None)
         generate = builder.add_fns_to_class if builder else dataclasses._create_fn  # ty: ignore[missing-attribute]
         self.generators = {generate.__code__, namedtuple.__code__}
-        constructors = {cls: constructor(cls) for cls in metadata}
-        constructor_codes = {code for _, methods in constructors.values() for _, code in methods}
         self.runtime = runtime_bindings()
 
         sys.addaudithook(self.audit)
@@ -295,19 +226,16 @@ class Observation:
             setattr(os._Environ, name, observe(getattr(os._Environ, name)))
 
     def register_code(self, code: CodeType) -> None:
-        # Raw attribute hooks can bypass or temporarily replace field observation.
-        if {"__dict__", "__getattribute__"}.intersection(code.co_names + code.co_consts):
-            self.observed_display.update(*DISPLAY.values())
         self.codes.add(code)
         sys.monitoring.set_local_events(4, code, sys.monitoring.events.CALL)
         for child in code.co_consts:
             if isinstance(child, CodeType):
                 self.register_code(child)
 
-    def project_caller(self, codes: Set[CodeType] | None = None) -> bool:
+    def project_caller(self) -> bool:
         frame = sys._getframe(1)
         while frame:
-            if frame.f_code in (codes if codes is not None else self.codes):
+            if frame.f_code in self.codes:
                 return True
             frame = frame.f_back
         return False
@@ -373,7 +301,7 @@ class Observation:
     def finish(
         self, snapshot: dict, prepared: PreparedModel, other_reads: Set[str] = frozenset()
     ) -> None:
-        snapshot.update(describe_sources(prepared, self.root, self))
+        snapshot.update(describe_sources(prepared, self.root))
         modules = set(snapshot["syntax"])
         reads = (self.reads.keys() - modules) | self.direct_reads | other_reads
         reads |= modules - snapshot["loading_sources"]
@@ -415,9 +343,9 @@ def file_digest(path: Path) -> str | None:
     return None
 
 
-def describe_sources(prepared: PreparedModel, root: Path, observation: Observation) -> dict:
+def describe_sources(prepared: PreparedModel, root: Path) -> dict:
     modules = project_modules(root)
-    syntax, reasons = sources(root, modules, _LOADED_SOURCES, _CALLS, observation.observed_display)
+    syntax, reasons = sources(root, modules, _LOADED_SOURCES, _CALLS)
     local_names = {module.__name__ for module in modules}
     for module in prepared.modules:
         if module not in modules:

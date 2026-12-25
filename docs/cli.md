@@ -504,20 +504,20 @@ models, no new diagnostics, and the same project modules with equal Python
 syntax trees. The typed snapshot covers composed membership, declared and bound
 actions, ordered rules, checks and fixtures, field domains, lifecycles, scopes,
 initial relations and exploration restrictions. Tags and domain fields named
-`name` or `description` participate in comparison. Literal display metadata on
-verified DSL constructors may be ignored when the project does not observe the
-field, including through record representations, comparisons, serialization or
-inspection of the supplied fields. Passing records into unfamiliar Python code,
-invoking project callbacks from constructors, or changing runtime constructors
-can keep the edit open. Direct access to Python attribute hooks can also make
-display text part of the source comparison.
+`name` or `description` participate in comparison. Literal display metadata
+at DSL constructor calls is ignored, unless a loaded project module accesses an
+attribute with that name, for example `action.description`. A display text that
+changes a rule or check through any other route is still caught by the model
+comparison. If the loaded models stay equal, a text read by less direct means,
+such as `repr()` or reflection, is not reported.
 Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
 Project files opened during loading or checks are compared across both trees,
 including data files and untracked inputs outside the entry directory. Project
-modules first imported during checking count as read files. Changed read files, unverified origins, runtime modifications and unobservable reads
-(such as project subprocesses) keep review open. Changes to unread files alone
-do not block PASS. Full review observes trusted Python execution and is not a
+modules first imported during checking count as read files. Changed read files,
+unverified origins, runtime modifications and unobservable reads (such as
+project subprocesses) keep review open. Changes to unread files alone do not
+block PASS. Full review observes trusted Python execution and is not a
 sandbox or a proof of independence from arbitrary native or external code.
 File observation covers opens, including attempted opens. Filesystem metadata
 queries such as `Path.exists()` or `stat()` alone do not count as file reads.

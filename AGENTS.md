@@ -657,8 +657,9 @@ Full PASS requires completed passing unfiltered current validation, identical
 supported typed snapshots, no new diagnostics and the same loaded project
 modules with equal syntax trees. See `review_snapshot.py`, `review_source.py`,
 `review_loader.py` and `full_review.py`. Normalize only comments, formatting and
-literal display metadata at verified constructor calls when display values are
-unobserved by the project. Compare files read by either worker while loading or
+literal display metadata at DSL constructor calls, and only when no loaded project
+module accesses an attribute with that name. Do not add tracking of indirect
+reads: the model comparison covers every text that changes a rule or check. Compare files read by either worker while loading or
 checking, including untracked files. Modules first imported during checking count
 as read files. Unverified origins, unsupported records,
 changed read files and unobservable inputs keep review open. Equal loaded values

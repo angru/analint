@@ -35,10 +35,9 @@ def sources(
     modules: list[ModuleType],
     loaded: dict[Path, bytes],
     calls: dict,
-    observed: set[str],
 ) -> tuple[dict, list[str]]:
     reasons = []
-    result = {}
+    trees = {}
     verified = set()
     for module in modules:
         source = Path(module.__file__ or "")
@@ -59,12 +58,22 @@ def sources(
             if source.read_bytes() != loaded[source]:
                 reasons.append(f"Source changed during loading or checking: {path}")
             name = module.__name__ if not module.__name__.startswith("_analint_entry_") else path
-            tree = ast.parse(loaded[source])
-            result[path] = (name, normalize(tree, calls.get(str(source), {}), observed))
+            trees[path] = (name, ast.parse(loaded[source]), calls.get(str(source), {}))
         except (OSError, SyntaxError, UnicodeError) as exc:
             reasons.append(f"Cannot inspect {path}: {exc}")
     for source in loaded.keys() - verified:
         reasons.append(f"Unverified loaded module: {source.relative_to(root)}")
+    # Display text the project itself reads by attribute stays part of the comparison.
+    observed = {
+        node.attr
+        for _, tree, _ in trees.values()
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+    }
+    result = {
+        path: (name, normalize(tree, sites, observed))
+        for path, (name, tree, sites) in trees.items()
+    }
     return result, sorted(reasons)
 
 

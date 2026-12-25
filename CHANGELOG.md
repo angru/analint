@@ -16,9 +16,8 @@ All notable changes to this project are documented here. The format is based on
   completed passing current validation, equal supported loaded models, no new
   diagnostics and equal syntax across loaded project modules. Comments,
   formatting and verified literal display metadata can pass even in generated
-  specs. Display fields read through representations, serialization or reflection
-  remain part of the source comparison. Changed constructor bindings and
-  project callbacks from constructors keep affected metadata edits open. Route locks are read-only during full review.
+  specs, unless project code accesses a display attribute of that name.
+  Route locks are read-only during full review.
   Changed read files or unverified inputs keep review open. Equal models
   with other syntax edits report INCONCLUSIVE with file and line locations,
   marking removed syntax with `(base)`. Compact output bounds read-file previews.

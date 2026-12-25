@@ -1,0 +1,1091 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A Python DSL for declaring and verifying how a system behaves">
+      
+      
+      
+        <link rel="canonical" href="https://angru.github.io/analint/reviewing-specs/">
+      
+      
+        <link rel="prev" href="../agents/">
+      
+      
+        <link rel="next" href="../examples/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Reviewing a specification - analint</title>
+      
+    
+    
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#reviewing-a-specification-that-passes" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href=".." title="analint" class="md-header__button md-logo" aria-label="analint" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            analint
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Reviewing a specification
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/angru/analint" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    angru/analint
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href=".." title="analint" class="md-nav__button md-logo" aria-label="analint" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    analint
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/angru/analint" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    angru/analint
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href=".." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Your first spec
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../concepts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Verification concepts
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../dsl/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    DSL reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    For AI agents
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reviewing a specification
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reviewing a specification
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#a-booking-desk-with-three-seats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A booking desk with three seats
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A booking desk with three seats">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#three-ways-to-get-a-misleading-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Three ways to get a misleading PASS
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-runnable-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A runnable review
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#try-to-fool-the-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try to fool the examples
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keep-requirements-separate-from-search-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep requirements separate from search limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#trace-inputs-across-processes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trace inputs across processes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-a-larger-specification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review a larger specification
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-put-in-the-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to put in the review
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../examples/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Examples
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#a-booking-desk-with-three-seats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A booking desk with three seats
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="A booking desk with three seats">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#three-ways-to-get-a-misleading-pass" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Three ways to get a misleading PASS
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#a-runnable-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A runnable review
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#try-to-fool-the-examples" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Try to fool the examples
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#keep-requirements-separate-from-search-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Keep requirements separate from search limits
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#trace-inputs-across-processes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Trace inputs across processes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#review-a-larger-specification" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Review a larger specification
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-to-put-in-the-review" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What to put in the review
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="reviewing-a-specification-that-passes">Reviewing a specification that passes</h1>
+<p>Start with one question. <strong>If a developer broke this requirement in exactly one
+place, which check would fail?</strong> Name the action, the input, and the observable
+result before reading the implementation. A passing run establishes properties
+of the declared model. The link to the requirement still needs evidence.</p>
+<h2 id="a-booking-desk-with-three-seats">A booking desk with three seats</h2>
+<p>Suppose an operator gives you this rule.</p>
+<blockquote>
+<p>Three seats are available. Confirmed bookings and temporary holds share that
+capacity. The desk and the website may each sell a free seat. A customer
+may confirm a hold even when all seats are taken. The desk cannot sell
+while it is closed.</p>
+</blockquote>
+<p>Write down the decisions in the operator's units. These rows are small enough
+for a reviewer to check without reading Python.</p>
+<table>
+<thead>
+<tr>
+<th>Confirmed</th>
+<th>Held</th>
+<th>Desk</th>
+<th>New desk sale</th>
+<th>New web sale</th>
+<th>Confirm a hold</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>1</td>
+<td>Open</td>
+<td>Allow</td>
+<td>Allow</td>
+<td>Allow</td>
+</tr>
+<tr>
+<td>2</td>
+<td>1</td>
+<td>Open</td>
+<td>Refuse</td>
+<td>Refuse</td>
+<td>Allow, ending at 3 confirmed and 0 held</td>
+</tr>
+<tr>
+<td>1</td>
+<td>1</td>
+<td>Closed</td>
+<td>Refuse</td>
+<td>Allow</td>
+<td>Allow</td>
+</tr>
+</tbody>
+</table>
+<p>The question at capacity is whether the action <strong>uses another seat</strong>. Sharing
+the capacity guard across all three actions would introduce a bug. Sharing it
+across just the two sales prevents their limits from drifting apart.</p>
+<h3 id="three-ways-to-get-a-misleading-pass">Three ways to get a misleading PASS</h3>
+<table>
+<thead>
+<tr>
+<th>Tempting shortcut</th>
+<th>What can go wrong</th>
+<th>Stronger example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Build the full-house example with <code>confirmed=CAPACITY - 1</code> and <code>held=1</code>.</td>
+<td>Raise the limit to four and the example moves with it.</td>
+<td>Keep an independently sourced refusal at 2 confirmed and 1 held, and an acceptance at 1 and 1.</td>
+</tr>
+<tr>
+<td>Test a full desk sale with the desk closed.</td>
+<td>The refusal survives removal of the capacity guard.</td>
+<td>Keep the desk open for the capacity test. Close it in a separate test with a free seat.</td>
+</tr>
+<tr>
+<td>Exercise capacity only at the desk because the website shares its predicate.</td>
+<td>The website can stop using that predicate without breaking the desk tests.</td>
+<td>Exercise both entry points. Also confirm a hold at capacity and check both counters.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="a-runnable-review">A runnable review</h3>
+<p>Save this as <code>spec.py</code> in an empty directory. The documentation tests run
+this block and deliberately break it. The fixed numbers in the examples
+are independent evidence for the rule. They are meant to stay fixed if
+someone edits <code>CAPACITY</code> by mistake.</p>
+<div class="highlight"><span class="filename">spec.py</span><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">analint</span><span class="w"> </span><span class="kn">import</span> <span class="n">Action</span><span class="p">,</span> <span class="n">Add</span><span class="p">,</span> <span class="n">Entity</span><span class="p">,</span> <span class="n">Expect</span><span class="p">,</span> <span class="n">Scenario</span><span class="p">,</span> <span class="n">Spec</span><span class="p">,</span> <span class="n">Subtract</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Seats</span><span class="p">(</span><span class="n">Entity</span><span class="p">):</span>
+    <span class="n">confirmed</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="n">held</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="n">desk_open</span><span class="p">:</span> <span class="nb">bool</span> <span class="o">=</span> <span class="kc">True</span>
+
+
+<span class="n">CAPACITY</span> <span class="o">=</span> <span class="mi">3</span>
+<span class="n">free_seat</span> <span class="o">=</span> <span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span> <span class="o">+</span> <span class="n">Seats</span><span class="o">.</span><span class="n">held</span> <span class="o">&lt;</span> <span class="n">CAPACITY</span>
+<span class="n">desk_sale</span> <span class="o">=</span> <span class="n">Action</span><span class="p">(</span><span class="n">pre</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="o">.</span><span class="n">desk_open</span><span class="p">,</span> <span class="n">free_seat</span><span class="p">],</span> <span class="n">effect</span><span class="o">=</span><span class="p">[</span><span class="n">Add</span><span class="p">(</span><span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span><span class="p">,</span> <span class="mi">1</span><span class="p">)])</span>
+<span class="n">web_sale</span> <span class="o">=</span> <span class="n">Action</span><span class="p">(</span><span class="n">pre</span><span class="o">=</span><span class="p">[</span><span class="n">free_seat</span><span class="p">],</span> <span class="n">effect</span><span class="o">=</span><span class="p">[</span><span class="n">Add</span><span class="p">(</span><span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span><span class="p">,</span> <span class="mi">1</span><span class="p">)])</span>
+<span class="n">confirm_hold</span> <span class="o">=</span> <span class="n">Action</span><span class="p">(</span>
+    <span class="n">pre</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="o">.</span><span class="n">held</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">],</span>
+    <span class="n">effect</span><span class="o">=</span><span class="p">[</span><span class="n">Subtract</span><span class="p">(</span><span class="n">Seats</span><span class="o">.</span><span class="n">held</span><span class="p">,</span> <span class="mi">1</span><span class="p">),</span> <span class="n">Add</span><span class="p">(</span><span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span><span class="p">,</span> <span class="mi">1</span><span class="p">)],</span>
+<span class="p">)</span>
+
+<span class="n">sales</span> <span class="o">=</span> <span class="p">[</span>
+    <span class="n">Scenario</span><span class="p">(</span>
+        <span class="nb">id</span><span class="o">=</span><span class="sa">f</span><span class="s2">&quot;</span><span class="si">{</span><span class="n">channel</span><span class="si">}</span><span class="s2">_</span><span class="si">{</span><span class="n">case</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">,</span>
+        <span class="n">action</span><span class="o">=</span><span class="n">action</span><span class="p">,</span>
+        <span class="n">given</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="p">(</span><span class="n">confirmed</span><span class="o">=</span><span class="n">confirmed</span><span class="p">,</span> <span class="n">held</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">desk_open</span><span class="o">=</span><span class="n">opened</span><span class="p">)],</span>
+        <span class="n">expected</span><span class="o">=</span><span class="n">expected</span><span class="p">,</span>
+        <span class="n">then</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span> <span class="o">==</span> <span class="mi">2</span><span class="p">,</span> <span class="n">Seats</span><span class="o">.</span><span class="n">held</span> <span class="o">==</span> <span class="mi">1</span><span class="p">]</span> <span class="k">if</span> <span class="n">expected</span> <span class="o">==</span> <span class="n">Expect</span><span class="o">.</span><span class="n">PASS</span> <span class="k">else</span> <span class="p">[],</span>
+    <span class="p">)</span>
+    <span class="k">for</span> <span class="n">channel</span><span class="p">,</span> <span class="n">action</span> <span class="ow">in</span> <span class="p">((</span><span class="s2">&quot;desk&quot;</span><span class="p">,</span> <span class="n">desk_sale</span><span class="p">),</span> <span class="p">(</span><span class="s2">&quot;web&quot;</span><span class="p">,</span> <span class="n">web_sale</span><span class="p">))</span>
+    <span class="k">for</span> <span class="n">case</span><span class="p">,</span> <span class="n">confirmed</span><span class="p">,</span> <span class="n">opened</span><span class="p">,</span> <span class="n">expected</span> <span class="ow">in</span> <span class="p">(</span>
+        <span class="p">(</span><span class="s2">&quot;last&quot;</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="kc">True</span><span class="p">,</span> <span class="n">Expect</span><span class="o">.</span><span class="n">PASS</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">&quot;full&quot;</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="kc">True</span><span class="p">,</span> <span class="n">Expect</span><span class="o">.</span><span class="n">FAIL</span><span class="p">),</span>
+        <span class="p">(</span><span class="s2">&quot;closed&quot;</span><span class="p">,</span> <span class="mi">1</span><span class="p">,</span> <span class="kc">False</span><span class="p">,</span> <span class="n">Expect</span><span class="o">.</span><span class="n">FAIL</span> <span class="k">if</span> <span class="n">channel</span> <span class="o">==</span> <span class="s2">&quot;desk&quot;</span> <span class="k">else</span> <span class="n">Expect</span><span class="o">.</span><span class="n">PASS</span><span class="p">),</span>
+    <span class="p">)</span>
+<span class="p">]</span>
+<span class="n">convert_full</span> <span class="o">=</span> <span class="n">Scenario</span><span class="p">(</span>
+    <span class="n">action</span><span class="o">=</span><span class="n">confirm_hold</span><span class="p">,</span>
+    <span class="n">given</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="p">(</span><span class="n">confirmed</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">held</span><span class="o">=</span><span class="mi">1</span><span class="p">)],</span>
+    <span class="n">then</span><span class="o">=</span><span class="p">[</span><span class="n">Seats</span><span class="o">.</span><span class="n">confirmed</span> <span class="o">==</span> <span class="mi">3</span><span class="p">,</span> <span class="n">Seats</span><span class="o">.</span><span class="n">held</span> <span class="o">==</span> <span class="mi">0</span><span class="p">],</span>
+<span class="p">)</span>
+<span class="n">spec</span> <span class="o">=</span> <span class="n">Spec</span><span class="p">(</span>
+    <span class="nb">id</span><span class="o">=</span><span class="s2">&quot;seats&quot;</span><span class="p">,</span>
+    <span class="n">name</span><span class="o">=</span><span class="s2">&quot;Seat reservations&quot;</span><span class="p">,</span>
+    <span class="n">actions</span><span class="o">=</span><span class="p">[</span><span class="n">desk_sale</span><span class="p">,</span> <span class="n">web_sale</span><span class="p">,</span> <span class="n">confirm_hold</span><span class="p">],</span>
+    <span class="n">scenarios</span><span class="o">=</span><span class="p">[</span><span class="o">*</span><span class="n">sales</span><span class="p">,</span> <span class="n">convert_full</span><span class="p">],</span>
+<span class="p">)</span>
+</code></pre></div>
+<p>Run these commands from that directory with analint 0.14.0 or later.</p>
+<div class="highlight"><pre><span></span><code>analint<span class="w"> </span>check<span class="w"> </span>.<span class="w"> </span>--strict
+analint<span class="w"> </span>refs<span class="w"> </span>--actions<span class="w"> </span>CAPACITY<span class="w"> </span>-p<span class="w"> </span>.
+analint<span class="w"> </span>show<span class="w"> </span>scenario<span class="w"> </span>desk_full<span class="w"> </span>-p<span class="w"> </span>.
+analint<span class="w"> </span>check<span class="w"> </span>.<span class="w"> </span>--only<span class="w"> </span>scenario:desk_full<span class="w"> </span>--only<span class="w"> </span>scenario:web_full<span class="w"> </span>--only<span class="w"> </span>scenario:convert_full
+</code></pre></div>
+<p>The full run should pass seven scenarios. <code>refs --actions</code> should show
+<code>CAPACITY → free_seat → desk_sale</code> and <code>CAPACITY → free_seat → web_sale</code>.
+The missing path to <code>confirm_hold</code> is intentional. A source graph alone
+cannot tell you whether it is missing by design. Read the requirement.</p>
+<h3 id="try-to-fool-the-examples">Try to fool the examples</h3>
+<p>In a disposable copy, make <strong>one edit at a time</strong>. Run the full check after
+each edit and restore the original before trying the next. Inspect the failed
+IDs and the reason. A syntax error, failed import or unrelated warning is
+not evidence that the example detects the defect.</p>
+<table>
+<thead>
+<tr>
+<th>Edit</th>
+<th>Expected failures</th>
+<th>What it tests</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Change <code>CAPACITY = 3</code> to <code>CAPACITY = 4</code>.</td>
+<td><code>desk_full</code>, <code>web_full</code></td>
+<td>Independent limits</td>
+</tr>
+<tr>
+<td>Remove <code>free_seat</code> from the desk guard only.</td>
+<td><code>desk_full</code></td>
+<td>The open desk actually checks capacity</td>
+</tr>
+<tr>
+<td>Add <code>free_seat</code> to the guard of <code>confirm_hold</code>.</td>
+<td><code>convert_full</code></td>
+<td>Converting an existing hold stays possible</td>
+</tr>
+</tbody>
+</table>
+<p>Now weaken the examples in separate copies and try to get a misleading PASS.</p>
+<ol>
+<li><strong>Moving boundary.</strong> Raise the limit to four. Change the <code>full</code> row from
+   <code>2</code> confirmed seats to <code>CAPACITY - 1</code>. Both examples now test a total of
+   four. Neither catches the newly allowed sale at three.</li>
+<li><strong>Masked refusal.</strong> Remove the desk capacity guard. Set <code>opened=False</code>
+   in the <code>full</code> row. The desk refuses because it is closed. Which other
+   guard could cause the same refusal in your spec?</li>
+<li><strong>Untested entry point.</strong> Remove the website capacity guard and omit
+   only <code>web_full</code> from the generated cases. Six scenarios pass. The desk
+   still uses the shared predicate, so testing it says nothing about the website.</li>
+</ol>
+<p>Every run above passes <code>--strict</code>. Each has lost a different piece of evidence.</p>
+<p>For a real change, start with the one bypass that would be most costly to
+miss. A <a href="../cli/"><code>--what-if</code> file</a> can add independent examples. To remove an
+existing guard for an experiment, edit only a disposable copy. Keep the
+example in the project and discard the broken implementation.</p>
+<h2 id="keep-requirements-separate-from-search-limits">Keep requirements separate from search limits</h2>
+<p>Imagine the operator now allows 300 seats. A slow check is a reason to
+inspect the state space. Adding <code>Seats.confirmed &lt; 3</code> to <code>desk_sale.pre</code>
+would silently change what the desk sells. Moving that expression to
+<code>explore_pre</code> preserves concrete sales but still hides the fourth sale from
+exploration through this action. Neither approach establishes what happens
+at 300. Keep a fixed boundary example at 300, record any smaller search
+domain and state which question remains unanswered. Check
+<code>exploration_limited</code> on each passing property. Exercise the fourth sale in
+a flow even if the action fired on the first three sales.</p>
+<p>For this example, the default state has zero holds and no action creates
+one. The <code>convert_full</code> scenario exercises a supplied snapshot. It cannot
+establish that a customer can obtain a hold. If the requirement includes
+placing holds, model that transition and check the whole journey from the
+intended start. See <a href="../concepts/#initial-states-and-domains">initial states</a>
+and <a href="../concepts/#slices-budgets-and-repeated-checks">search limits</a>.</p>
+<h2 id="trace-inputs-across-processes">Trace inputs across processes</h2>
+<p>Suppose another process adds a <code>has_hold</code> flag to decide whether a customer
+can confirm a seat. A fixture with <code>has_hold=True</code> can stay true even after
+the customer converts the last hold. For the single pool above, start with
+one hold, run <code>confirm_hold</code>, check that <code>Seats.held</code> fell to zero and require
+<code>Refused(confirm_hold)</code> on the next attempt. This tests that the first
+operation consumed the right to confirm.</p>
+<p>Use <code>analint refs Seats.held -p PATH</code> to find who writes and reads the count.
+Check identity and timing before reusing it. If several customers share
+the pool, a positive total alone cannot establish who owns a hold. If a
+separate system reports holds, document the owner and time of its snapshot.
+Test a later change that could invalidate it, such as a cancellation.</p>
+<h2 id="review-a-larger-specification">Review a larger specification</h2>
+<table>
+<thead>
+<tr>
+<th>Review question</th>
+<th>Common mistake</th>
+<th>Evidence to collect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>What did the source actually say?</td>
+<td>Guess the unit, rounding, effective date or exception.</td>
+<td>Record the source, affected population and exact boundary. Label an assumption and give the smallest example that distinguishes interpretations.</td>
+</tr>
+<tr>
+<td>Where does the rule live?</td>
+<td>Copy a formula into a second process or rebuild classes in a test.</td>
+<td>Use ordinary imports and one root <code>Spec</code>. Follow <code>refs --source</code>, then <code>refs --actions</code> on a trusted checkout. Inspect group members separately. Check each exception before sharing a predicate.</td>
+</tr>
+<tr>
+<td>Did the test really run?</td>
+<td>Add a scenario but omit it from the relevant <code>Contract</code> or <code>Spec</code>.</td>
+<td>Use <code>show</code> and verify its ID in the check result. Run the full check after a focused selection.</td>
+</tr>
+<tr>
+<td>What changed in generated cases?</td>
+<td>Compare counts only. Two distinct cases can become identical with both IDs intact.</td>
+<td>Compare IDs and concrete inputs, bindings, expectations and steps against a saved baseline. Inspect <code>impact --base main</code> and <code>loop_review</code>. Search for fixed examples too.</td>
+</tr>
+<tr>
+<td>Does the system reach the example?</td>
+<td>Treat a hand-built <code>given</code> state as evidence that a real journey can get there.</td>
+<td>Use a <code>Flow</code> starting at the intended state or a <code>Reachable</code> query from documented roots. Inspect the trace.</td>
+</tr>
+<tr>
+<td>What did exploration exclude?</td>
+<td>Make a slow run pass by tightening a business guard, dropping a root or limiting the search without saying so.</td>
+<td>Inspect <code>--explain-work</code> and the <a href="../concepts/">verification scope</a>. Preserve business rules. Document any search restriction, check which states it excludes and report unresolved properties.</td>
+</tr>
+</tbody>
+</table>
+<p>When an upstream requirement changes intentionally, update the source record
+and derive new fixed examples from it. Keep an example of a neighboring case
+that should stay unchanged. When the source is silent, report the open
+question instead of treating the current implementation as the answer.</p>
+<h2 id="what-to-put-in-the-review">What to put in the review</h2>
+<p>A short review for the booking example might read as follows.</p>
+<blockquote>
+<p>The operator counts holds towards the three-seat limit. Desk and web sales
+both use <code>free_seat</code>. Removing it from the desk alone fails <code>desk_full</code>.
+<code>convert_full</code> still converts a hold at capacity. The seven scenarios pass.
+Hold expiry and concurrent sales are outside this model.</p>
+</blockquote>
+<p>An independent reviewer can start from the requirement and predict the
+outcomes before reading the patch. Compare those predictions with the actual
+examples. A disagreement is a reason to revisit the model or the source.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["content.code.copy", "navigation.top", "navigation.tracking"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>

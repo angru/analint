@@ -1,9 +1,9 @@
 # analint roadmap
 
-**0.18.0** adds [`check --base REV`](docs/cli.md#actions-that-never-fired)
-to focus coverage notes on actions affected by a change.
+**0.19.0** adds [`check --base REV --full`](docs/cli.md#full-change-review)
+to compare the current model with an earlier revision and list changed rules.
 [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.18.0/) · [Changelog](CHANGELOG.md)
+[PyPI](https://pypi.org/project/analint/0.19.0/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
 `exness-spec` commits its `analint.lock`. On 0.7.5

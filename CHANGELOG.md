@@ -7,6 +7,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-25
+
 ### Added
 
 - `check --base REV --full` validates the current model, compares loaded models
@@ -26,20 +28,12 @@ All notable changes to this project are documented here. The format is based on
 
 ### Changed
 
+- `check --base REV` lists actions outside the affected set that never fired in
+  `never_fired_outside_scope`, and says when edits could not be linked to a
+  registered action.
+- `impact` and `check --base` follow implicit package initializers.
 - The agent guide and skill recommend `check --base REV --full` for final
   change review against the original local revision.
-- `impact --base REV` retains static declaration changes, lost references,
-  affected consumers and static-analysis warnings. History remains static for
-  `impact`, `refs` and `check --base REV` without `--full`.
-
-### Removed
-
-- Detailed static impact inventories (`changed_checks`, `changed_action_rules`,
-  `changed_field_rules`, `check_dependency_review`, `membership_review`,
-  `action_membership_review` and `unresolved_check_review`). Use full review to
-  compare loaded rules, checks and membership.
-- Historical rule restoration trials and review-only SMT comparisons from full
-  review. The standalone `mutate` command retains its solver.
 
 ## [0.18.0] — 2026-12-23
 

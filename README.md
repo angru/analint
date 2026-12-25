@@ -53,13 +53,13 @@ It is not limited to business analytics: the same primitives describe game rules
 
 ## Installation
 
-The checkout targets **0.19.0**. Install `analint[smt]` to try
+The checkout targets **0.19.1**. Install `analint[smt]` to try
 [experimental inductive proofs](https://angru.github.io/analint/cli/#inductive-safety-proofs)
 with `check --prove`. Use the experimental
 [`mutate` command](https://angru.github.io/analint/cli/#mutate) to find missing
 checks after a rule change. See how `refs --actions` traces
 [shared rules to actions and examples](https://angru.github.io/analint/cli/#trace-a-rule-to-registered-actions-and-examples)
-and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0190).
+and read the [migration notes](https://angru.github.io/analint/dsl/#migrating-to-0191).
 Use `analint --version` to check your installed package.
 
 ```bash
@@ -708,7 +708,7 @@ analint PATH                      # shorthand for `analint check PATH`
 
 Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -f json`
 to budget a CI run on POSIX. Full change review (`--base REV --full`) shares
-a five-second default deadline across loading, Git comparison, validation
+a 60-second default deadline across loading, Git comparison, validation
 and all review trials. Override it with `--deadline SECONDS`.
 Full review executes trusted historical Python in a separate process that does
 not sandbox side effects. PASS requires completed passing current validation
@@ -847,7 +847,7 @@ BFS over all reachable states; every query answers with a trace of action ids:
 
 ## Status
 
-This checkout targets **0.19.0**. The engine and CLI have regression and backend
+This checkout targets **0.19.1**. The engine and CLI have regression and backend
 conformance tests, but the API is not yet frozen and may change before `1.0` —
 pin a version if you depend on it.
 

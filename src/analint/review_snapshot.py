@@ -142,6 +142,7 @@ class Snapshot:
                 "__static_attributes__",
                 "__dict__",
                 "__weakref__",
+                "__slotnames__",  # Cached by copyreg when an instance is copied.
                 "_own_fields",
             }
             for attribute in sorted(vars(cls).keys() - cls.__annotations__.keys() - bookkeeping):

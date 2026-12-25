@@ -202,6 +202,23 @@ def preview(value: Any, limit: int = 170) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def preview_pair(before: Any, after: Any, limit: int = 170) -> tuple[str, str]:
+    """Shorten both values around their first difference, so that it stays visible."""
+    texts = (_render(before), _render(after))
+    if max(map(len, texts)) <= limit:
+        return texts
+    pairs = enumerate(zip(*texts, strict=False))
+    same = next((i for i, (a, b) in pairs if a != b), min(map(len, texts)))
+    # Start at a word shortly before the difference.
+    start = texts[0].rfind(" ", 0, max(0, same - 40)) + 1
+
+    def cut(text: str) -> str:
+        part = ("…" if start else "") + text[start:]
+        return part if len(part) <= limit else part[: limit - 1] + "…"
+
+    return cut(texts[0]), cut(texts[1])
+
+
 def compact_review(review: dict) -> dict:
     result = dict(review)
     for section in (
@@ -216,16 +233,17 @@ def compact_review(review: dict) -> dict:
             continue
         values = review.get(section, [])
         if section == "changes":
+            pairs = [preview_pair(item["before"], item["after"]) for item in values[:5]]
             previews = [
                 {
                     **item,
                     "id": item["id"][:170],
                     "component": item["component"][:170],
                     **({"field": item["field"][:170]} if "field" in item else {}),
-                    "before": preview(item["before"]),
-                    "after": preview(item["after"]),
+                    "before": before,
+                    "after": after,
                 }
-                for item in values[:5]
+                for item, (before, after) in zip(values[:5], pairs, strict=True)
             ]
         elif section == "affected_actions":
             previews = [item[:170] for item in values[:5]]
@@ -269,6 +287,28 @@ def compact_review(review: dict) -> dict:
             "omitted": len(rows) - len(examples) - len(detected),
         }
     return result
+
+
+def edited_actions(rows: list[dict], before: dict, after: dict) -> set[str]:
+    """Changed actions, and actions that changed or removed examples execute."""
+
+    def actions(value: Any) -> set[str]:
+        if isinstance(value, dict):
+            return set().union(*map(actions, value.values()))
+        if not isinstance(value, (list, tuple)):
+            return set()
+        if len(value) == 2 and value[0] == "ref" and str(value[1]).startswith("Action:"):
+            return {value[1].split(":", 1)[1]}
+        return set().union(*map(actions, value))
+
+    found = set()
+    for key in {r["id"] for r in rows if r["change"] != "added" or r["id"].startswith("Action:")}:
+        kind, _, name = key.partition(":")
+        if kind == "Action":
+            found.add(name)
+        elif kind in ("scenarios", "flows"):
+            found |= actions(before["records"].get(key)) | actions(after["records"].get(key))
+    return found
 
 
 def include_action_dependents(spec: Spec, affected: set[str]) -> None:
@@ -332,7 +372,9 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         timer.focus("current model snapshot")
         after = describe_prepared(prepared, root, path)
         observation.active = True
+        started = monotonic()
         result = _validate_prepared(prepared, **options)
+        check_seconds = monotonic() - started
         observation.active = False
         observation.finish(after, prepared)
         after["diagnostics"] = diagnostics(result, root)
@@ -367,17 +409,8 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         if not report["changes"] and not before["unsupported"] and not after["unsupported"]:
             return result
         spec = prepared.spec
-        # Only complete action-only deltas can narrow the current probe scope.
-        action_rows = [r for r in report["changes"] if r["id"].startswith("Action:")]
-        affected = {r["id"].split(":", 1)[1] for r in action_rows}
-        if (
-            len(action_rows) != len(report["changes"])
-            or before["unsupported"]
-            or after["unsupported"]
-            or prepared.has_structural_errors
-            or report["new_diagnostics"]
-            or not affected
-        ):
+        affected = edited_actions(report["changes"], before, after)
+        if before["unsupported"] or after["unsupported"] or prepared.has_structural_errors:
             affected = {a.id for a in spec.actions}
             report["trial_scope"] = "all_current_actions"
         else:
@@ -385,6 +418,8 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
             report["trial_scope"] = "loaded_action_changes"
         ids = sorted(affected & {a.id for a in spec.actions})
         report["affected_actions"] = ids
+        if not ids:
+            return result
         # The baseline's ordinary diagnostics are preserved; the trial helpers
         # use this temporary scope only to select executable occurrences.
         result.never_fired_scope = {"base": commit, "actions": ids}
@@ -418,6 +453,7 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
             max_states=options["max_states"],
             sliced=options["sliced"],
             fast=bool(portfolio),
+            check_seconds=check_seconds,
         )
         finish_deletion_trials(report)
         mark_edited_checks(report)

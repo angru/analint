@@ -91,9 +91,9 @@ refunds could produce this report:
 
 Run `analint check PATH --base REV --full -f json` as the final check. Use the
 original local revision from before the change, including across retries.
-Full review shares five seconds across the entire command by default. If
+Full review shares 60 seconds across the entire command by default. If
 `interruption` is present, inspect its pending work and completed evidence.
-On POSIX, rerun with a larger `--deadline` (for example `--deadline 60`) to
+On POSIX, rerun with a larger `--deadline` (for example `--deadline 300`) to
 finish the review. Unfinished work leaves the verdict INCONCLUSIVE unless a
 failure already takes precedence.
 Full review executes trusted historical Python in a separate process. Process
@@ -104,6 +104,16 @@ loaded registrations in `changes`. Inspect `unsupported`, `source_locations`, `r
 and `new_diagnostics` for uncertainty beyond the loaded comparison. Locations
 marked `(base)` refer to the historical file. Regular JSON lists every changed
 read file.
+
+**Act on an open review.** After a deliberate rule change INCONCLUSIVE is the
+normal, final result: the tool cannot know that the new rule is the intended
+one. Do not edit the model, the checks or the base revision to obtain PASS.
+Explain each entry of `changes` to the owner in the terms of the domain: what
+was allowed before, what is allowed now and who asked for it. An entry you did
+not intend is a mistake to fix. If `current_checks` says that no current check
+failed, nothing in the model would have noticed the change. Add an example with
+fixed values taken from the requirement, on both sides of the changed boundary,
+and confirm that at least one of them fails with the old rule restored.
 
 Read `rule_deletions.rows` for missed, untested, interrupted and unresolved
 trials. A detected deletion names the first failing current check. It cannot

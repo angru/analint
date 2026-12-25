@@ -183,6 +183,7 @@ class Observation:
         self.direct_reads: set[str] = set()
         self.reasons: set[str] = set()
         self.codes: set[CodeType] = set()
+        self.filenames: set[str] = set()
         from analint import Field
 
         metadata = {}
@@ -195,14 +196,18 @@ class Observation:
                 (i, name) for i, name in enumerate(positional) if name in fields
             }
 
+        by_identity = {id(cls): fields for cls, fields in metadata.items()}
+        positions: dict[CodeType, list[tuple]] = {}
         monitoring = sys.monitoring
         monitoring.use_tool_id(4, "analint review")
 
         def call(code: CodeType, offset: int, target: Any, arg: Any) -> None:
             if isinstance(target, MethodType) and target.__func__ is Thread.start:
                 self.reasons.add("Cannot track all file reads in project threads")
-            site = tuple(list(code.co_positions())[offset // 2])
-            fields = next((fields for cls, fields in metadata.items() if target is cls), set())
+            if code not in positions:
+                positions[code] = list(code.co_positions())
+            site = positions[code][offset // 2]
+            fields = by_identity.get(id(target), set())
             calls = _CALLS.setdefault(code.co_filename, {})
             calls[site] = calls.get(site, fields) & fields
 
@@ -227,6 +232,7 @@ class Observation:
 
     def register_code(self, code: CodeType) -> None:
         self.codes.add(code)
+        self.filenames.add(code.co_filename)
         sys.monitoring.set_local_events(4, code, sys.monitoring.events.CALL)
         for child in code.co_consts:
             if isinstance(child, CodeType):
@@ -241,7 +247,14 @@ class Observation:
         return False
 
     def audit(self, event: str, args: tuple) -> None:
-        if not self.active:
+        if not self.active or event == "builtins.id":
+            return
+        if event == "ctypes.call_function":
+            # The native engine raises this millions of times, so look only at the
+            # direct caller. Loading a library or finding its functions raises other
+            # events, which check the whole stack below.
+            if sys._getframe(1).f_code.co_filename in self.filenames:
+                self.reasons.add(f"Cannot track all file reads ({event})")
             return
         if event == "open":
             if not isinstance(args[0], (str, bytes)):
@@ -615,7 +628,7 @@ def validate_full(
     from analint.reporter.base import ValidationResult
     from analint.validator.run_budget import RunBudget
 
-    seconds = 5 if deadline is None else deadline
+    seconds = 60 if deadline is None else deadline
     for value in (seconds, coverage):
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise SelectionError("time limits must be finite positive seconds")

@@ -150,10 +150,10 @@ membership. Compare generated scenarios by `given`, `action`, `then` and
 examples that now match even if both IDs survive. Explain intended changes
 and restore lost coverage. Matching descriptions alone do not prove equivalence.
 
-Use the full check above as the final review. It shares a five-second default
+Use the full check above as the final review. It shares a 60-second default
 deadline across the entire command. If `interruption` is present, inspect
 completed evidence and pending work; rerun against the same base with a larger
-`--deadline` on POSIX (for example `--deadline 60`). Unfinished work gives
+`--deadline` on POSIX (for example `--deadline 300`). Unfinished work gives
 INCONCLUSIVE unless a failure already takes precedence.
 Full review executes trusted historical Python in a separate process; process
 separation does not sandbox side effects. Follow `change_review.open_reasons`
@@ -162,8 +162,17 @@ marked `(base)` refer to the historical file. Regular JSON lists every changed
 read file. Inspect
 `rule_deletions.rows` for missed, untested, interrupted and unresolved trials.
 Detection identifies the first failing current check. It cannot establish that
-the check distinguishes the previous value or authorizes a weakening. Test
-each changed path with independent boundary examples.
+the check distinguishes the previous value or authorizes a weakening.
+
+**Act on an open review.** After a deliberate rule change INCONCLUSIVE is the
+normal, final result: the tool cannot know that the new rule is the intended
+one. Do not edit the model, the checks or the base revision to obtain PASS.
+Explain each entry of `changes` to the owner in the terms of the domain: what
+was allowed before, what is allowed now and who asked for it. An entry you did
+not intend is a mistake to fix. If `current_checks` says that no current check
+failed, nothing in the model would have noticed the change. Add an example with
+fixed values taken from the requirement, on both sides of the changed boundary,
+and confirm that at least one of them fails with the old rule restored.
 
 During iteration, `analint check PATH --base REV -f json` keeps the ordinary
 checks and verdict and focuses firing notes. Standalone

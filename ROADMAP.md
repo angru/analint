@@ -1,12 +1,12 @@
 # analint roadmap
 
-**0.19.0** adds [`check --base REV --full`](docs/cli.md#full-change-review)
-to compare the current model with an earlier revision and list changed rules.
+**0.19.1** makes [`check --base REV --full`](docs/cli.md#full-change-review)
+usable on large specifications. It lists the rules changed since a revision.
 [Review a rule change](docs/cli.md#mutate) and replay candidate flows.
-[PyPI](https://pypi.org/project/analint/0.19.0/) · [Changelog](CHANGELOG.md)
+[PyPI](https://pypi.org/project/analint/0.19.1/) · [Changelog](CHANGELOG.md)
 This roadmap is the single source of truth for status and priorities.
 
-`exness-spec` commits its `analint.lock`. On 0.7.5
+A large private specification commits its `analint.lock`. On 0.7.5
 its full `--locked` run passes in about 25 s (1533 scenarios, 28 queries,
 20 invariants, 240 flows, all BDD).
 [Benchmark record](docs/design/135-engine-portfolio.md#current-behavior-and-measurements)

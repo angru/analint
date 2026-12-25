@@ -1067,16 +1067,16 @@ def test_current_and_history_load_once_in_distinct_processes(tmp_path):
     assert len(pids) == len(set(pids)) == 2 and os.getpid() not in pids
 
 
-def test_default_shared_deadline_and_longer_override(tmp_path):
+def test_shared_deadline_and_longer_default(tmp_path):
     path = baseline(tmp_path, "import time\ntime.sleep(5.1)\n" + MODEL)
     path.write_text(MODEL)
     start = time.monotonic()
-    partial = full(path)
+    partial = full(path, "--deadline", "5")
     assert partial["interruption"]["stage"] == "history"
     assert 5 <= partial["interruption"]["elapsed_seconds"] < 6.5
     assert time.monotonic() - start < 6.5
     assert partial["scenarios"][0]["passed"]
-    complete = full(path, "--deadline", "9")
+    complete = full(path)
     assert not complete.get("interruption")
     assert complete["change_review"]["source_edits"]
 
@@ -1168,9 +1168,15 @@ def test_example_trials_run_despite_failed_property(tmp_path):
         tmp_path,
         source.replace("Applicant.approved == True)\nspec", "Applicant.approved == False)\nspec"),
     )
+    # An edited query alone starts no trials: no action or example changed.
     path.write_text(source)
     report = full(path, code=1)
     assert report["queries"][0]["status"] == "FAIL"
+    assert report["change_review"]["affected_actions"] == []
+    assert "rule_deletions" not in report["change_review"]
+
+    path.write_text(source.replace("Applicant.age >= 16]", "Applicant.age >= 17]"))
+    report = full(path, code=1)
     review = report["change_review"]
     assert review["example_trials"]["status"] == "completed"
     assert review["example_trials"]["pending"] == 0
@@ -2025,3 +2031,101 @@ def test_text_that_selects_a_check_is_seen_in_the_loaded_model(tmp_path):
     path = baseline(tmp_path, source)
     path.write_text(source.replace('description="strict"', 'description="loose"'))
     assert full(path)["change_review"]["changes"]
+
+
+def test_changed_example_probes_the_actions_it_executes(tmp_path):
+    source = MODEL.replace(
+        "accept = Scenario",
+        "other = Action(effect=[Set(Applicant.approved, False)])\naccept = Scenario",
+    ).replace("actions=[approve]", "actions=[approve, other]")
+    path = baseline(tmp_path, source)
+    # Weakening an example matters even when every rule stays the same.
+    path.write_text(source.replace("Applicant(age=15)", "Applicant(age=10)"))
+    review = full(path)["change_review"]
+    assert {row["id"] for row in review["changes"]} == {"scenarios:refuse"}
+    assert review["affected_actions"] == ["approve"]
+    path.write_text(source.replace("scenarios=[accept, refuse]", "scenarios=[accept]"))
+    review = full(path)["change_review"]
+    assert review["affected_actions"] == ["approve"]
+    assert "missed" in {row["status"] for row in review["rule_deletions"]["rows"]}
+
+
+def test_long_change_preview_shows_the_difference(tmp_path):
+    guard = "Or(" + ", ".join(f"Applicant.age == {n}" for n in range(100, 130)) + ", {})"
+    source = MODEL.replace("import Action,", "import Action, Or,")
+    before = source.replace("Applicant.age >= 16]", guard.format("Applicant.age >= 16") + "]")
+    path = baseline(tmp_path, before)
+    path.write_text(before.replace("Applicant.age >= 16)]", "Applicant.age >= 17)]"))
+    report = json.loads(
+        check(path, "--base", "HEAD", "--full", "--no-fast", "-f", "json", "--compact", code=4)
+    )
+    (row,) = report["change_review"]["changes"]["examples"]
+    assert "age >= 16" in row["before"] and "age >= 17" in row["after"]
+    assert row["before"].startswith("…") and max(len(row["before"]), len(row["after"])) <= 170
+
+
+def test_property_trials_that_cannot_fit_are_skipped_with_a_reason():
+    from types import SimpleNamespace
+
+    from analint.property_trials import finish_deletion_trials, replay_property_trials
+    from analint.validator.run_budget import current_budget
+
+    rows = [
+        {"action_id": "a", "component": "pre", "index": i, "example_status": "missed"}
+        for i in range(4)
+    ]
+    review = {
+        "example_trials": {"status": "completed", "total": 4, "pending": 0},
+        "property_trials": {
+            "status": "not_run",
+            "total": 0,
+            "pending": 0,
+            "baseline": {"verdict": "PASS", "checks_present": True, "has_obligations": True},
+        },
+        "rule_deletions": {"status": "incomplete", "rows": rows},
+    }
+    token = current_budget.set(SimpleNamespace(until=time.monotonic() + 30))
+    try:
+        replay_property_trials(
+            SimpleNamespace(actions=[]),
+            SimpleNamespace(change_review=review),
+            max_states=None,
+            sliced=True,
+            fast=False,
+            check_seconds=10,
+        )
+    finally:
+        current_budget.reset(token)
+    finish_deletion_trials(review)
+    assert review["property_trials"]["skip_code"] == "deadline_too_short"
+    assert review["property_trials"]["pending"] == 4
+    assert review["rule_deletions"]["status"] == "incomplete"
+    assert {row["status"] for row in rows} == {"unresolved"}
+
+
+def test_copied_instance_does_not_block_unchanged_model(tmp_path):
+    source = MODEL.replace("approve = Action", "copy.copy(Applicant(age=20))\napprove = Action")
+    path = baseline(tmp_path, "import copy\n" + source)
+    assert full(path, code=0)["verdict"] == "PASS"
+
+
+def test_direct_foreign_call_keeps_review_open(tmp_path):
+    source = "import ctypes\nctypes.memset(ctypes.create_string_buffer(1), 0, 1)\n" + MODEL
+    path = baseline(tmp_path, source)
+    review = full(path)["change_review"]
+    assert any("ctypes.call_function" in reason for reason in review["unsupported"])
+
+
+def test_many_examples_load_without_rescanning_the_module(tmp_path):
+    count = 1500
+    examples = "".join(
+        f"s{i} = Scenario(action=approve, given=[Applicant(age={18 + i})], "
+        "then=[Applicant.approved == True])\n"
+        for i in range(count)
+    )
+    names = ", ".join(f"s{i}" for i in range(count))
+    source = MODEL.replace("spec = Spec", examples + "spec = Spec")
+    source = source.replace("scenarios=[accept, refuse]", f"scenarios=[{names}]")
+    path = baseline(tmp_path, source)
+    # About 1.5 s on a laptop. Scanning all call positions at every call took 18 s.
+    assert full(path, "--deadline", "12", code=0)["verdict"] == "PASS"

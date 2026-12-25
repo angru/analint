@@ -5,6 +5,14 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.19.1
+
+Specifications and route locks work unchanged. Use 0.19.1 instead of 0.19.0 for
+`check --base REV --full` on a large specification: the default deadline is now
+60 seconds, and a review takes about two ordinary checks. Allow more on a slow
+machine, for example `--deadline 300`. Refresh a local copy of the agent skill:
+it now explains how to act on an open review.
+
 ## Migrating to 0.19.0
 
 Existing specifications and 0.17.x route locks work unchanged. Try

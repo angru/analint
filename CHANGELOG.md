@@ -7,6 +7,26 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.19.1] — 2026-12-25
+
+### Fixed
+
+- `check --base REV --full` finishes on large specifications. Input tracking no
+  longer slows model loading and the native engine, which made it fall back to
+  the slow engine.
+- A class whose instances were copied while loading no longer blocks PASS.
+
+### Changed
+
+- The default deadline of full review is 60 seconds instead of five.
+- Deletion trials cover changed actions and actions in changed or removed
+  examples. An edited invariant or query no longer starts trials of every rule.
+- Previews of long changed values start near the first difference instead of
+  cutting it off.
+- Property trials that cannot fit the remaining deadline are skipped with a reason.
+- The agent guide and skill explain how to act on an open review: explain the
+  change and add independent examples instead of aiming for PASS.
+
 ## [0.19.0] — 2026-12-25
 
 ### Added

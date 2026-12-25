@@ -97,7 +97,7 @@ def check(
     full: bool = typer.Option(
         False,
         "--full",
-        help="With --base, execute trusted historical Python and compare loaded models (5-second default deadline). Process separation does not sandbox side effects.",
+        help="With --base, execute trusted historical Python and compare loaded models (60-second default deadline). Process separation does not sandbox side effects.",
     ),
     checks: list[str] | None = typer.Option(
         None,

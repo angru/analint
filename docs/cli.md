@@ -23,7 +23,7 @@ and verification. Each invocation sees the current spec declarations.
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--base REV` | Focus `never_fired` notes on actions affected by changes since a local Git commit, retaining other gaps separately |
-| `--full` | With `--base REV`, execute trusted historical Python and compare loaded models (5-second default deadline) |
+| `--full` | With `--base REV`, execute trusted historical Python and compare loaded models (60-second default deadline) |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -488,9 +488,9 @@ current project. Symlinks and submodules in the historical tree are unsupported.
 
 `--full` requires `--base` and is incompatible with `--only`/`--check`,
 `--scenario`, `--tag` and `--what-if`. The library also accepts
-`validate(path, base=REV, full=True, deadline=SECONDS)`. A five-second default
+`validate(path, base=REV, full=True, deadline=SECONDS)`. A 60-second default
 wall deadline covers both loads, validation, comparison and probes.
-Use `--deadline 60` to override it. Completed failures take precedence over
+Use `--deadline 300` to override it. Completed failures take precedence over
 uncertainty. A historical comparison input error returns exit 2; failure to
 load the current spec returns exit 3.
 The current invocation governs verification. For a potential PASS with equal
@@ -539,10 +539,12 @@ When review remains open, read these sections of regular JSON:
 | `rule_deletions.rows` | Current guard/effect deletion trials, including unchanged siblings and concrete parameter bindings. Each records example and property outcomes and a first failing check when detected. |
 | `open_reasons` | Reasons the comparison requires an owner's review. |
 
-When all loaded differences identify action changes and the snapshot has no
-unknown fragments, probes follow those concrete actions, their bindings and
-actions that depend on them through `Enabled`, including indirect dependencies.
-Other model changes and unknown loaded values widen the probe scope. Equal
+Probes follow the changed actions, the actions executed by changed or removed
+scenarios and flows, their bindings and actions that depend on them through
+`Enabled`, including indirect dependencies. Other changes, such as an edited
+invariant, start no probes. Unknown loaded values widen the scope to every
+action. Property trials are skipped when repeating the check for each survivor
+cannot fit the remaining deadline; `property_trials.reason` says so. Equal
 supported models with unexplained source edits stay open with source locations
 instead of deletion trials.
 The `trial_scope` field describes this selection.
@@ -576,7 +578,7 @@ analint check ./my-spec --fast --deadline 50 --coverage-seconds 10 --explain-wor
 ```
 
 Explicit limits take finite positive seconds. Full change review with
-`--base REV --full` has a five-second default deadline; ordinary checks have no overall
+`--base REV --full` has a 60-second default deadline; ordinary checks have no overall
 deadline by default. An explicit `--deadline` overrides the default in either
 direction. The shared deadline runs from model loading and Git comparison
 through validation, loaded comparison, deletion trials and nested property checks.

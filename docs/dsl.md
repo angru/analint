@@ -5,6 +5,16 @@ Import public declarations from `analint`. The
 below illustrate individual declarations and may refer to names defined there
 or in the linked examples.
 
+## Migrating to 0.19.0
+
+Existing specifications and 0.17.x route locks work unchanged. Try
+[`check --base main --full`](cli.md#full-change-review) before merging a change:
+it lists changed and removed rules and checks, including those that no current
+check noticed. It runs the Python code of the base revision, so use it only on
+a repository you trust. Large specifications need more than the default five
+seconds, for example `--deadline 120`. Refresh a local copy of the agent skill
+to pick up the new final check.
+
 ## Migrating to 0.18.0
 
 Existing specifications and 0.17.x route locks work unchanged. Use

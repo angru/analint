@@ -164,18 +164,36 @@ def test_invalid_deadline(value, args):
     ],
 )
 def test_full_review_default_and_overrides(monkeypatch, args, seconds):
-    def validate(*_args, **_kwargs):
-        budget = current_budget.get()
-        if seconds is None:
-            assert budget is None
-        else:
-            assert budget.end - budget.started == pytest.approx(seconds)
-            assert signal.getitimer(signal.ITIMER_REAL)[0] > 0
-            assert budget.remaining == (2 if "--coverage-seconds" in args else None)
-        return ValidationResult("done", "Done")
+    if seconds is None:
 
-    monkeypatch.setattr("analint.cli.validate", validate)
-    result = CliRunner().invoke(app, ["check", *args, "-f", "json"])
+        def validate(*_args, **_kwargs):
+            assert current_budget.get() is None
+            assert not signal.getitimer(signal.ITIMER_REAL)[0]
+            return ValidationResult("done", "Done")
+
+        monkeypatch.setattr("analint.cli.validate", validate)
+        result = CliRunner().invoke(app, ["check", *args, "-f", "json"])
+    else:
+        # Full review starts the timed validation in a fresh process. Verify
+        # the absolute deadline and coverage allowance at the process boundary.
+        from pathlib import Path
+
+        from analint import review_loader
+
+        monkeypatch.setattr(review_loader, "monotonic", lambda: 100.0)
+        monkeypatch.setattr(
+            review_loader, "git", lambda *_args, **_kwargs: str(Path.cwd()).encode()
+        )
+
+        def run_worker(_directory, payload, _cwd, timeout):
+            assert current_budget.get() is None
+            assert payload["end"] == 100.0 + seconds
+            assert timeout == pytest.approx(seconds + 0.3)
+            assert payload["coverage"] == (2 if "--coverage-seconds" in args else None)
+            return ValidationResult("done", "Done")
+
+        monkeypatch.setattr(review_loader, "run_worker", run_worker)
+        result = CliRunner().invoke(app, ["check", "examples/ecommerce", *args, "-f", "json"])
     assert result.exit_code == 0, result.exception
     assert current_budget.get() is None
 

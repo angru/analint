@@ -13,7 +13,6 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from analint.reporter.base import Finding, ValidationResult
-from analint.validator.action_execution import report_action_execution
 from analint.validator.selection import SelectionError
 
 if TYPE_CHECKING:
@@ -26,16 +25,13 @@ class _Expired(BaseException):
 
 
 class RunBudget:
-    def __init__(
-        self, seconds: float | None, coverage: float | None, *, use_timer: bool = True
-    ) -> None:
+    def __init__(self, seconds: float | None, coverage: float | None) -> None:
         self.started = monotonic()
         self.end = self.started + seconds if seconds is not None else math.inf
         self.remaining = coverage
         self.expired = False
         self.covering = False
         self.until = self.end
-        self.use_timer = use_timer
         self.result = ValidationResult("__partial__", "loading model")
         self.selection: Selection | None = None
         self.location = "model preparation"
@@ -58,9 +54,6 @@ class RunBudget:
 
     def _arm(self, until: float) -> None:
         self.until = until
-        if not self.use_timer:
-            self.poll()
-            return
         if until == math.inf:
             signal.setitimer(signal.ITIMER_REAL, 0)
         else:
@@ -103,16 +96,13 @@ class RunBudget:
             raise
         finally:
             if not self.expired:
-                self._restore(outer, previous, start)
-
-    def _restore(self, outer: bool, previous: tuple[str, str | None, str], start: float) -> None:
-        if outer:
-            if self.remaining is not None:
-                self.remaining -= monotonic() - start
-                self._arm(self.end)
-            self.covering = False
-            self.pending_actions = []
-        self.stage, self.backend, self.location = previous
+                if outer:
+                    if self.remaining is not None:
+                        self.remaining -= monotonic() - start
+                        self._arm(self.end)
+                    self.covering = False
+                    self.pending_actions = []
+                self.stage, self.backend, self.location = previous
 
     def partial(self) -> ValidationResult:
         result = self.result
@@ -130,16 +120,12 @@ class RunBudget:
                 completed = {getattr(item, f"{kind}_id") for item in done}
                 pending.extend(f"{kind}:{item.id}" for item in selected if item.id not in completed)
         result.filter_firing_notes()
-        report_action_execution(result, self.selection)
-        if result.change_review is not None:
-            from analint.deletion_comparison import finish_comparisons
-            from analint.guard_restorations import RESTORATION_SECTIONS, finish_restorations
+        if result.change_review is not None and "rule_deletions" in result.change_review:
+            from analint.full_review import mark_edited_checks
             from analint.property_trials import finish_deletion_trials
 
             finish_deletion_trials(result.change_review)
-            for section in RESTORATION_SECTIONS.values():
-                finish_restorations(result.change_review[section])
-            finish_comparisons(result.change_review)
+            mark_edited_checks(result.change_review)
         result.exploration_findings.extend(self.partial_findings)
         if self.progress is not None:
             result.exploration_work = self.progress()
@@ -172,12 +158,11 @@ def isolated_budget() -> Generator[None]:
     outer.poll()
     # No separate coverage allowance or alarm: the enclosing run owns the
     # timer. Cooperative backend deadlines still use the same absolute limit.
-    nested = RunBudget(None, None, use_timer=False)
+    nested = RunBudget(None, None)
     nested.end = nested.until = outer.until
     token = current_budget.set(nested)
     try:
         yield
-        nested.poll()
     finally:
         current_budget.reset(token)
 
@@ -193,25 +178,16 @@ def run_bounded(
     check: Callable[[], ValidationResult],
     seconds: float | None,
     coverage: float | None,
-    *,
-    default_seconds: float | None = None,
 ) -> ValidationResult:
-    explicit = seconds is not None or coverage is not None
-    if seconds is None:
-        seconds = default_seconds
     if seconds is None and coverage is None:
         return check()
     for value in (seconds, coverage):
         if value is not None and (not math.isfinite(value) or value <= 0):
             raise SelectionError("time limits must be finite positive seconds")
-    use_timer = hasattr(signal, "setitimer") and current_thread() is main_thread()
-    if not use_timer:
-        if explicit:
-            raise SelectionError("check time limits require a POSIX main thread")
-    elif signal.getitimer(signal.ITIMER_REAL)[0]:
-        if explicit:
-            raise SelectionError("another real-time interval timer is already active")
-        use_timer = False
+    if not hasattr(signal, "setitimer") or current_thread() is not main_thread():
+        raise SelectionError("check time limits require a POSIX main thread")
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise SelectionError("another real-time interval timer is already active")
 
     def expire(*_: object) -> None:
         # A finalizer can swallow exceptions. Latch expiry and retry until
@@ -220,20 +196,18 @@ def run_bounded(
         signal.setitimer(signal.ITIMER_REAL, 0.1)
         raise _Expired
 
-    budget = RunBudget(seconds, coverage, use_timer=use_timer)
+    budget = RunBudget(seconds, coverage)
     token = current_budget.set(budget)
-    previous = signal.signal(signal.SIGALRM, expire) if use_timer else None
+    previous = signal.signal(signal.SIGALRM, expire)
     try:
         budget._arm(budget.end)
         result = check()
         budget.poll()
         return result
     except _Expired:
-        if use_timer:
-            signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         return budget.partial()
     finally:
-        if use_timer:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
         current_budget.reset(token)

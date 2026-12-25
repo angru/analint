@@ -96,67 +96,29 @@ Full review shares five seconds across the entire command by default. If
 On POSIX, rerun with a larger `--deadline` (for example `--deadline 60`) to
 finish the review. Unfinished work leaves the verdict INCONCLUSIVE unless a
 failure already takes precedence.
-Follow `change_review.open_reasons` to the evidence that needs review. The
-terminal combines matching source occurrences and restoration results, with
-separate warnings for independent edits and unfinished work. Follow its JSON
-pointer for the complete evidence, including source edits outside the detailed
-inventory.
+Full review executes trusted historical Python in a separate process. Process
+separation does not sandbox side effects. Use only a revision you trust.
+Full review reads route locks without updating them, even with `--fast`.
+Follow `change_review.open_reasons` to removed and changed rules, checks and
+loaded registrations in `changes`. Inspect `unsupported`, `source_locations`, `read_edits`
+and `new_diagnostics` for uncertainty beyond the loaded comparison. Locations
+marked `(base)` refer to the historical file. Regular JSON lists every changed
+read file.
 
-- Compare `changed_checks` with the diff and `membership_review` and
-  `action_membership_review` with the loaded IDs. Inspect
-  `check_dependency_review` and `unresolved_check_review` for indirect edits,
-  including changes behind opaque inputs or registrations.
-- Inspect `rule_deletions.rows` for trial removals or replacements with
-  `status` of `missed` or `unresolved`. Each row includes the example and
-  property outcomes. Read `guard_restorations` and `effect_restorations` to
-  see whether current checks catch the previous rule and where restoration
-  was unavailable.
-  Retained named guards and direct named integer effect operands can have
-  restoration rows even when the action expression is unchanged. Check each
-  occurrence's definition and failure evidence.
-  Use each missed row's `comparison` to prioritize misses, along with
-  `rule_deletions.groups` for joint guard evidence. Check
-  `pending_comparisons` in each inventory and `rule_deletions.pending_groups`
-  independently of replay completion.
-- Read `action_execution` for accepted and refused examples and exact
-  property firings or misses. Report action IDs and root sets from both
-  `never_fired` and `never_fired_outside_scope`, including gaps on unchanged
-  downstream actions. Gaps can predate the change.
+Read `rule_deletions.rows` for missed, untested, interrupted and unresolved
+trials. A detected deletion names the first failing current check. It cannot
+authorize a weakening or establish that the same check distinguishes the old
+value. Exercise independent boundary examples for each changed path. Firing
+notes remain diagnostic; a firing gives no deletion credit.
 
-An open review returns exit `4` (`INCONCLUSIVE`) even when current checks pass.
-An isolated addition of fresh passing scenarios to the explicit root scenario
-list can resolve as `resolved_scenario_additions`, including expected refusals
-and the first scenario. Inspect the retained source evidence and scenario IDs.
-The proof requires unchanged existing checks, rules, dependencies and model
-domain, explicit identity-matched registrations and simple declarative sources.
-Indirect reads, duplicate or opaque registration and uncertain sources leave
-review open. Existing deletion coverage is independent.
-The same proof can resolve one fresh directly declared Action registered in
-the root action list with additive root scenarios in that module. Require
-explicit pre/effect lists with at least one rule, no other behavioral
-components or parameters, and uses confined to registration and added
-Scenario action references. The retained model domain must agree.
-Require an accepted execution and exact deletion detection with a first
-failure for every rule occurrence, including nested paths. Inspect
-`action_execution[].review_resolution` and add acceptance or refusal cases
-and effect assertions for missed rules. Registering a previously declared
-action, mixed edits and missing or unresolved evidence keep review open.
-One direct singleton integer effect operand change, literal or single-use
-local constant, can also resolve with optional additive root scenarios in the
-same module. Require the same source proof, an accepted action execution and
-independent detections of deletion and restoration for that exact effect.
-Inspect `effect_restorations.rows[].review_resolution` and the underlying
-trials. Add assertions that distinguish both the unchanged field and the
-previous operand's result. Changes to existing checks or shared constants
-keep this review open.
-An edited guard threshold with added boundary scenarios and a removed guard
-with an added scenario in another module's contract can still leave full
-review open even when both ordinary validation and the relevant trials succeed.
-Current failures, including warnings under `--strict`, take precedence with
-exit `1`. For an observed firing, identify which branch and inputs it exercised.
-A solver difference gives a legal input. Check whether a flow or trace reaches
-that input from a relevant root. Use independent boundary cases for each changed
-path.
+Full review returns PASS when current validation completes and passes, supported
+loaded models agree, no diagnostics are new, and all loaded project modules have
+identical syntax apart from formatting, comments and verified display metadata.
+Unchanged helpers and generated declarations can pass. Changed read files and
+unverified inputs keep review open. Equal loaded values with changed code return
+INCONCLUSIVE with bounded file and line locations. New checks and changed rules
+always require review, even if no current check failed.
+Current failures, including warnings under `--strict`, take precedence.
 See the [full change review reference](cli.md#full-change-review).
 
 Use standalone [`mutate --base REV --full`](cli.md#mutate) for a separate experiment

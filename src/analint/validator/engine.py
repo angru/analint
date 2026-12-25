@@ -33,7 +33,6 @@ from analint.reporter.base import (
     Severity,
     ValidationResult,
 )
-from analint.validator.action_execution import collect_firings, report_action_execution
 from analint.validator.engine_routes import StockTimeout, stock_time_limit
 from analint.validator.exploration_work import current_work, measure_stage, measure_work
 from analint.validator.model_memo import ModelMemo
@@ -45,7 +44,6 @@ from analint.validator.structural import scenario_lifecycle_findings, validate_s
 
 if TYPE_CHECKING:
     from analint.backends.fast.check import FastRun
-    from analint.example_trials import Trial
     from analint.validator.explorer import Exploration
     from analint.validator.slicing import Slice, SliceAnalysis
 
@@ -144,10 +142,6 @@ class PreparedModel:
     memo: ModelMemo = field(default_factory=ModelMemo, repr=False, compare=False)
     never_fired_scope: dict | None = None
     never_fired_scope_note: str | None = None
-    change_review: dict | None = None
-    review_sources: dict[str, dict] = field(default_factory=dict)
-    restoration_trials: dict[str, dict[int, Trial]] = field(default_factory=dict)
-    source_rewrite: dict | None = None
 
     @property
     def has_structural_errors(self) -> bool:
@@ -192,13 +186,17 @@ def validate(
     base: str | None = None,
     *,
     full: bool = False,
+    deadline: float | None = None,
+    coverage_seconds: float | None = None,
 ) -> ValidationResult:
     """``checks`` selects scenario/flow/query/invariant ids (or KIND:ID).
     An empty list or unknown/ambiguous ids raise SelectionError.
     ``scenario_ids`` alone runs selected scenarios after structural validation.
     With ``checks``, it adds those scenarios to the explicit selection.
     ``base`` scopes never_fired diagnostics to affected actions without changing selection.
-    ``full`` requires a base and an unfiltered check, keeping source changes open for review.
+    ``full`` requires a base and an unfiltered check. It executes trusted history in
+    a fresh process and compares loaded models; ``deadline`` and ``coverage_seconds``
+    override the review wall-clock and coverage allowances and require ``full=True``.
     The explain_invariants option reports checks attempted in the executed examples.
     Explicit property selections limit sliced action coverage to their dependencies.
 
@@ -222,58 +220,46 @@ def validate(
     if full:
         if base is None:
             raise SelectionError("--full requires --base")
+        if fast and tlc_timeout is not None:
+            raise SelectionError("--fast is incompatible with --tlc-timeout")
         if checks is not None or scenario_ids is not None or tags is not None or extra is not None:
             raise SelectionError(
                 "--full is incompatible with --only/--check, --scenario, --tag and --what-if"
             )
+        from analint.review_loader import validate_full
+
+        options = {
+            "prove": prove,
+            "max_states": max_states,
+            "sliced": sliced,
+            "tlc": tlc,
+            "tlc_timeout": tlc_timeout,
+            "cache": cache,
+            "explain_slice": explain_slice,
+            "explain_work": explain_work,
+            "explain_invariants": explain_invariants,
+            "explain_recovery": explain_recovery,
+            "fast": fast,
+            "profile": profile,
+            "engines": engines,
+            "locked": locked,
+            "write_lock": write_lock,
+        }
+        return validate_full(path, base, options, deadline, coverage_seconds)
+    if deadline is not None or coverage_seconds is not None:
+        raise SelectionError("library review time limits require full=True")
     prepared = prepare_model(path, what_if=extra)
-    if full and (timer := current_budget.get()) is not None:
-        # Source comparison can be expensive. Preserve the completed structural
-        # check and known obligations even if the review inventory is unfinished.
-        timer.result.structural_findings = prepared.structural_findings
-        timer.result.load_errors = [str(error) for error in prepared.load_errors]
-        if prepared.spec is not None:
-            timer.result.spec_id = prepared.spec.id
-            timer.result.spec_name = prepared.spec.name
-            if not prepared.load_errors and not prepared.has_structural_errors:
-                timer.selection = select_checks(prepared.spec, None, None, None)
-        timer.focus("change review preparation")
     entry = resolve_entry(path) if prepared.spec is not None else None
     if (
         base is not None
         and prepared.spec is not None
         and not prepared.load_errors
-        and (full or not prepared.has_structural_errors)
+        and not prepared.has_structural_errors
     ):
-        from analint.source_refs import affected_actions, review_changes
+        from analint.source_refs import affected_actions
 
         try:
-            if full:
-                from analint.example_trials import prepare_example_trials
-
-                (
-                    commit,
-                    concrete,
-                    edited,
-                    prepared.change_review,
-                    prepared.restoration_trials,
-                    prepared.source_rewrite,
-                ) = review_changes(base, path, prepared.spec, prepared.modules)
-                ids = sorted(concrete)
-                prepared.review_sources = {
-                    action_id: row["chain"][-1] for action_id, row in concrete.items()
-                }
-                prepared.change_review["example_trials"] = prepare_example_trials(
-                    prepared.spec, ids
-                )
-                prepared.change_review["property_trials"] = {
-                    "status": "not_run",
-                    "total": 0,
-                    "pending": 0,
-                }
-                prepared.change_review["rule_deletions"] = {"status": "incomplete", "rows": []}
-            else:
-                commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
+            commit, ids, edited = affected_actions(base, path, prepared.spec, prepared.modules)
         except (LoadError, OSError, ValueError, SyntaxError, RecursionError) as exc:
             raise SelectionError(f"--base: {exc}") from exc
         prepared.never_fired_scope = {"base": commit, "actions": ids}
@@ -416,7 +402,6 @@ def _validate_prepared(
             spec_name=spec.name,
             never_fired_scope=prepared.never_fired_scope,
             never_fired_scope_note=prepared.never_fired_scope_note,
-            change_review=prepared.change_review,
             limited_actions=sum(bool(action.explore_pre) for action in spec.actions),
             state_limits=len(spec.explore_states),
             load_errors=[str(e) for e in prepared.load_errors],
@@ -424,9 +409,6 @@ def _validate_prepared(
 
         result.structural_findings.extend(prepared.structural_findings)
 
-    if prepared.change_review is not None and (timer := current_budget.get()) is not None:
-        timer.result = result
-        timer.poll()
     selection = (
         select_checks(spec, checks, scenario_ids, tags)
         if spec is not None and not prepared.load_errors and not prepared.has_structural_errors
@@ -456,7 +438,6 @@ def _validate_prepared(
         prepared.memo.activate(),
         measure_work(explain_work, portfolio=portfolio) as work,
         use_store(None) if cache else nullcontext(),
-        collect_firings(prepared.never_fired_scope if prepared.change_review is not None else None),
     ):
         if (timer := current_budget.get()) is not None and work is not None:
             timer.progress = lambda: work.report(timer.result, spec, max_states, tlc)
@@ -485,7 +466,6 @@ def _validate_prepared(
             explain_invariants,
         )
         result.filter_firing_notes()
-        report_action_execution(result, selection)
         if selection is not None and lock_entry is not None and not result.load_errors:
             from analint.validator.example_constants import example_findings
 
@@ -507,38 +487,6 @@ def _validate_prepared(
             if timer is not None:
                 timer.poll()
             route_lock.save()
-        if prepared.change_review is not None and spec is not None:
-            from analint.example_trials import replay_example_trials
-            from analint.property_trials import record_property_baseline
-
-            record_property_baseline(spec, result)
-            replay_example_trials(
-                spec, result, prepared.review_sources, valid=selection is not None
-            )
-    # Leave baseline memo, work, firing collection and the exploration store
-    # before preparing any synthetic model.
-    if prepared.change_review is not None and spec is not None:
-        from analint.deletion_comparison import compare_review
-        from analint.guard_restorations import (
-            replay_restoration_examples,
-            replay_restoration_properties,
-        )
-        from analint.property_trials import finish_deletion_trials, replay_property_trials
-        from analint.restoration_comparison import resolve_source_rewrite
-
-        replay_property_trials(spec, result, max_states=max_states, sliced=sliced, fast=portfolio)
-        finish_deletion_trials(prepared.change_review)
-        for part, trials in prepared.restoration_trials.items():
-            replay_restoration_examples(spec, result, part, trials, valid=selection is not None)
-            replay_restoration_properties(
-                spec, result, part, trials, max_states=max_states, sliced=sliced, fast=portfolio
-            )
-        compare_review(spec, prepared.change_review, prepared.restoration_trials)
-        if prepared.source_rewrite is not None and (
-            resolved := resolve_source_rewrite(prepared.change_review, prepared.source_rewrite)
-        ):
-            # Keep the open review on the partial result if the outer deadline expires.
-            return replace(result, change_review=resolved)
     return result
 
 
@@ -858,8 +806,6 @@ def _run_checks(
             item.root_query_id = query.id
             if missing := item.never_fired.pop("canonical", None):
                 item.never_fired[f"query:{query.id}"] = missing
-            if observed := item.exact_firings.pop("canonical", None):
-                item.exact_firings[f"query:{query.id}"] = observed
             item.findings = [replace(f, message=f"{source}: {f.message}") for f in item.findings]
             if f"invariant:{item.invariant_id}" not in invariant_locations:
                 incidental.extend(f for f in item.findings if f.code in invariant_codes)
@@ -1083,11 +1029,10 @@ def _run_checks(
                 work.link(f"query:{query.id}", native_graphs.get(query.id))
             del native_graphs
             query_result.elapsed_ms = (query_result.elapsed_ms or 0.0) + setup_ms
-            if query.given or query.given_any or query.initial is not None:
-                if missing := query_result.never_fired.pop("canonical", None):
-                    query_result.never_fired[f"query:{query.id}"] = missing
-                if observed := query_result.exact_firings.pop("canonical", None):
-                    query_result.exact_firings[f"query:{query.id}"] = observed
+            if (query.given or query.given_any or query.initial is not None) and (
+                missing := query_result.never_fired.pop("canonical", None)
+            ):
+                query_result.never_fired[f"query:{query.id}"] = missing
             result.query_results.append(query_result)
             if group in pending_roots and last_query[group] == i:
                 check_own_roots(*pending_roots.pop(group))
@@ -1436,7 +1381,6 @@ def _combine_invariant_roots(first: InvariantResult, other: InvariantResult) -> 
         primary.never_fired.update(secondary.never_fired)
     else:
         primary.never_fired.clear()
-    primary.exact_firings.update(secondary.exact_firings)
     primary.elapsed_ms = (first.elapsed_ms or 0.0) + (other.elapsed_ms or 0.0)
     if first.attempts is not None or other.attempts is not None:
         primary.attempts = [*(first.attempts or ()), *(other.attempts or ())]

@@ -95,7 +95,9 @@ def check(
         None, "--base", help="Focus never_fired notes on actions affected since a Git revision."
     ),
     full: bool = typer.Option(
-        False, "--full", help="With --base, review source changes (5-second default deadline)."
+        False,
+        "--full",
+        help="With --base, execute trusted historical Python and compare loaded models (5-second default deadline). Process separation does not sandbox side effects.",
     ),
     checks: list[str] | None = typer.Option(
         None,
@@ -199,35 +201,35 @@ def check(
     try:
         if fast and tlc_timeout is not None:
             raise SelectionError("--fast is incompatible with --tlc-timeout")
-        result = run_bounded(
-            partial(
-                validate,
-                path,
-                checks=checks,
-                base=base,
-                full=full,
-                scenario_ids=scenario or None,
-                tags=tag or None,
-                extra=what_if,
-                max_states=max_states,
-                sliced=not no_slice,
-                explain_slice=explain_slice,
-                explain_work=explain_work,
-                explain_invariants=explain_invariants,
-                tlc=tlc,
-                tlc_timeout=tlc_timeout,
-                cache=cache,
-                fast=fast,
-                profile=profile,
-                engines=engines,
-                locked=locked,
-                write_lock=True,
-                prove=prove,
-                explain_recovery=explain_recovery,
-            ),
-            deadline,
-            coverage_seconds,
-            default_seconds=5 if full and base is not None else None,
+        invocation = partial(
+            validate,
+            path,
+            checks=checks,
+            base=base,
+            full=full,
+            scenario_ids=scenario or None,
+            tags=tag or None,
+            extra=what_if,
+            max_states=max_states,
+            sliced=not no_slice,
+            explain_slice=explain_slice,
+            explain_work=explain_work,
+            explain_invariants=explain_invariants,
+            tlc=tlc,
+            tlc_timeout=tlc_timeout,
+            cache=cache,
+            fast=fast,
+            profile=profile,
+            engines=engines,
+            locked=locked,
+            write_lock=True,
+            prove=prove,
+            explain_recovery=explain_recovery,
+        )
+        result = (
+            invocation(deadline=deadline, coverage_seconds=coverage_seconds)
+            if full
+            else run_bounded(invocation, deadline, coverage_seconds)
         )
     except SelectionError as exc:
         if format == OutputFormat.json:

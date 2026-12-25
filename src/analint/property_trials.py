@@ -48,8 +48,6 @@ def _outcome(spec: Spec, result: ValidationResult) -> dict:
     for finding in result.structural_findings:
         if finding.severity == Severity.ERROR:
             return {"status": "invalid", "reason": f"{finding.code}: {finding.message}"}
-    if result.interruption is not None or _missing_checks(spec, result):
-        return {"status": "inconclusive", "reason": "Variant checks did not complete."}
 
     # A concrete failure is evidence even if some other obligation is open.
     # In particular, a capped graph can contain a valid counterexample.
@@ -69,6 +67,8 @@ def _outcome(spec: Spec, result: ValidationResult) -> dict:
         if finding.severity == Severity.ERROR and finding.code in _VIOLATIONS:
             return {"status": "detected", "first_failure": finding.to_dict()}
 
+    if result.interruption is not None or _missing_checks(spec, result):
+        return {"status": "inconclusive", "reason": "Variant checks did not complete."}
     if result.verdict == Verdict.PASS:
         return {"status": "passed"}
     findings = [f for check in checks for f in check.findings] + result.exploration_findings
@@ -123,17 +123,7 @@ def property_outcome(
         model._declared_actions = [*spec._declared_actions, trial.action]
     with isolated_budget():
         variant = validate_spec(model, max_states=max_states, sliced=sliced, fast=fast)
-    if (timer := current_budget.get()) is not None:
-        timer.poll()
     return _outcome(spec, variant)
-
-
-def record_property_outcome(row: dict, outcome: dict) -> None:
-    status = outcome.pop("status")
-    if "reason" in row:
-        outcome.setdefault("reason", None)
-    row.update(property_status=status, **outcome)
-    row["status"] = trial_status(row)
 
 
 def replay_property_trials(
@@ -159,7 +149,6 @@ def replay_property_trials(
         timer.stage = "property_trials"
         timer.backend = "auto" if fast else "stock"
         timer.focus("property trials")
-        timer.poll()
     section["status"] = "running"
     actions = {a.id: a for a in spec.actions}
     for row in survivors:
@@ -168,10 +157,13 @@ def replay_property_trials(
             timer.focus(
                 f"action:{deletion_id(row['action_id'], row['component'], row['index'], path)}"
             )
-            timer.poll()
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
-        record_property_outcome(row, outcome)
+        status = outcome.pop("status")
+        row.update(property_status=status, **outcome)
+        row["status"] = trial_status(row)
+        if timer is not None:
+            timer.poll()
     section["pending"] = 0
     section["status"] = "completed"
 
@@ -204,15 +196,22 @@ def finish_deletion_trials(review: dict) -> None:
         if row.get("property_status") in (None, "pending"):
             if no_obligations:
                 row["property_status"] = "no_obligations"
+            elif properties["status"] == "interrupted":
+                row["property_status"] = "interrupted"
             elif properties["status"] == "completed":
                 row["property_status"] = "missing"
             elif properties["status"] == "skipped":
                 row["property_status"] = "skipped"
             else:
                 row["property_status"] = "pending"
-    properties["pending"] = properties["total"] - sum(
-        row["property_status"] in ("passed", "detected", "invalid", "inconclusive")
-        for row in survivors
+    properties["pending"] = (
+        0
+        if no_obligations
+        else properties["total"]
+        - sum(
+            row["property_status"] in ("passed", "detected", "invalid", "inconclusive")
+            for row in survivors
+        )
     )
     for row in rows:
         row["status"] = trial_status(row)
@@ -225,7 +224,7 @@ def finish_deletion_trials(review: dict) -> None:
                 (properties["status"] == "completed" and not properties["pending"])
                 or no_obligations
             )
-            and all(row["status"] != "unresolved" for row in rows)
+            and all(row["status"] in ("detected", "missed", "untested") for row in rows)
         )
         else "incomplete"
     )

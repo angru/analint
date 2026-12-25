@@ -709,9 +709,16 @@ analint PATH                      # shorthand for `analint check PATH`
 Use `analint check . --fast --deadline 50 --coverage-seconds 10 --explain-work -f json`
 to budget a CI run on POSIX. Full change review (`--base REV --full`) shares
 a five-second default deadline across loading, Git comparison, validation
-and all review trials and comparisons. Override it with `--deadline SECONDS`.
-Full review returns PASS when the current check passes, no interruption occurs
-and no review reasons remain open. See the [supported edits and known gaps](docs/cli.md#full-change-review).
+and all review trials. Override it with `--deadline SECONDS`.
+Full review executes trusted historical Python in a separate process that does
+not sandbox side effects. PASS requires completed passing current validation
+and equal supported loaded models, no new diagnostics, and identical loaded
+project syntax aside from comments, formatting and verified display metadata.
+Changed read files or unverified inputs keep review open. Full review uses route
+locks read-only, including with `--fast`. Equal models with
+other syntax edits return INCONCLUSIVE with file and line locations, marking
+removed syntax with `(base)`. See the
+[full change review reference](docs/cli.md#full-change-review).
 The coverage allowance is shared across
 sliced action checks, including nested fallback calls. Reporting and process
 shutdown take additional time. A partial report includes `interruption` with
@@ -720,8 +727,7 @@ checks remain visible. Invariant decisions for individual root sets are
 provisional until all required roots finish. An interrupted check never learns
 an unfinished route. A known failure still takes priority over an incomplete
 result. Rerun against the same base with a larger deadline to finish the review.
-Explicit timer options require an available POSIX main-thread timer. The
-implicit full-review deadline uses cooperative polling when unavailable.
+Explicit timer options for ordinary checks require an available POSIX main-thread timer. Full review runs in a fresh timed process.
 
 Exit codes: `0` ok · `1` findings (errors, failed checks, warnings with `--strict`) · `2` usage error · `3` spec could not be loaded · `4` inconclusive (incomplete verification or [open change review](docs/cli.md#full-change-review)). Current failures take precedence over an open review. JSON output carries a three-valued `verdict` (`PASS`/`FAIL`/`INCONCLUSIVE`); `passed` is `true` only on an effective `PASS` and reflects `--strict`.
 

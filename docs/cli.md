@@ -23,7 +23,7 @@ and verification. Each invocation sees the current spec declarations.
 | --- | --- |
 | `-f, --format terminal\|json` | Select human-readable or JSON output |
 | `--base REV` | Focus `never_fired` notes on actions affected by changes since a local Git commit, retaining other gaps separately |
-| `--full` | With `--base REV`, include source change review in the verdict (5-second default deadline) |
+| `--full` | With `--base REV`, execute trusted historical Python and compare loaded models (5-second default deadline) |
 | `--compact` | Group findings and count selection inventories (requires `--format json`) |
 | `--explain-invariants` | Show applicable invariants and missing inputs at each checked scenario and flow state |
 | `--only ID`, `--check ID` | Select a scenario, flow, query or invariant. Repeat to combine. |
@@ -475,588 +475,99 @@ notes and do not affect the verdict or `--strict`.
 analint check . --base main --full -f json
 ```
 
-This opt-in mode runs the normal unfiltered check of the current model and
-compares source with the resolved Git commit, without executing historical
-Python. It requires `--base` and is incompatible with `--only`/`--check`,
-`--scenario`, `--tag` and `--what-if`.
+This opt-in mode runs the ordinary unfiltered current check and compares the
+prepared model against the loaded model at a resolved local Git commit. It
+**executes trusted historical Python** with the same Analint installation and
+entry loader. A fresh interpreter loads the current model, and a separate one
+loads regular Git blobs in a disposable tree. Data files and sibling modules
+are included. Process separation avoids shared import identities and stale
+bytecode; **it does not sandbox Python side effects**. Use only revisions you
+trust to execute. The historical import environment excludes fallback to the
+current project. Symlinks and submodules in the historical tree are unsupported.
+`impact`, `refs` and ordinary `check --base` remain static for history.
 
-Full review shares a five-second wall-clock deadline across loading, Git
-comparison, validation and all review trials and solver comparisons. On POSIX,
-use `--deadline 60` to allow more time, or any finite positive value to override
-the default. If the deadline expires, the partial report retains completed
-evidence and identifies unfinished work. Rerun against the same base with a
-larger deadline to review it.
+`--full` requires `--base` and is incompatible with `--only`/`--check`,
+`--scenario`, `--tag` and `--what-if`. The library also accepts
+`validate(path, base=REV, full=True, deadline=SECONDS)`. A five-second default
+wall deadline covers both loads, validation, comparison and probes.
+Use `--deadline 60` to override it. Completed failures take precedence over
+uncertainty. A historical comparison input error returns exit 2; failure to
+load the current spec returns exit 3.
+The current invocation governs verification. For a potential PASS with equal
+loaded models, the historical worker also runs checks to compare diagnostics
+and observe reads that occur during validation. Both workers use route locks
+read-only, including with `--fast`. Use an ordinary `check --fast` to learn
+routes before full review. Changes to a lock that was read still require review.
 
-Full review follows top-level local imports and package initializers in each
-revision. It also compares local Python sources already loaded by the current
-check, including imports inside conditionals or functions, against their Git
-versions where present. This extra coverage excludes modules in `.venv`,
-`site-packages` and `dist-packages`. Full review reports a comparison error if
-a loaded local module lacks a readable regular `.py` file. The inventory
-covers top-level declarations within the spec directory. Historical imports
-hidden behind runtime control flow can still be missed if the current check did
-not load those modules.
+PASS requires completed passing current validation, equal supported loaded
+models, no new diagnostics, and the same project modules with equal Python
+syntax trees. The typed snapshot covers composed membership, declared and bound
+actions, ordered rules, checks and fixtures, field domains, lifecycles, scopes,
+initial relations and exploration restrictions. Tags and domain fields named
+`name` or `description` participate in comparison. Literal display metadata
+at DSL constructor calls is ignored, unless a loaded project module accesses an
+attribute with that name, for example `action.description`. A display text that
+changes a rule or check through any other route is still caught by the model
+comparison. If the loaded models stay equal, a text read by less direct means,
+such as `repr()` or reflection, is not reported.
+Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
-The `change_review` section in full and compact JSON contains the [impact](#impact)
-inventory, changed source modules and `open_reasons`. Both firing-note groups
-are retained. Full review also focuses newly explicit current action registrations
-by their loaded declaration identity, including their concrete parameter bindings.
-The terminal reports affected rules, checks and registrations. Identical Action
-declaration rows in the business rule and check inventories appear once under
-the check warning when displayed in its preview. Otherwise they stay in the
-business rule preview subject to its own limit. Distinct business rule evidence
-remains visible. When a restoration matches a source occurrence exactly, its
-row includes the source change, replay outcome and comparison together. Other
-source evidence remains visible, including
-field edits alongside action rule changes, declarations without detailed evidence
-and modules with edits outside the inventories. The source inventory can cover
-only some edits in a changed declaration or module. Use JSON for the complete
-inventory and open reasons.
+Project files opened during loading or checks are compared across both trees,
+including data files and untracked inputs outside the entry directory. Project
+modules first imported during checking count as read files. Changed read files,
+unverified origins, runtime modifications and unobservable reads (such as
+project subprocesses) keep review open. Changes to unread files alone do not
+block PASS. Full review observes trusted Python execution and is not a
+sandbox or a proof of independence from arbitrary native or external code.
+File observation covers opens, including attempted opens. Filesystem metadata
+queries such as `Path.exists()` or `stat()` alone do not count as file reads.
 
-`change_review.action_execution` lists one row per concrete
-`never_fired_scope.actions` ID, including individual parameter bindings,
-in both full and compact JSON. Its evidence is collected during the same
-check:
+A different syntax tree with equal loaded values returns INCONCLUSIVE. Review
+the listed `file:line` locations. Removed syntax is marked `(base)`.
+Different code can produce different values tomorrow. Added, removed or changed
+rules and checks always require review, even if current validation passes.
+The report then states that no current check failed because of these changes.
 
-- `action_id` identifies the registered action.
-- `accepted_scenarios` and `accepted_flows` list passing examples that
-  completed the action. `refused_scenarios` and `refused_flows` list passing
-  examples that verified rejection using `Expect.FAIL` or `Refused`. A flow
-  can appear in both lists. Failed or unfinished examples contribute no evidence.
-- `property_firings` and `property_misses` list observations on completed,
-  exact graphs for passing property decisions, restricted to the actions
-  in that property's model. Each observation has `kind` (`invariant` or
-  `query`), `id` and `root_group` (`canonical` or `query:ID`). Firing
-  means at least one admitted edge in the root group. A miss means there
-  was no firing anywhere in that group. Invariant observations from
-  individual root groups are retained when their results are combined.
-- `property_evidence` is `exact` when at least one such observation was
-  available for the action, and `unavailable` otherwise. This includes
-  actions outside the checked property slices, incomplete or excluded
-  graphs, and proofs without exact firing data. Coverage work only
-  contributes when the property itself reports exact firing statistics.
+When review remains open, read these sections of regular JSON:
 
-An accepted example or a firing in one root group cannot erase a miss
-in another. These observations describe execution and refusal, without
-establishing whether an individual rule, branch or input was tested.
-The terminal previews affected actions with neither an accepted example
-nor an observed property firing, indicating refusal-only examples, exact
-misses and unavailable property evidence. The inventory is informational.
+| Field | Evidence |
+| --- | --- |
+| `changes` | Removed, changed and added loaded declarations or components, including ordered occurrences with zero-based before/after indices where applicable. Values retain their types and stable references. |
+| `unsupported`, `source_locations`, `read_edits`, `new_diagnostics` | Unverified comparison fragments, bounded changed syntax locations, changed read files and new diagnostics. Compact JSON and terminal output limit the read-file preview. |
+| `current_checks` | Whether the changed model passed all current checks. |
+| `example_trials`, `property_trials` | Progress, pending counts and eligibility of the completed current baseline. |
+| `rule_deletions.rows` | Current guard/effect deletion trials, including unchanged siblings and concrete parameter bindings. Each records example and property outcomes and a first failing check when detected. |
+| `open_reasons` | Reasons the comparison requires an owner's review. |
 
-Full review runs individual rule trials on
-the same concrete affected actions. After every original scenario and flow has
-completed and passed, each current top-level `pre` and `effect` occurrence is
-removed from a copy of its action in turn, including unchanged and duplicate
-rules. Full review also tries removing each operand of every `And` and `Or`
-with at least two operands in `Action.pre`. It descends through `And`, `Or`,
-`Not` and both sides of `Implies`, stopping at other node kinds, including
-`Enabled` references and conditional value expressions. Each trial starts from
-the original guard and keeps the remaining operands in order and the enclosing
-operators intact. Operand trials run independently of the whole-guard result.
+When all loaded differences identify action changes and the snapshot has no
+unknown fragments, probes follow those concrete actions, their bindings and
+actions that depend on them through `Enabled`, including indirect dependencies.
+Other model changes and unknown loaded values widen the probe scope. Equal
+supported models with unexplained source edits stay open with source locations
+instead of deletion trials.
+The `trial_scope` field describes this selection.
 
-Full review also tries two replacements for each `If` in an effect value.
-One trial replaces its then value with its original else value. The other
-replaces its else value with its original then value. Each starts from the
-original action, keeps the `If` and its selector, and evaluates only the
-selected branch. The traversal starts in `Set.value`, `Add.amount`,
-`Subtract.amount` and every explicitly supplied `Create` field value. It
-follows nested value branches, both operands of binary arithmetic, and the
-value operands of `Sum`, `Min` and `Max`. It stops at other nodes and leaves
-predicates, selectors, event payloads and `Enabled` references outside these
-trials. Shared expressions are tried at each occurrence, independently of
-whole-effect deletion. For example, `fields.fee.else_value.then_value`
-identifies the then value of an inner conditional in the fee's else value.
-Review runs both trials even when the branches appear equivalent. Detection
-establishes only that a check caught the specific replacement.
+Each deletion is independent. Relevant current scenarios and flows run first;
+eligible survivors then run current invariants, queries and action change rules.
+Nested `And`/`Or` operands and conditional effect arms receive individual trials.
+A detected deletion means a current check fails on that particular variant. It
+cannot establish that the check distinguishes the previous value or authorizes
+a weakening. A missed deletion may be redundant; an untested, interrupted or
+unresolved deletion needs more evidence. Accepted execution alone gives no
+deletion credit. A proven identity skips deletion trials.
 
-Only examples directly using that concrete action are replayed, including
-all its appearances in a flow and `Refused` steps. All other declarations and
-checks retain their original meaning. An empty example set is valid.
-
-The `change_review.example_trials` section contains stage `status`
-(`not_run`, `skipped`, `completed` or `interrupted`), `total` and `pending`.
-Completed trials appear in `rule_deletions.rows`, in execution order.
-Each row identifies the `action_id`, `component`, zero-based `index`,
-readable `rule` (the removed expression or the original branch value and
-its replacement) and current declaration/group `source` (its key as `id`,
-and `line`). Nested rows also have a `path` relative to the top-level item.
-For example, `expr.right.exprs.1` identifies the second operand of a group on
-the right of an implication inside a negation.
-An `example_status` of `detected` includes `first_failure` with the kind and ID
-of the first failing example. `missed` means all relevant examples passed,
-and `untested` means there were none.
-Invalid structure or failed original examples skip the stage with a reason.
-Original property verdicts do not gate replay. The trials are informational and run without
-new property exploration, solver or witness search.
-
-`change_review.property_trials` follows a completed example stage and checks
-only its `missed` and `untested` trials against the current model's invariants,
-queries and action change rules (`ensures`). The original validation must
-have passed, disregarding the review's own open reasons. Incomplete examples,
-a failed or inconclusive baseline, or no property obligations skip this stage
-with a reason.
-
-The `baseline` record is filled before example replay, with the original
-`verdict` (excluding review open reasons), whether all property result rows
-were present (`checks_present`) and `has_obligations`. This also records the
-absence of property obligations when example replay is later interrupted.
-
-Each variant removes examples, replaces one concrete executable action and
-keeps the original declarations (including `Enabled` references), initial
-states, limits and properties. It runs with the selected state budgets and
-slicing settings, using stock or the automatic fast portfolio when active.
-Variants have fresh preparation and do not read or learn engine lock routes,
-inherit engine overrides, or reuse the baseline exploration cache. They share
-the command's wall-clock deadline while leaving its validation results and
-execution evidence intact.
-
-The section retains stage `status`, `total` and `pending`. Its total counts
-survivors of the completed example stage. Each property trial records its
-outcome as `property_status` on the existing occurrence row.
-A `property_status` of `detected` includes a `first_failure` finding with its code, location and
-message for a definite property violation or transition defect. `passed`
-means the variant passed validation. `inconclusive` or `invalid` includes a
-reason when checks could not decide the variant or it failed without such
-evidence. Warnings, missing checks, exhausted budgets and structural errors
-alone never establish detection. A passing variant does not prove equivalence.
-If the deadline interrupts a trial, completed rows remain visible and the
-interruption identifies the active trial. The terminal summarizes the
-outcomes.
-
-`change_review.guard_restorations` asks whether current checks distinguish a
-removed or replaced action guard or an individual predicate inside it from its
-previous version. It also checks retained uses of an edited named guard. For
-example, when the minimum age changes from 18 to 16, acceptance at 20 and
-refusal at 15 can catch deletion of the current guard. Both examples still
-pass with the old guard restored. An acceptance example at 16 distinguishes
-the two versions.
-
-Each trial starts from the loaded current action and restores one old predicate
-at the matched replacement position or between its retained neighbours. Pure
-additions have no restoration trial. Supported guards use unchanged local
-singleton entity fields. They include bare boolean fields, comparisons with
-boolean or integer literals and equality or inequality with members of a
-matching local `Enum` or `StrEnum`. A directly removed or replaced predicate
-name must have an unchanged direct definition. When the use is retained,
-the definition may change. It must be a direct assignment or annotated
-assignment, in the action's module or reachable by an explicit local import,
-including an import alias. Each retained occurrence gets its own trial with
-the earlier expression from the defining module. Other uses keep their current
-behavior. Named guards require an unambiguous binding, unchanged entity and
-enum dependencies, and a verified loaded value. A replacement must read the
-same field. Both revisions must use direct
-`Action` declarations with explicit `pre` lists or an unambiguous omission.
-The current action must be registered without parameters, and the loaded
-guard list must match the source order. Inside directly written positional
-`And`, `Or`, `Not` and `Implies` calls, including in an edited direct named
-definition, trials can replace simple leaves on the same field or reinsert
-unambiguously removed simple operands in a retained `And` or `Or`. Each trial
-copies the enclosing path and keeps the other current predicates in order.
-The logical operators must match, resolve to Analint factories in both
-revisions, and agree with the loaded current tree. Unsupported shape or
-binding changes, opaque inputs, ambiguous matches and reordered predicates
-are reported as unavailable. The base source is read from Git and inspected
-as syntax without executing it.
-
-The library result, both JSON formats and terminal output show the action
-source, before and after expressions, lines and zero-based occurrence indices.
-A retained named guard also identifies its definition and shows the definition
-lines. Formatting and unrelated definition edits create no trials. The
-JSON row also gives the current `target_index` when a trial could be planned.
-Nested rows add a `path` to each available expression and a `target_path` for
-the current replacement or insertion position. Paths use `exprs.N` for
-`And` or `Or`, `expr` for `Not`, and `left` or `right` for `Implies`.
-Relevant scenarios and flows run first, followed by property checks for
-survivors, using the same baseline gates, budgets and engine isolation as
-the deletion trials. A `detected` row identifies the first failing check.
-A `missed` row survived every applicable check. The stage statuses distinguish
-`untested` examples, `no_obligations` for properties and `pending` work.
-Unavailable and unresolved rows give a reason. Deletion and restoration rows
-use the same evidence classification. Interrupted runs retain completed
-outcomes and recover their row statuses and pending counts, including when a
-property outcome has been recorded just before interruption. Detection establishes
-that at least one check distinguishes
-the variants. The trials leave the current verdict and static review open
-reasons as they were.
-
-`change_review.effect_restorations` asks the same question about directly
-removed or replaced effects and retained effects whose named integer operand
-changed. For example, a check that a fee is positive can
-catch deletion of `Set(Account.fee, 7)` while still passing when the old
-`Set(Account.fee, 5)` is restored. A check for the exact fee can detect the
-restoration.
-
-Each trial restores one old effect on the original current action. A
-replacement must write the same field. A removed write is appended only
-when its target is no longer written and its entity remains in the current
-model. Effects still read the pre-state simultaneously. Retained writes
-can change order. Pure additions need no trial, and an ambiguous mix of
-removed and newly written targets is reported as unavailable.
-
-Supported edits use directly imported `Set`, `Add` or `Subtract` with integer
-literals on unchanged local singleton entity fields. `Set` also supports
-boolean literals and members of a matching local `Enum` or `StrEnum`. For an
-unchanged direct effect call, an edited integer operand can come from a direct
-module-level assignment or annotated assignment, with the same local import
-forms as named guards. Explicit positional and keyword operands are supported.
-Both definitions must be integer literals (excluding booleans), with unique
-bindings established before use and a matching loaded value. Each trial
-restores just that occurrence, even when other effects, guards or checks use
-the same definition. Its row includes `definition_key`, the old and new
-definition lines and values, and the occurrence indices. Both revisions need
-direct action declarations with explicit effect lists,
-direct singleton effects or omitted effects. The current action must be
-registered without parameters, and its loaded effect list must match the
-current source. Effects supplied through action argument unpacking are
-unavailable. When an edited write cannot be matched by field, its restoration
-row leaves the replacement unspecified. The base is inspected as syntax.
-Effect restorations use the same evidence, replay order, deadlines and
-statuses as guard restorations.
-
-`change_review.rule_deletions.rows` contains one record per completed example
-trial, in the library result and both JSON formats. The occurrence identity
-is its concrete action, component, index and optional nested path.
-The row's overall `status` is:
-
-- `detected` when an example or property catches the trial, with the
-  corresponding `first_failure`. Example detections have `property_status`
-  of `not_needed`.
-- `missed` when the example trial survived and `property_status` is `passed`,
-  or `no_obligations` because the baseline passed and has no property
-  obligations (even when later example trials were interrupted).
-- `unresolved` when evidence is incomplete, invalid or inconclusive. The
-  property status distinguishes `invalid`, `inconclusive`, `pending`,
-  `missing` and `skipped`, with a recorded `reason` when available.
-
-The inventory's `status` is `completed` when both stages finished (or property
-obligations were absent after a passing baseline) and no work remains
-unresolved. Otherwise it is `incomplete`. Stage counts and skip reasons
-remain in `example_trials` and `property_trials`; the latter's `skip_code`
-identifies `examples_incomplete`, `baseline_not_passed`, `baseline_incomplete`
-or `no_obligations`. Pending counts include trials left unexecuted by a
-skipped stage. Unfinished example trials have no occurrence row.
-
-After example, property and restoration replays, each missed deletion row
-receives a `comparison` with its solver `status` and any reason, alongside
-the occurrence evidence and an `actionable` flag. The optional Z3 solver
-compares accepted transitions on complete inputs that satisfy field constraints
-and pre-state invariants. It ignores exploration limits and proves no reachability.
-After all replays, both comparison stages share a lazy preparation. The solver
-loads only if either stage has eligible misses, and when available, canonical
-roots are built once with exploration state limits cleared. Both stages reuse
-those roots or their construction error.
-Diagnostics and results on partial fixtures may differ even when the accepted
-transitions are equal.
-
-- `different` identifies an accepted transition that differs, including an
-  input the deletion newly accepts. `never_accepted` keeps every miss on an
-  action visible when its original transition cannot be accepted on legal
-  inputs.
-- `same_transition` records a proof of equality. If two or more precondition
-  removals on the same bound action are individually equal, the solver also
-  compares their simultaneous removal. Each member's `group` links to an entry
-  in `rule_deletions.groups` by `action_id`, with the member indices and
-  paths. Members stay actionable unless their joint comparison proves equality.
-  An individually pending guard also keeps potentially related equal guards
-  actionable. A joint difference needs joint coverage review.
-  The combined deletion had no example or property replay.
-- `unknown` includes a reason, such as a missing solver, unusable roots,
-  unsupported inputs, inconsistent assumptions or a solver time limit.
-  `pending` marks unfinished comparisons after an interruption. Counts of
-  pending individual and joint comparisons are reported as `pending_comparisons`
-  and `pending_groups` in the inventory, independent of replay completion.
-
-Terminal output lists actionable and unresolved rows with their indexed paths,
-expressions and source locations when available. It summarizes cleared
-equalities and unfinished work. Completed evidence survives deadline
-interruption. Replay evidence, review verdict and open reasons retain their
-existing semantics. Standalone `mutate` retains its existing behavior.
-
-After deletion comparison, each missed row in `guard_restorations.rows` or
-`effect_restorations.rows` receives its solver outcome under `comparison`.
-Both JSON formats and the library retain the replay status on the row.
-Each restoration section reports `pending_comparisons` independently of its
-replay `pending` count. Terminal output shows each restoration together with
-its decision, distinguishing examples that passed from a lack of relevant
-examples. Completed empty stages are omitted. Unfinished replay and comparison
-work is identified separately.
-
-The optional Z3 solver compares the current action with one restored rule at a
-time, using the fields needed by either version and the same legal pre-state
-assumptions as deletion comparison. A decision describes legal input/output
-pairs. `current_only` or `restored_only` means only that version has an exclusive
-pair, `both_directions` means each version has an exclusive pair, and
-`same_transition` means the sets of pairs are equal. `never_accepted: true`
-identifies an impossible current action, including when both sets are empty.
-`unknown` gives a reason when the solver cannot decide. `pending` marks
-comparisons unfinished at the global deadline, and completed decisions remain
-visible. Each comparison stage has its own time limit per concrete action,
-bounded by the global deadline.
-
-These comparisons cover individual accepted transitions. Reachability, joint
-changes, diagnostic differences, partial fixtures and revision-wide equivalence
-are outside their scope. The restoration evidence, open reasons and verdict
-are unchanged.
-
-All source resolutions below require complete coverage of the loaded source
-and exactly one edited module. Full review reconstructs that module from the
-verified edits and compares its complete syntax, including imports and
-statement order, while checking that every other compared module agrees.
-The previous revision is inspected as syntax. Resolution requires a passing
-current baseline with checks, and any required trial evidence must match the
-exact action and occurrence (including nested paths).
-
-Changes limited to formatting, comments or line shifts leave review closed.
-Review can also close for one isolated replacement in an action's explicit
-`pre` list, such as `Gate.ready` to `Gate.ready == True` or
-`Person.age >= 18` to `18 <= Person.age`. Both versions must produce the
-identical predicate over the same singleton field. The rest of the compared
-source must agree. The current checks must pass, show an accepted execution,
-detect deletion of the edited guard, leave no actionable or unresolved
-deletions, and complete the restoration without detecting a difference.
-This proof can close the review with or without Z3. The library and both JSON
-formats report the action, occurrence and reason in `resolved_guard_rewrite`
-and retain the original evidence.
-
-Review can also close when one fresh module-level name extracts a simple
-singleton-field guard from an explicit `Action.pre` list or an integer literal
-from a direct `Set`, `Add` or `Subtract` operand. The assignment must appear
-immediately before the registered action and have exactly one use. Substituting
-its expression back and removing the assignment must reproduce the complete
-base module syntax, and all other compared sources must agree. Bindings and
-the loaded occurrence must match, with explicit registration and no supplemental
-source uncertainty. All compared modules must use a restricted declarative
-subset: direct imports of local declarations or modules, the public Analint
-API, plain enums and future annotations, scalar builtins, plain entity, event
-and enum classes, and simple single-return helpers. Module bindings must be
-unique and cannot shadow builtins. Calls must name supported
-constructors or helpers directly, and attribute reads must name known module
-declarations or class members. Reflective namespace reads, dynamic calls and
-unsupported imports or syntax leave review open, even in unchanged modules.
-The current validation must pass and complete. This identity
-proof needs no solver or deletion coverage, and existing missed deletions remain
-visible. Terminal and both JSON formats report the extraction, with the original
-source evidence retained in `resolved_name_extraction`.
-
-The same identity proof covers one edit to an explicit literal string
-`Action(description=...)` on a directly declared, registered non-parameterized
-action. The loaded description must match and substituting the old string
-must reproduce the base syntax. The supported sources are simple declarative
-modules with direct Analint imports, plain entity, event and enum classes,
-and explicit constructor calls. Action references may appear directly in
-`Scenario.action` and `Spec` or `Contract` action lists. Scenario and contract
-references must stay in their explicit registration lists. Aliases, helper
-code, reflective reads, unsupported imports or syntax, and opaque registrations
-leave the review open. Terminal and both JSON formats report the reason and
-retain the source evidence in `resolved_description_edit` (JSON).
-
-Full review can also resolve one or more fresh, passing `Scenario` declarations,
-including expected refusals, registered by name in the root `Spec.scenarios`
-list. The first scenario may introduce the list. Removing exactly the added
-assignments and registrations must reproduce the complete base syntax, including
-the order of existing registrations. The same simple declarative restrictions
-apply, with unique bindings and no builtin shadowing. Registrations must be
-explicit and match the loaded objects by identity, and actions must already be
-registered, directly declared and non-parameterized. The model domain after
-reference closure must agree without the new fixtures, including entities,
-events, scopes and lifecycles. Changes to existing checks, rules or dependencies,
-opaque or duplicate registrations, indirect reads and supplemental source
-uncertainty leave review open. Successful and complete current validation is
-required. Existing deletion coverage is independent. Terminal and both JSON
-formats explain the addition, with `resolved_scenario_additions` recording its
-scenario IDs alongside the original source evidence.
-
-The additive proof also covers a single fresh, directly declared Action and
-its new root scenarios in the same module. Register it by name in an explicit
-root `Spec.actions` list. The action must have at least one rule in explicit
-`pre` or `effect` lists; postconditions, change rules, emissions, exploration
-guards and parameterization are outside this proof. Its uses must be confined
-to registration and the added Scenario action references. Removing the new
-action, scenarios and registrations must reproduce the complete base syntax
-and preserve the model domain. Registering a previously declared action
-or combining the addition with other edits keeps review open.
-
-Current validation must pass and complete, with an accepted execution of the
-new action. Existing example or property trials must detect deletion of
-every rule occurrence, including nested paths, with a recorded first failure.
-Missing, ambiguous, missed or unresolved evidence leaves review open.
-Inspect `review_resolution` in the existing `action_execution` row in both
-JSON formats and terminal output. Exercise acceptance or refusal cases specific to each guard
-and assert effects or branch results that distinguish the deletion variant.
-No additional solver or replay is required.
-
-Full review can also resolve a single changed integer operand of a direct
-`Set`, `Add` or `Subtract` on the same singleton field of an existing explicitly
-registered non-parameterized action. The operand must be a literal or a
-previously declared local integer constant used only in that effect. Restoring
-the old operand or definition and removing any fresh root scenarios added in
-the same module must reproduce the complete base syntax. The scenario addition
-proof's registration, loaded identity, domain and source restrictions apply.
-Changes to existing checks or their dependencies, including a constant shared
-with a check, leave the review open.
-
-Current validation must pass and complete, with an accepted execution of the
-affected action. The existing example or property trials must independently
-detect deletion of the exact current effect and restoration of its old value.
-Missed or unresolved evidence for either keeps the review open. Misses on
-unrelated unchanged rules remain visible. Inspect `review_resolution` on the
-existing `effect_restorations` row in both JSON formats and its explanation in
-terminal output. For a missed deletion, assert a result distinct from leaving
-the field unchanged. For a missed restoration, assert a result distinct from
-the previous operand's result.
-
-Other business rule changes, changes to existing checks or registration, and
-additional syntax edits keep the review open even when current checks pass.
-
-In particular, removing a named top-level guard and adding an acceptance
-scenario in another module, registered by direct import into an existing
-`Contract`, remains open. The taskboard inactive-user move example passes
-ordinary validation. Full review detects restoration of the removed guard,
-with `move-card/inactive-user` as its first failure. Independently restoring
-the guard fails exactly that scenario. Full review still reports INCONCLUSIVE
-because proving this combined edit requires reconstructing all three modules
-and checking that the new scenario and its import and registration are the
-only other changes, that membership and the model domain agree, and that
-retained checks cannot indirectly observe the removed guard through action
-references or helpers. An unchanged helper returning `Enabled(action)`, for
-example, can pass the namespace inspection while depending on the edited rule.
-The existing additive proof covers root scenarios in a single edited module
-under stricter declarative-use restrictions. Successful restoration evidence
-alone does not close this review.
-
-An edited guard threshold with added boundary scenarios also remains open,
-even when both deletion and restoration are detected. The guard rewrite proof
-requires identical predicates, and the changed integer operand proof applies
-to effects.
-
-PASS requires a passing current check, no interruption and an empty
-`change_review.open_reasons`. An open review makes the verdict INCONCLUSIVE
-(exit 4), unless the current check fails or `--strict` finds warnings (exit 1).
-Engine selection and locks work as in the ordinary check.
-
-#### Final acceptance measurements (2026-12-24)
-
-Measured on macOS 27.2.1 (arm64), Python 3.14.10 and pytest 9.2.0, using the
-provisioned `.venv` without uv, Z3 or MCP. From the checkout root:
-
-```bash
-export PYTHONPATH="$PWD/src"
-python -m pytest -m '' -q -s -rx tests/test_full_review_examples.py
-python -m pytest -q tests/test_characterization.py
-```
-
-The 18 main corpus cases gave the following ordinary and default full verdicts.
-The corpus's original observations are retained separately in its case data.
-
-| Case | Ordinary | Full |
-| --- | --- | --- |
-| format-comment | PASS | PASS |
-| description | PASS | PASS |
-| named-guard | PASS | PASS |
-| named-constant | PASS | PASS |
-| named-card-count | PASS | PASS |
-| remove-move-guard | PASS | INCONCLUSIVE |
-| allow-inactive-move | PASS | INCONCLUSIVE |
-| remove-stock-effect | PASS | INCONCLUSIVE |
-| remove-check-registration | PASS | INCONCLUSIVE |
-| weaken-assertion | PASS | INCONCLUSIVE |
-| reverse-expectation | PASS | INCONCLUSIVE |
-| double-stock-uncovered | PASS | INCONCLUSIVE |
-| double-stock-exact-check | PASS | PASS |
-| double-stock-weak-check | PASS | INCONCLUSIVE |
-| double-stock-missed-deletion | PASS | INCONCLUSIVE |
-| real-failure | FAIL | FAIL |
-| add-scenario | PASS | PASS |
-| add-action-and-scenarios | PASS | PASS |
-| **Totals (PASS / INCONCLUSIVE / FAIL)** | **17 / 0 / 1** | **8 / 9 / 1** |
-
-All reversal probes matched their expected verdicts and failed IDs, including
-the exact stock assertions, the deliberately insufficient assertions and the
-new discount action's guard and effect probes. No broken edit unexpectedly
-passed full review. The only strict xfail is `allow-inactive-move`: restoring
-the guard fails exactly `move-card/inactive-user`. The five named-integer
-variants separately returned ordinary PASS in all cases. Full review returned
-PASS for the exact stock assertion only, and INCONCLUSIVE for `< 5`, `!= 4`,
-the weakened retained assertion and the shared constant. All five tests
-verified their deletion and restoration evidence. Pytest reported 23 passed,
-1 xfailed in 47.58 s, including the separate OAuth benchmark.
-
-OAuth's `remove-code-id` (the 19th example) took 0.477 s for ordinary PASS,
-5.178 s for default full INCONCLUSIVE and 28.930 s for uninterrupted full
-INCONCLUSIVE with `--deadline 120`. A default JSON rerun took 5.179 s wall
-time and reported `interruption.limit=deadline`, elapsed 5.002 s,
-`stage=property_trials`, `backend=stock`, during an `issue_code` effect trial.
-The five-second shared budget excludes CLI startup and final reporting.
-
-An independent threshold experiment used a temporary Git repository copied
-from `examples/ecommerce`, with the original committed at HEAD. Change only
-`Product.stock > 0` to `Product.stock > 1` in checkout's `pre`, and add two
-registered scenarios with pending orders and the happy-path wallet, one
-refusing stock 1 (`checkout/stock-one-refused`) and one accepting stock 2
-(`checkout/stock-two-accepted`, asserting stock 1, paid status, balance 50
-and the emitted event). Preserve the four original scenarios and query.
-Run ordinary `check -f json` and `check --base HEAD --full -f json` on this
-copy. Ordinary returned PASS (0.189 s); full returned INCONCLUSIVE (0.235 s)
-without interruption, with all six scenarios passing. The deletion row for
-`checkout`, `pre`, index 1 was `detected` first by `checkout/out-of-stock`;
-the completed restoration at index 1 was `detected` first by
-`checkout/stock-one-refused`. Both had `property_status=not_needed`.
-Open reasons were `changed_action_rules`, `added`, `changed`, `source_edits`;
-`resolved_guard_rewrite` was absent. From separate copies of the edited state,
-deleting the threshold guard failed `checkout/out-of-stock` (stock constraint)
-and `checkout/stock-one-refused` (unexpected acceptance). Restoring `> 0`
-failed only `checkout/stock-one-refused`. Both ordinary runs returned FAIL
-with both new scenarios still registered. This confirms the threshold gap
-above, independently of the taskboard gap.
-
-For ordinary CLI performance, extract `git archive 2be5233 src` into a
-temporary directory and use the same interpreter and unchanged examples for
-both versions. Set absolute `PYTHONPATH` to each version's `src`; verify
-`analint.__file__` and `analint.cli.__file__` there. Run
-`python -B -c 'from analint.cli import app; app()' check PATH -f json` with
-absolute example paths, measuring subprocess wall time with `perf_counter`.
-Four repetitions per version alternated the order (before/current, then
-current/before). All runs returned PASS. Medians in seconds:
-
-| Example | Before (2be5233) | Current |
-| --- | ---: | ---: |
-| ecommerce | 0.196 | 0.189 |
-| taskboard | 0.196 | 0.188 |
-| oauth | 0.492 | 0.484 |
-
-No reproducible ordinary CLI slowdown was observed. Characterization and its
-snapshots are unchanged since 2be5233 (13 passed, 1 snapshot-update test skipped).
-Timings are observations specific to this machine.
-
-Offline repository checks used the provisioned `ruff check .`,
-`ruff format --check --exclude '*.md' .`, `ty check`, `python -m pytest -q`
-and `git diff --check`. All lint, format, type and whitespace checks passed.
-Pytest reported 3,536 passed, 202 skipped, 36 deselected, 1 xfailed and 1 failed
-in 173.48 s. The failure was `scripts/agent/test_review_commit.py` at line 60:
-the check wrapper returned `passed: false` because macOS `mktemp` attempted
-to write outside the sandbox (Operation not permitted). Retrying that test
-with an untracked PATH wrapper invoking `/usr/bin/mktemp` with an explicit
-template inside the checkout passed (1 passed in 0.70 s). The test and check
-scripts are unchanged. TLC was unavailable (`no working Java found`).
-
-Tracked line counts include non-Python files (`git ls-files src | xargs wc -l`
-and the same command for `tests`). Before the series (ea579e7), source/tests
-were 29,430/35,913 lines. Before this work (2be5233), 34,137/43,117; entering
-final acceptance, 35,052/44,536; final, 35,052/44,536. The
-`git diff --shortstat` comparisons for `src` and `tests` respectively were:
-
-| Revisions | Source insertions / deletions | Test insertions / deletions |
-| --- | ---: | ---: |
-| ea579e7 to 2be5233 | 4,836 / 129 | 7,221 / 17 |
-| 2be5233 to final | 1,914 / 999 | 2,763 / 1,344 |
-| ea579e7 to final | 5,766 / 144 | 8,642 / 19 |
-
-`guard_restorations.py` grew from 1,245 lines before this work to 2,069.
-Both simplification goals remain unmet. The historical feasibility probe
-retains its 1,245-line baseline. Historical execution would still require
-matching and rebinding the historical rules to loaded current objects. The
-subprocess does not sandbox Python side effects. Full review inspects history
-statically.
+Terminal and compact JSON give bounded previews and counts of omitted rows. The source locations and model identity message agree across formats.
+Use regular `-f json` for all typed values and completed trials. If
+`interruption` is present, inspect completed checks and pending work. An open
+review returns exit 4 when current validation passes. Current failures and
+strict warnings return exit 1. Earlier full-review acceptance observations and
+independent reversal probes remain in `tests/test_full_review_examples.py`.
+The 2026-12-24 historical-rule feasibility experiment observed detection of
+`move-card/inactive-user` on guard reversal and `checkout/stock` on restoring a
+stock deduction of 1 in an exact `== 3` check. The weak `< 5` check survived
+that restoration. Historical child startup, preparation and JSON took
+0.217–0.218 seconds in one run, excluding Git extraction and replay. Those
+observations belong to the earlier probe and are retained as historical data.
 
 ### Limit elapsed time
 
@@ -1068,21 +579,18 @@ Explicit limits take finite positive seconds. Full change review with
 `--base REV --full` has a five-second default deadline; ordinary checks have no overall
 deadline by default. An explicit `--deadline` overrides the default in either
 direction. The shared deadline runs from model loading and Git comparison
-through validation, deletion and restoration trials, nested property checks
-and solver comparisons.
+through validation, loaded comparison, deletion trials and nested property checks.
 The coverage allowance counts only sliced action coverage and counts nested
 fallback time once. When both apply, the first exhausted limit stops validation. Reserve extra time for
 startup, printing the report and cleanup. The CLI uses the POSIX real-time
 interval timer and rejects explicit time-limit options if the timer is
-unavailable or in use. In that case the implicit full-review deadline uses
-cooperative polling, so blocking operations can extend elapsed time until the
-next checkpoint.
+unavailable or in use for ordinary checks. Full review runs the timed check in a fresh process.
 
 On interruption, JSON includes `interruption` with the limit, active stage,
 location, engine attempts, pending work and provisional decisions for individual
 invariant root sets. A partial report cannot pass. It returns exit 4 unless a
 failure already takes precedence. An interrupted obligation cannot create a
-decisive route. Full-review example trials start after normal exploration work
+decisive route. Full-review comparison and example trials start after normal exploration work
 reporting and route-lock saving. An interruption during replay identifies the
 active trial and retains completed rows and the pending count. Earlier
 interruptions leave the example stage as `not_run` once the review inventory
@@ -1815,13 +1323,6 @@ Declaration IDs use repository-relative paths such as `book/domain.py:limit`.
 | `lost_references` | A changed declaration dropped a direct reference to a target it used in the base revision. |
 | `review` | A declaration dropped a direct reference and an unchanged peer still uses that target. Check for a rule that was removed from just one path. |
 | `comparison_review` | One action changed a comparison while a peer kept a similar precondition. Inspect the expressions and line numbers in `before` (base), `after` and `unchanged_peers` (working tree). |
-| `changed_checks` | Changes to scenario, flow, invariant and query checks, action postconditions and change rules, and action/model exploration restrictions. |
-| `changed_action_rules` | Added, removed or edited action declarations, business guards, effects, emissions, parameters and binding filters. |
-| `changed_field_rules` | Field additions and removals, annotation and default edits, constraints, and inline lifecycle edits. |
-| `action_membership_review` | Actions added to or removed from explicit Spec and imported Contract membership, and opaque registrations needing review. |
-| `check_dependency_review` | Review candidates for edits to named values retained in the checked components of matched declarations, including chains of value definitions. |
-| `membership_review` | Checks lost from explicit Spec and imported Contract membership, and edits to registrations whose contents cannot be compared statically. |
-| `unresolved_check_review` | Changed local source dependencies behind opaque check inputs or registrations, including helper bodies and generated values. |
 | `loop_review` | Module-level `for` or `while` loops changed, including loops outside the declaration graph. Review the generated checks and rules in `path`. |
 | `statement_review` | Other module-level statements outside the declaration graph changed. Check for indirect edits such as reordering rules inside an `if`. |
 | `affected` | Unchanged consumers reachable from edits. Follow `via` for one shortest dependency path. |
@@ -1861,235 +1362,11 @@ same unpacked single-argument helper. Only an edit to the operator alone or
 the right operand alone qualifies. These hints can miss related conditions
 and can also flag deliberate differences. They never affect a check verdict.
 
-Each `changed_checks` row identifies the `kind` (the base constructor name in
-lowercase), the repository-relative declaration `key`, its base `id` (literal ID
-or inferred name), and the changed `component`. The `classification` is `removed` for
-deleted declarations, dropped literal list items or dropped emitted payload
-fields, `reversed` for explicit PASS/FAIL or accepted/refused switches
-(including default PASS) and direct `Reachable`/`Unreachable` switches with
-unchanged predicates and search inputs, and `review` for other edits, including
-reordered flow steps. Evidence in `before` and `after` contains a rendered Python
-expression, its source line when present and a zero-based list `index` for
-individual assertions, steps and exploration predicates. A missing side is
-null. An implicit default has no source line. A new declaration uses its new
-ID and source key.
-
-The inventory compares top-level assignments and annotated assignments to named variables using
-`Scenario`, `Flow`, `Invariant`, `Reachable`, `Unreachable`, `AlwaysHolds`,
-`NoDeadEnd`, `DeadActions`, `Action` and `Spec` calls. Constructors can be bare,
-`analint.`-qualified, or explicitly imported as `from analint import Reachable as Goal`
-or `import analint as a` followed by `a.Reachable(...)`. Direct imports from
-Analint submodules also work, with or without aliases. They resolve in the
-declaring module of each revision. Declarations through arbitrary Python aliases
-or local re-exports are outside the inventory. The inventory inspects
-scenario expectations, assertions, actions and starting snapshots, and flow
-snapshots and ordered steps.
-It also inspects invariant expressions, query predicates and goals,
-`NoDeadEnd.where`, and query search inputs (`given`, `given_any`, `initial`,
-`max_states`). Changes to these components receive `review`, including newly
-supplied inputs and arguments removed to restore their defaults. Equivalent
-positional and keyword arguments, explicit defaults and metadata edits are
-ignored. A constructor switch includes the old and new declarations as evidence,
-with a resolved `constructor` name when aliases obscure the switch.
-The `reversed` classification describes the source switch between reachability
-requirements. Logical negation across multiple roots requires separate analysis.
-Adding assertions alone produces no loss hint. Adding an action or a refusal
-step to a flow produces a review hint.
-
-For actions, the inventory compares `post`, `ensures` (including `Old`
-expressions) and `explore_pre`. For the root spec, it compares
-`explore_states`, `initial` and `max_states` (default 10000).
-Dropped predicate occurrences receive `removed` and replacements receive
-`review`. Reordering identical predicates and adding postconditions or change
-rules alone are ignored. Added exploration predicates receive `review`, including
-explicit limits on newly declared actions. Changes to initial relations and
-budgets receive `review`, including restoration of defaults. For example,
-adding `explore_states=[Not(Order.approved)]` is visible even if the payment
-action itself is unchanged. Omitted, None and empty predicate lists are
-equivalent, as are unambiguous scalar predicates and singleton lists.
-
-Dynamic expressions, shared list references and
-unpacked arguments are compared as source where their contents are unknown.
-These are syntactic review candidates. The comparison cannot decide semantic
-weakening or evaluate changed function helpers inside otherwise unchanged declarations.
-Generated checks require separate review. The inventory does not affect
-validation verdicts.
-
-`changed_action_rules` uses the same declaration identity and constructor
-resolution as `changed_checks`. It compares directly written named
-`Action` declarations, including those without guards or effects. Added and
-deleted actions receive a single `declaration` row with source evidence.
-Replacing a direct declaration with a factory expression at the same key,
-or the reverse, receives `review`.
-
-For matched actions, each added or removed `pre` or `effect` occurrence
-receives `added` or `removed`, respectively. Replacements receive `review`.
-Evidence includes the rendered expression, line and zero-based index
-(null evidence on a missing side). Identical occurrences are matched first,
-preserving duplicates. Remaining replacements are paired in source order.
-Changes to the relative order of retained guards receive `review` because
-early rejection can hide evaluation errors. Pure effect reorderings are
-ignored because effects are simultaneous. Changes to `emits`, `params` and
-`where` receive component-level `review`, with the written expressions as
-evidence. The comparison normalizes omitted, None and empty list arguments
-and unambiguous scalar and singleton list forms.
-
-Changed opaque source, including named lists, starred items, helper results
-and keyword unpackings, receives `review` without uncertain item indices.
-Explicit components remain comparable alongside unpacked arguments.
-Formatting, comments, metadata, keyword order and equivalent Action
-constructor spellings are ignored. Changes confined to shared definitions or
-registration are outside this inventory, as are actions produced by tuple
-unpacking, loops or factories in both revisions. The rows provide source
-evidence and cannot prove registration, reachability or semantic weakening.
-
-`changed_field_rules` compares directly annotated fields of top-level classes
-that directly inherit from an explicitly imported Analint `Entity` or `Event`.
-It resolves explicit import aliases for these bases and for inline `Field`
-and `Lifecycle` calls. Each row gives the owning declaration `key`, `field`,
-`component`, `classification`, and rendered `before` and `after` evidence
-with source lines. A missing side has null evidence, distinct from an explicit
-`None` expression.
-
-The inventory covers annotations, inline defaults, the `Field` bounds
-(`ge`, `gt`, `le`, `lt`), `values` and `saturate`, and lifecycle
-`initial`, `transitions` and `terminal`. Literal lifecycle collections yield
-individual added or removed edges and terminal members. Reordering those
-members or edges, changing descriptions, and switching between equivalent
-positional and keyword forms produce no field rows. Changes to opaque
-expressions or unpacked calls receive `review` with their source expressions.
-If a retained argument refers directly to a changed module-level literal
-assignment, in the same module or through an explicit local import,
-`before_definition` and `after_definition` show its key, value and line.
-The comparison follows one hop and uses names and enum member spellings as
-written. It does not evaluate helpers, generated fields, inheritance chains,
-runtime mutations or arbitrary Python. Generic declaration and source notices
-still apply, and these rows alone cannot establish that behavior changed.
-
-`check_dependency_review` supplements this inventory for named declarations
-of the same constructor kind present in both revisions, using the same
-constructor and argument-binding scope for the consumers. It resolves names
-and explicit local import aliases and module attributes independently in
-each snapshot. It follows retained reads of simple module-level
-assignments and annotated assignments, including whole checked arguments,
-items in literal lists or tuples, and names inside expressions such as
-`Assert(p)`, `Box.n >= LIMIT` and `Emitted(Signal, code=LIMIT)`.
-Each definition's own module and imports determine the next reads. The
-comparison continues through unchanged definitions and retained reads of
-edited definitions.
-Binding changes to another identifiable value declaration receive `review`.
-Repeated references to the same dependency pair within a component are
-deduplicated, using the shortest chain with ties resolved in declaration-key
-order. Cycles terminate at previously visited pairs.
-
-Whole named arguments, including those forwarded through pure aliases, use
-the same component comparison as inline expressions where supported.
-Assertion additions, additions to postconditions
-or change rules, and predicate reorderings alone produce no loss hint.
-Removals, duplicate occurrences, flow order and refusal changes, and added
-exploration restrictions follow the inline rules above. Other value
-edits receive `review`.
-
-Rows use the same check identity, component and classification as
-`changed_checks`. Both `before` and `after` identify the dependency's
-`key`, value `expression` and source `line`. For list or step changes,
-the affected occurrence has additional `item` evidence with its expression,
-line and index. When the source graph tracks later edits to a dependency,
-changed values or edits receive `review` with `reason: "tracked_edits"`
-and the recorded statements in `edits`; literal indices are uncertain.
-Indirect rows also have a `chain` array, ordered from the check's immediate
-dependency towards the edited value. Each entry contains `before` and `after`
-declaration keys for one intermediate definition. The check and the edited
-leaf are excluded from this array. Direct rows omit `chain`.
-
-This comparison is limited to static value definitions. Standalone calls supplying a
-named value must be known DSL value constructors or directly written
-instances of identifiable local classes. The review stops at model
-declarations (including imported constructor aliases), functions,
-comprehensions, generated declarations and opaque argument unpackings.
-These candidates describe source edits. Semantic weakening
-requires analysis of the model.
-
-`unresolved_check_review` follows retained local source reads through helper
-functions, assignments, comprehensions and unpacked values. For example
-`safe = Invariant(make_rule())`, or an invariant referring to a named value
-returned by that helper, receives a review candidate when the helper body or
-a local constant it reads changes. The same applies to generated assertions,
-fixtures such as `Box(**defaults)`, and constructor argument unpackings.
-Each checked component is inspected independently, including explicit
-arguments alongside unpacked arguments. The consumer scope is the same
-matched named declarations as in `check_dependency_review`.
-
-The array also covers opaque inputs to the explicit registration fields
-described below, including `Spec.imports` and the lists on directly imported
-contracts. Each row gives the consumer's declaration `key`, `kind`, `id`,
-and `component` (registration field or checked input, or `declaration`
-when argument unpacking obscures the field). The classification is always
-`review`, with `reason: "opaque_dependency"`. The `before` and `after`
-evidence gives the edited source declaration's key, expression and line
-where available. A `chain` lists intermediate declaration keys in both
-revisions from the consumer towards the edited source. Repeated reads and
-cycles are deduplicated within each component.
-
-The traversal resolves explicit local imports in each defining module. It
-ignores explicitly supplied metadata and stops at named model declarations,
-including action references in scenarios and flows. Unchanged opaque inputs
-and formatting changes alone produce no candidate. Helper results, arbitrary
-runtime membership, general constructor alias resolution and top-level loop
-analysis remain outside the scope of this inventory.
-
-`membership_review` compares explicit registration when each snapshot contains
-one identifiable top-level `Spec` declaration. It joins the root's
-`scenarios`, `flows`, `invariants` and `queries` with the corresponding
-lists on the named `Contract` declarations in `Spec.imports`. It supports
-top-level assignments and annotated assignments using the same constructor
-import forms (including for `Spec` and `Contract`), literal lists and tuples of named checks,
-and explicit local imports, including aliases and module attributes. Each
-revision's references resolve independently to repository-relative declaration
-keys. A chained assignment uses its first named target as the declaration key.
-Duplicate registrations, reorderings, additions of known checks,
-and moves between the root and imported contracts preserve existing membership.
-Unused contracts are ignored.
-
-A `removed` row identifies the `category` (registration field name),
-base declaration `key`, and base `id` (literal or inferred name when known,
-otherwise null). Its `before` evidence identifies an old registration by
-`owner` declaration key, repository-relative `path`, source `line` and
-`expression`. Its `after` is null. A deletion can also appear independently
-in `changed_checks`.
-
-Dynamic lists, inline/generated checks, unpacked arguments and references to
-unresolved contracts or checks are opaque. A changed opaque registration
-produces a `review` row for the relevant field (including `imports`),
-with before/after source evidence and no check key or ID. Evidence can include
-`unresolved` expressions and their directly named `references` to explain
-an import or declaration edit. When a formerly explicit check is no longer
-listed but an opaque registration could still contain it, the check's row
-has classification `review` and `after` points to that uncertain registration.
-Unknown contract imports affect all categories. Unknown check lists affect
-only their own category. An unchanged opaque expression alone produces no
-row. The comparison does not evaluate helpers, generated checks, mutations
-of lists after construction, or runtime membership. It does not gate
-validation verdicts.
-
-`action_membership_review` uses the same explicit registration scope and evidence
-as `membership_review`, comparing `actions` on the single Spec and its directly
-imported contracts in both directions. The inventory compares the union of named
-action declarations by declaration key, including families with the same display
-ID. Duplicate entries, reorderings, moves between participating owners and unused
-contracts do not change this union. A known addition has classification `added`
-with current registration evidence in `after` and null `before`. A removal has
-classification `removed` with base registration evidence in `before` and null
-`after`. Action declaration and rule edits remain in their own inventories.
-
-Changed opaque action lists or imports produce `review` rows. An opaque list or
-import on the opposite side of an apparent addition or removal also changes that
-row to `review`, with evidence of the uncertain registration. Unchanged opaque
-lists alone produce no row. The comparison does not evaluate generated actions,
-helper results or runtime list mutations. Full change review uses the resolved
-current named registrations to focus firing notes, and keeps registration
-changes open even when those actions have fired. Ordinary `check --base` and
-`mutate --base` keep their existing selection.
+Detailed action, field, check, membership and check-dependency inventories
+are no longer part of static impact. Use the opt-in loaded-model comparison
+for that evidence on trusted revisions. Static comparison still reports
+changed declarations, lost shared references, affected consumers and module-level
+statement and loop changes.
 
 The comparison covers simple top-level assignments, classes and functions in the
 entry, its explicit local imports and the implicit package initializers

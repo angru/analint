@@ -30,7 +30,6 @@ class Case:
     observed: tuple[str, str]
     target_full: str
     failed: tuple[str, ...] = ()
-    gap: bool = False  # Remove the marker when fixed, retaining observed verdicts.
     # Each probe independently modifies the edited model and checks ordinary verdicts.
     probes: tuple[tuple[tuple[Edit, ...], tuple[str, ...]], ...] = ()
 
@@ -148,7 +147,7 @@ CASES = [
             ("spec.py", "        Product.stock > 0,", "        in_stock,"),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "named-constant",
@@ -158,7 +157,7 @@ CASES = [
             ("spec.py", STOCK_EFFECT, "        Subtract(Product.stock, ITEMS_PER_ORDER),\n"),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "named-card-count",
@@ -172,7 +171,7 @@ CASES = [
             ("actions.py", "Add(Board.card_count, 1)", "Add(Board.card_count, CARDS_PER_CREATION)"),
         ),
         ("PASS", "PASS"),
-        "PASS",
+        "INCONCLUSIVE",
     ),
     Case(
         "remove-move-guard",
@@ -203,8 +202,7 @@ CASES = [
             ),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
-        gap=True,
+        "INCONCLUSIVE",
         probes=(
             ((("actions.py", MOVE_WITHOUT_GUARD, MOVE_WITH_GUARD),), ("move-card/inactive-user",)),
         ),
@@ -269,7 +267,7 @@ CASES = [
         "ecommerce",
         (DOUBLE_STOCK, *stock_check("== 3")),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(
             ((("spec.py", DOUBLE_STOCK_EFFECT, ""),), ("checkout/stock",)),
             ((("spec.py", DOUBLE_STOCK_EFFECT, STOCK_EFFECT),), ("checkout/stock",)),
@@ -310,7 +308,7 @@ CASES = [
         "ecommerce",
         stock_check("== 4"),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(((REMOVE_STOCK,), ("checkout/stock",)),),
     ),
     Case(
@@ -332,7 +330,7 @@ CASES = [
             ),
         ),
         ("PASS", "INCONCLUSIVE"),
-        "PASS",
+        "INCONCLUSIVE",
         probes=(
             (
                 (("spec.py", "    pre=[Product.price > 10.0],\n", ""),),
@@ -467,22 +465,12 @@ def run_case(tmp_path, case, *, extended=False):
         finally:
             for file, source in originals.items():
                 file.write_text(source, encoding="utf-8")
-    if case.gap and full["verdict"] == case.observed[1] != case.target_full:
-        raise KnownFullReviewGap(f"{case.name}: {case.observed[1]} should be {case.target_full}")
     assert full["verdict"] == case.target_full, full["verdict"]
+    if case.target_full == "INCONCLUSIVE":
+        assert full["change_review"]["open_reasons"]
 
 
-class KnownFullReviewGap(Exception):
-    """The specific historical full verdict still misses the intended outcome."""
-
-
-GAP = pytest.mark.xfail(strict=True, raises=KnownFullReviewGap, reason="Known full-review gap")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [pytest.param(case, id=case.name, marks=GAP if case.gap else ()) for case in CASES],
-)
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case.name)
 def test_full_review_examples(tmp_path, case):
     run_case(tmp_path, case)
 
@@ -522,7 +510,7 @@ def test_named_stock_constant_change(
         apply_edits(path, (("spec.py", "Wallet.balance == 50.0,", "Wallet.balance >= 0.0,"),))
     ordinary, _ = check(path, env)
     full, _ = check(path, env, "--base", "HEAD", "--full")
-    expected = "PASS" if assertion == "== 3" and other_edit is None else "INCONCLUSIVE"
+    expected = "INCONCLUSIVE"
     assert ordinary["verdict"] == "PASS" and full["verdict"] == expected
     assert_failed_scenarios(full, ())
     review = full["change_review"]
@@ -537,32 +525,139 @@ def test_named_stock_constant_change(
         assert deletion["first_failure"] == failure
     else:
         assert "first_failure" not in deletion
-    restorations = review["effect_restorations"]
-    assert restorations["status"] == "completed" and restorations["pending"] == 0
-    (row,) = restorations["rows"]
-    assert row["action_id"] == "checkout"
-    assert row["definition_key"] == "spec.py:ITEMS_PER_ORDER"
-    line = next(
-        i
-        for i, text in enumerate((path / "spec.py").read_text().splitlines(), 1)
-        if text == "ITEMS_PER_ORDER = 2"
+    changes = [
+        r for r in review["changes"] if r["id"] == "Action:checkout" and r["component"] == "effect"
+    ]
+    (row,) = changes
+    assert row["before_index"] == row["after_index"] == 2
+    assert row["before"][-1]["amount"] == ["int", 1]
+    assert row["after"][-1]["amount"] == ["int", 2]
+    assert review["open_reasons"]
+    # The independent reversal remains separate evidence about the previous value.
+    apply_edits(path, (("spec.py", "ITEMS_PER_ORDER = 2", "ITEMS_PER_ORDER = 1"),))
+    restored, _ = check(path, env)
+    assert restored["verdict"] == ("FAIL" if restored_status == "detected" else "PASS")
+    assert_failed_scenarios(restored, ("checkout/stock",) if restored_status == "detected" else ())
+
+
+def test_restock_breaks_distant_compensations(tmp_path):
+    path, env = isolated_example(tmp_path, "fulfillment")
+    apply_edits(path, (("actions.py", "Warehouse.stock < 1", "Warehouse.stock < 2"),))
+    ordinary, _ = check(path, env, "--no-fast")
+    full, _ = check(path, env, "--no-fast", "--base", "HEAD", "--full")
+    for report in (ordinary, full):
+        assert report["verdict"] == "FAIL"
+        for action in ("compensate_failed_payment", "release_after_cancel"):
+            findings = [f for f in report["exploration"] if f["location"] == f"action:{action}"]
+            assert findings and any(
+                all(
+                    step in f["message"]
+                    for step in ("supplier_restock →", "reserve_stock →", f"→ {action}")
+                )
+                for f in findings
+            )
+        query = next(q for q in report["queries"] if q["id"] == "settlement_always_reachable")
+        assert query["status"] == "FAIL" and "supplier_restock" in query["trace"]
+    (guard,) = [
+        row
+        for row in full["change_review"]["changes"]
+        if row["id"] == "Action:supplier_restock" and row["component"] == "pre"
+    ]
+    assert guard["before"][-1]["right"] == ["int", 1]
+    assert guard["after"][-1]["right"] == ["int", 2]
+
+
+def test_removed_stock_effect_has_no_current_failure(tmp_path):
+    path, env = isolated_example(tmp_path, "ecommerce")
+    apply_edits(path, (REMOVE_STOCK,))
+    ordinary, _ = check(path, env)
+    full, _ = check(path, env, "--base", "HEAD", "--full")
+    assert ordinary["verdict"] == "PASS" and full["verdict"] == "INCONCLUSIVE"
+    review = full["change_review"]
+    assert review["current_checks"] == "No current check failed because of these changes."
+    (effect,) = [
+        row
+        for row in review["changes"]
+        if row["id"] == "Action:checkout"
+        and row["component"] == "effect"
+        and row["change"] == "removed"
+    ]
+    assert effect["before"][-1]["field"][-1] == "stock"
+
+
+@pytest.mark.parametrize(
+    "example", ["ecommerce", "taskboard", "fulfillment", "mafia", "k8s_replicaset", "oauth"]
+)
+@pytest.mark.parametrize("edit", ["comment", "description"])
+def test_example_display_identity(tmp_path, example, edit):
+    path, env = isolated_example(tmp_path, example)
+    contributor = {
+        "taskboard": "flows.py",
+        "oauth": "protocol.py",
+        "fulfillment": "actions.py" if edit == "comment" else "spec.py",
+    }
+    file = path / contributor.get(example, "spec.py")
+    source = file.read_text()
+    if edit == "comment":
+        source = "# A review comment\n" + source
+    else:
+        assert 'description="' in source
+        source = source.replace('description="', 'description="Updated: ', 1)
+    file.write_text(source)
+    report, _ = check(path, env, "--no-fast", "--base", "HEAD", "--full")
+    assert report["verdict"] == "PASS", report["change_review"]
+
+
+@pytest.mark.parametrize("dependency", ["json", "module"])
+def test_example_external_limit_and_unread_file(tmp_path, dependency):
+    path = tmp_path / "shop"
+    shutil.copytree(
+        EXAMPLES / "ecommerce", path, ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
     )
-    assert row["before"] == {"expression": "1", "line": line, "index": 2}
-    assert row["after"] == {"expression": "2", "line": line, "index": 2}
-    assert row["target_index"] == 2
-    assert row["status"] == row["example_status"] == restored_status
-    if restored_status == "detected":
-        assert row["first_failure"] == failure and row["property_status"] == "not_needed"
+    file = path / "spec.py"
+    if dependency == "json":
+        input_file = tmp_path / "limits.json"
+        input_file.write_text('{"limit": 0}')
+        prefix = 'import json\nfrom pathlib import Path\nLIMIT = json.loads((Path(__file__).parent.parent / "limits.json").read_text())["limit"]\n'
+        changed = '{"limit": 1}'
     else:
-        assert "first_failure" not in row and row["property_status"] == "passed"
-    assert review["changed"]
-    if expected == "PASS":
-        assert not review["open_reasons"]
-        assert "independently detected" in row["review_resolution"]
+        input_file = tmp_path / "limits.py"
+        input_file.write_text("LIMIT = 0\n")
+        prefix = "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent.parent))\nfrom limits import LIMIT\n"
+        changed = "LIMIT = 1\n"
+    file.write_text(
+        prefix + file.read_text().replace("Product.stock > 0,", "Product.stock > LIMIT,")
+    )
+    notes = tmp_path / "unrelated.txt"
+    notes.write_text("old")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    for args in (("init", "-q"), ("add", "."), ("commit", "-qm", "Parameterized stock limit")):
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.org",
+                "-c",
+                "commit.gpgsign=false",
+                *args,
+            ],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+    notes.write_text("unrelated edit")
+    file.write_text("# comment\n" + file.read_text())
+    report, _ = check(path, env, "--base", "HEAD", "--full", "--no-fast")
+    assert report["verdict"] == "PASS"
+    input_file.write_text(changed)
+    report, _ = check(path, env, "--base", "HEAD", "--full", "--no-fast")
+    assert report["verdict"] == "INCONCLUSIVE"
+    review = report["change_review"]
+    assert any(r["id"] == "Action:checkout" and r["component"] == "pre" for r in review["changes"])
+    if dependency == "json":
+        assert review["read_edits"] == ["limits.json"]
     else:
-        assert review["open_reasons"]["changed"]
-        if other_edit is None:
-            missed = "Restoration" if restored_status == "missed" else "Deletion"
-            assert f"{missed} probe missed" in row["review_resolution"]
-        else:
-            assert "review_resolution" not in row
+        assert "limits.py:1" in review["source_locations"]

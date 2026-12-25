@@ -49,6 +49,11 @@ def result_to_dict(
     result: ValidationResult, strict: bool = False, *, compact: bool = False
 ) -> dict:
     verdict = result.effective_verdict(strict)
+    review = result.change_review
+    if compact and review is not None:
+        from analint.full_review import compact_review
+
+        review = compact_review(review)
     return {
         "schema": "analint.check.compact/v2" if compact else "analint.check/v1",
         "spec": {"id": result.spec_id, "name": result.spec_name},
@@ -65,7 +70,7 @@ def result_to_dict(
             else {}
         ),
         **({"induction": result.induction} if result.induction is not None else {}),
-        **({"change_review": result.change_review} if result.change_review is not None else {}),
+        **({"change_review": review} if review is not None else {}),
         **({"interruption": result.interruption} if result.interruption is not None else {}),
         **(
             {"selection": _compact_selection(result.selection) if compact else result.selection}

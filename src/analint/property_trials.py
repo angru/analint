@@ -1,6 +1,7 @@
 """Check current rule variants that survived the full review's example stage."""
 
 from dataclasses import replace
+from time import monotonic
 
 from analint.example_trials import Trial, deletion_id, deletion_trial, trial_status
 from analint.models.root import Spec
@@ -127,7 +128,13 @@ def property_outcome(
 
 
 def replay_property_trials(
-    spec: Spec, result: ValidationResult, *, max_states: int | None, sliced: bool, fast: bool
+    spec: Spec,
+    result: ValidationResult,
+    *,
+    max_states: int | None,
+    sliced: bool,
+    fast: bool,
+    check_seconds: float,
 ) -> None:
     assert result.change_review is not None
     section = result.change_review["property_trials"]
@@ -145,6 +152,16 @@ def replay_property_trials(
         return
 
     timer = current_budget.get()
+    # Every trial checks the whole model again. Do not spend the rest of the
+    # deadline on a series that cannot finish.
+    if timer is not None and check_seconds * len(survivors) > timer.until - monotonic():
+        section.update(
+            status="skipped",
+            skip_code="deadline_too_short",
+            reason=f"{len(survivors)} property trials would each repeat a check of about "
+            f"{check_seconds:.1f} s. Raise --deadline or run mutate --action ID.",
+        )
+        return
     if timer is not None:
         timer.stage = "property_trials"
         timer.backend = "auto" if fast else "stock"

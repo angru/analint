@@ -5,11 +5,11 @@
 > **Update (#115):** Historical design note predating `#115`. Invariants are now
 > pure checks without invariant pruning, constrained retries, canonical invariant
 > trust tracking, or inert-root blocking.
-**Inputs:** analint `main` at `4a288bb`, `ROADMAP.md`, `AGENTS.md`, the concepts, CLI and DSL references, research/34–36, `exness-spec/exness`, and two analysis reports produced for #83. The reports are uncommitted. Their measurements and estimates used here appear in §§1 and 8. [#83](https://github.com/angru/analint/issues/83) · [#79](https://github.com/angru/analint/issues/79) · [PR #84](https://github.com/angru/analint/pull/84) · [#81](https://github.com/angru/analint/issues/81) · [#68](https://github.com/angru/analint/issues/68) · [#53](https://github.com/angru/analint/issues/53)
+**Inputs:** analint `main` at `4a288bb`, `ROADMAP.md`, `AGENTS.md`, the concepts, CLI and DSL references, research/34–36, a large private specification, and two analysis reports produced for #83. The reports are uncommitted. Their measurements and estimates used here appear in §§1 and 8. [#83](https://github.com/angru/analint/issues/83) · [#79](https://github.com/angru/analint/issues/79) · [PR #84](https://github.com/angru/analint/pull/84) · [#81](https://github.com/angru/analint/issues/81) · [#68](https://github.com/angru/analint/issues/68) · [#53](https://github.com/angru/analint/issues/53)
 
 ## 1. Question and evidence
 
-Can analint prove a property of one composed `Spec` while exploring fewer fields than its exact slice? In exness-spec, 17 fields and 33 expanded actions produce slices containing 32–33 actions. `Account.balance` has 12 writers alone — five deposits, five withdrawals, close and stop-out. Deposit caps read equity, withdrawals read free margin, and closing realizes P/L into balance. Following the writers of a payment field brings trading and client eligibility into the same graph. The consumer reported approximately 20× growth after adding one boolean **and** widening the P/L range, with memory exhaustion on a 16 GB laptop. (`exness/domain.py:45`, `:87`, `exness/payments.py:55`, `:120`, `exness/margin.py:138`.) [#83](https://github.com/angru/analint/issues/83)
+Can analint prove a property of one composed `Spec` while exploring fewer fields than its exact slice? In the private specification, 17 fields and 33 expanded actions produce slices containing 32–33 actions. `Account.balance` has 12 writers alone — five deposits, five withdrawals, close and stop-out. Deposit caps read equity, withdrawals read free margin, and closing realizes P/L into balance. Following the writers of a payment field brings trading and client eligibility into the same graph. The consumer reported approximately 20× growth after adding one boolean **and** widening the P/L range, with memory exhaustion on a 16 GB laptop. (`domain.py:45`, `:87`, `payments.py:55`, `:120`, `margin.py:138`.) [#83](https://github.com/angru/analint/issues/83)
 
 The baseline already includes #79. Merged PR #84 lets qualifying `NoDeadEnd` checks reuse the lock-free graph. On the consumer, the graph answering recovery shrank from 317,184 to 158,592 states. Cold full-check time fell from **69.6 s to 31.2 s** and peak RSS from **435 MB to 228 MB**, with all 45 check statuses preserved. The analysis estimates that five individual safety properties could use graphs of 12, ≤8, 6, ≤176 and 12 states respectively (§8). Whether smaller proof graphs reduce the cost of an entire run depends on diagnostic coverage. [PR #84](https://github.com/angru/analint/pull/84)
 
@@ -82,7 +82,7 @@ In #79 each omitted disabler has a lock-free local restorer. Restoration reaches
 
 Keep one explicit reference `Spec`. A named view or per-check `model=` references existing declarations. Compute the property closure **on the system first**. List omitted expanded writers, the fields they write and the dependency that brought each field into scope. Compare roots, constraints and action semantics too. An empty writer list cannot justify a changed root or guard. Label a verified exact slice `exact`, an unchanged subset `under-approx: omitted […]`, and a verified simulation `over-approx: dropped […]`. An environment must admit every enabled projected successor of every omitted writer, including simultaneous updates and unchanged values, or prove the writer stutters. (`slicing.py:684`, `docs/dsl.md:603`.)
 
-Named views need no second system root. Future support for several `Spec` declarations in one import graph requires an explicit reference system and unique view IDs. Reject ambiguity and implicit union. Extend loader naming to explicitly referenced declaration modules outside the entry directory, including already-imported modules. Preserve qualified class identities and existing IDs, resolve collisions explicitly and keep naming independent of membership. Run cross-contract examples on the integrated system. `flow_withdraw_to_regain_unlimited` needs both the payments withdrawal and the subsequent margin action. (`src/analint/loader/python_loader.py:123`, `:145`, `:183`, `engine.py:63`, `exness/margin.py:283`.)
+Named views need no second system root. Future support for several `Spec` declarations in one import graph requires an explicit reference system and unique view IDs. Reject ambiguity and implicit union. Extend loader naming to explicitly referenced declaration modules outside the entry directory, including already-imported modules. Preserve qualified class identities and existing IDs, resolve collisions explicitly and keep naming independent of membership. Run cross-contract examples on the integrated system. `flow_withdraw_to_regain_unlimited` needs both the payments withdrawal and the subsequent margin action. (`src/analint/loader/python_loader.py:123`, `:145`, `:183`, `engine.py:63`, `margin.py:283`.)
 
 ## 7. Report and CLI
 
@@ -91,17 +91,17 @@ Add a per-check `model` object to `analint.check/v1`. Its top-level `relation` i
 Record `system_id`, `view_id`, `proof_rule`, root source and original numbers, retained fields, dropped elements with locations and reasons, omitted writers, havoc domains and environment proof references. Ordered `attempts` carry relation, backend, budget, completeness, status and state count. `recheck` identifies the exact retry and outcome even when replay decided FAIL. Preserve existing `slice` semantics for exact slices. Keep derived fields and candidate traces in `model`, reserving system traces for concrete evidence.
 
 ```text
-PASS deposits_within_tier [system exness, proved via over-approximation]
-FAIL balance_limit [system exness, under-approx: replayed, init #2, trace may not be shortest]
-INCONCLUSIVE archived_is_flat [system exness, replay failed, exact re-check capped]
-INCONCLUSIVE deposits_within_tier [system exness]; local PASS on view payments — not valid for the system: close_position writes Account.balance
+PASS deposits_within_tier [system example, proved via over-approximation]
+FAIL balance_limit [system example, under-approx: replayed, init #2, trace may not be shortest]
+INCONCLUSIVE archived_is_flat [system example, replay failed, exact re-check capped]
+INCONCLUSIVE deposits_within_tier [system example]; local PASS on view payments — not valid for the system: close_position writes Account.balance
 ```
 
 `--check` selects obligations on the same system. Under #81-style selected coverage, report assessed and unassessed actions in `model_coverage`. Preserve whole-system structural validation, relevant transition diagnostics and unfiltered coverage. A firing witness cannot discharge later defects in that action. (`docs/cli.md:38`, `:90`, `explorer.py:1125`.) [#81](https://github.com/angru/analint/issues/81) · [#53](https://github.com/angru/analint/issues/53)
 
 Key cached attempts by relation, transformation version, actions, domains, constraints, roots and inert provenance, budget and engine semantics. Bind certificates to the system digest and obligation. Isolate speculative graphs from exact superset reuse. Initially use TLC on supported exact fallbacks. An abstract TLC attempt later requires a faithful export and the same transfer rule. Refusal or timeout leaves it undecided. Current TLC excludes `NoDeadEnd` and `DeadActions`. (`exploration_cache.py:228`, `explorer.py:1086`, `tlc_fallback.py:7`.)
 
-## 8. Application to exness-spec
+## 8. Application to the private specification
 
 | Property | Candidate proof model | Estimated states |
 |---|---|---:|
@@ -111,11 +111,11 @@ Key cached attempts by relation, transformation version, actions, domains, const
 | `flat_account_is_clean` | Position, P/L, margin and call flag, retaining simultaneous close resets | ≤176 |
 | `gated_never_deposits_early` | Gate, tier and deposited, from the query’s gated root | 12 |
 
-These domain estimates can change with widening, lost correlations and havoc. The earlier gated query took 65,520 states and 8.4 s. Broader estimates were 2–5k payment states and 10–20k margin states. `warned_only_in_trouble` reads the position and call flags. `full_client_exceeds_poi_limit`, `margin_call_reachable` and `stop_out_reachable` need concrete witnesses from both canonical account types **and** error-free predicate evaluation on a covering over-approximation or exact graph. `every_action_is_usable` can combine per-action entry witnesses. (`exness/spec.py:13`, `:24`, `exness/payments.py:177`, `:318`, `exness/margin.py:166`, `:298`.)
+These domain estimates can change with widening, lost correlations and havoc. The earlier gated query took 65,520 states and 8.4 s. Broader estimates were 2–5k payment states and 10–20k margin states. `warned_only_in_trouble` reads the position and call flags. `full_client_exceeds_poi_limit`, `margin_call_reachable` and `stop_out_reachable` need concrete witnesses from both canonical account types **and** error-free predicate evaluation on a covering over-approximation or exact graph. `every_action_is_usable` can combine per-action entry witnesses. (`spec.py:13`, `:24`, `payments.py:177`, `:318`, `margin.py:166`, `:298`.)
 
-`can_always_return_to_active` has candidate status-only recovery steps for both inactive statuses. `can_always_go_flat` remains integrated until close and stop-out are proved executable across payment histories. Closing writes equity into a balance with a lower clamp and hard upper bound. Cross-contract flows, defect coverage and concrete counterexample confirmation still exercise the composition. (`exness/accounts.py:32`, `:42`, `exness/domain.py:57`, `exness/margin.py:138`.)
+`can_always_return_to_active` has candidate status-only recovery steps for both inactive statuses. `can_always_go_flat` remains integrated until close and stop-out are proved executable across payment histories. Closing writes equity into a balance with a lower clamp and hard upper bound. Cross-contract flows, defect coverage and concrete counterexample confirmation still exercise the composition. (`accounts.py:32`, `:42`, `domain.py:57`, `margin.py:138`.)
 
-**Phase 1 alone is expected to leave full-check time and peak memory essentially unchanged on exness.** Both sliced query and invariant verification call `cover_actions`, which explores action slices largest first with superset reuse. Those 32–33-action slices dominate the run. The 16 GB case needs #81-style selected coverage for focused runs and better reuse of exact coverage for unfiltered runs. The selected-coverage PR is in progress. (`explorer.py:1035`, `:1125–1162`, `:1282`.) [#81](https://github.com/angru/analint/issues/81)
+**Phase 1 alone is expected to leave full-check time and peak memory essentially unchanged on the private specification.** Both sliced query and invariant verification call `cover_actions`, which explores action slices largest first with superset reuse. Those 32–33-action slices dominate the run. The 16 GB case needs #81-style selected coverage for focused runs and better reuse of exact coverage for unfiltered runs. The selected-coverage PR is in progress. (`explorer.py:1035`, `:1125–1162`, `:1282`.) [#81](https://github.com/angru/analint/issues/81)
 
 ## 9. Phasing and acceptance
 

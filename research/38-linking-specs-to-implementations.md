@@ -51,7 +51,7 @@ components:
 - **Two levels.** Link to a `Contract` by default, and to an action only where the
   decision is made.
 
-The second point follows from `exness-spec` history, 2026-11-19 to 2026-12-19
+The second point follows from the history of a large private specification, 2026-11-19 to 2026-12-19
 (157 first-parent commits, top-level declarations compared by syntax tree):
 
 | | Now | Removed | Edited |

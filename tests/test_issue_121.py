@@ -2,13 +2,6 @@
 # ty: ignore[invalid-argument-type]
 """Public acceptance tests for exploration-only limits (issue #121)."""
 
-import ast
-import json
-import os
-import subprocess
-import sys
-import tokenize
-from pathlib import Path
 from random import Random
 
 import pytest
@@ -39,7 +32,7 @@ from analint.reporter.base import Code, Severity, ValidationResult
 from analint.reporter.json_reporter import result_to_dict
 from analint.reporter.terminal import report_terminal
 from analint.validator.derived_model import derive
-from analint.validator.engine import validate, validate_spec
+from analint.validator.engine import validate_spec
 from analint.validator.slicing import SliceAnalysis
 
 GRAPH_ENGINES = ("sliced", "whole", "fast", "tlc-sliced", "tlc-whole")
@@ -435,78 +428,3 @@ def test_limits_participate_in_exploration_cache_identity(monkeypatch, tmp_path,
             transfer_book(state_limit=state_limit), checks=["profit"], sliced=sliced, cache=True
         )
         assert report(result)["profit"]["status"] == verdict
-
-
-@pytest.mark.benchmark
-def test_exness_migration_preserves_check_verdicts():
-    root = os.environ.get("ANALINT_121_EXNESS_ROOT")
-    package = Path(root or ".") / "exness"
-    if not root or not (package / "spec.py").is_file():
-        pytest.skip("Set ANALINT_121_EXNESS_ROOT to the Exness checkout under test")
-
-    # Catch deleting only the comments from the numeric guards cited by the issue.
-    cap_names = {"DEPOSIT_CAP", "EQUITY_CAP", "PREPAID_CAP", "PEER_BAL_CAP"}
-    legacy_guards = []
-    for path in sorted(package.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        with path.open("rb") as source:
-            comments = [
-                token.start[0]
-                for token in tokenize.tokenize(source.readline)
-                if token.type == tokenize.COMMENT
-                and token.string.casefold().startswith("# exploration")
-            ]
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not (
-                isinstance(node.func, ast.Name) and node.func.id == "Action"
-            ):
-                continue
-            for kw in node.keywords:
-                if kw.arg != "pre":
-                    continue
-                legacy_guards.extend(
-                    (path.name, line)
-                    for line in comments
-                    if kw.value.lineno <= line <= (kw.value.end_lineno or kw.value.lineno)
-                )
-                legacy_guards.extend(
-                    (path.name, ref.lineno)
-                    for ref in ast.walk(kw.value)
-                    if isinstance(ref, ast.Name) and ref.id in cap_names
-                )
-    assert not legacy_guards, f"Exploration-only guards still in Action.pre: {legacy_guards}"
-
-    # Verdicts must match the unmigrated checkout given in ANALINT_121_EXNESS_BASE.
-    base = os.environ.get("ANALINT_121_EXNESS_BASE")
-    if not base:
-        pytest.skip("Set ANALINT_121_EXNESS_BASE to the unmigrated Exness checkout")
-    result = result_to_dict(validate(package))
-    # A separate process: both checkouts define the same `exness` package.
-    cli = Path(sys.executable).with_name("analint")
-    run = subprocess.run(
-        [str(cli), "check", str(Path(base) / "exness"), "-f", "json"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    expected = json.loads(run.stdout)
-    assert result["verdict"] == expected["verdict"] == "PASS"
-    free_margin = next(
-        s for s in result["scenarios"] if s["id"] == "sc_transfer_to_peer_over_free_margin"
-    )
-    assert any(f["code"] == Code.PRE_FAILED for f in free_margin["findings"])
-
-    def verdicts(res):
-        return {
-            group: {
-                row["id"]: row["passed"] if "passed" in row else row["status"] for row in res[group]
-            }
-            for group in ("scenarios", "flows", "invariants", "queries")
-        }
-
-    assert verdicts(result) == verdicts(expected)
-
-    # The migration must keep the symbolic engine: no fallback to stock.
-    fast = result_to_dict(validate(package, fast=True))
-    assert verdicts(fast) == verdicts(expected)
-    assert all(row.get("backend") == "bdd" for row in fast["queries"] + fast["invariants"])

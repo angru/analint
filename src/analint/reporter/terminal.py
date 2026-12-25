@@ -566,6 +566,8 @@ def _print_change_review(review: dict) -> None:
         console.print(
             f"  Deletion trials: {', '.join(f'{count} {status}' for status, count in inventory['counts'].items())}; {review['example_trials']['pending']} example trials pending, {review['property_trials']['pending']} property trials pending."
         )
+        if review["property_trials"].get("skip_code") == "deadline_too_short":
+            console.print(f"    {escape(review['property_trials']['reason'])}")
         for item in inventory["examples"]:
             console.print(
                 f"    {escape(item['action_id'])} {item['component']}[{item['index']}]{escape(item.get('path', ''))}: {escape(item['rule'])} ({item['status']})"

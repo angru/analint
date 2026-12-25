@@ -157,10 +157,10 @@ def test_invalid_deadline(value, args):
     [
         ([], None),
         (["--base", "HEAD"], None),
-        (["--base", "HEAD", "--full"], 5),
+        (["--base", "HEAD", "--full"], 60),
         (["--base", "HEAD", "--full", "--deadline", "2"], 2),
         (["--base", "HEAD", "--full", "--deadline", "20"], 20),
-        (["--base", "HEAD", "--full", "--coverage-seconds", "2"], 5),
+        (["--base", "HEAD", "--full", "--coverage-seconds", "2"], 60),
     ],
 )
 def test_full_review_default_and_overrides(monkeypatch, args, seconds):

@@ -285,7 +285,3 @@ class Snapshot:
             if value is None:
                 self.records[key] = {"error": self.unsupported(key, "unfinished record")}
         return {"records": self.records, "unsupported": sorted(set(self.unknown))}
-
-
-def snapshot(spec: Spec, root: Path) -> dict:
-    return Snapshot(root).model(spec)

@@ -126,12 +126,6 @@ def property_outcome(
     return _outcome(spec, variant)
 
 
-def record_property_outcome(row: dict, outcome: dict) -> None:
-    status = outcome.pop("status")
-    row.update(property_status=status, **outcome)
-    row["status"] = trial_status(row)
-
-
 def replay_property_trials(
     spec: Spec, result: ValidationResult, *, max_states: int | None, sliced: bool, fast: bool
 ) -> None:
@@ -165,7 +159,9 @@ def replay_property_trials(
             )
         trial = deletion_trial(actions[row["action_id"]], row["component"], row["index"], path)
         outcome = property_outcome(spec, trial, max_states=max_states, sliced=sliced, fast=fast)
-        record_property_outcome(row, outcome)
+        status = outcome.pop("status")
+        row.update(property_status=status, **outcome)
+        row["status"] = trial_status(row)
         if timer is not None:
             timer.poll()
     section["pending"] = 0

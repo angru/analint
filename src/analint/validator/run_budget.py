@@ -96,16 +96,13 @@ class RunBudget:
             raise
         finally:
             if not self.expired:
-                self._restore(outer, previous, start)
-
-    def _restore(self, outer: bool, previous: tuple[str, str | None, str], start: float) -> None:
-        if outer:
-            if self.remaining is not None:
-                self.remaining -= monotonic() - start
-                self._arm(self.end)
-            self.covering = False
-            self.pending_actions = []
-        self.stage, self.backend, self.location = previous
+                if outer:
+                    if self.remaining is not None:
+                        self.remaining -= monotonic() - start
+                        self._arm(self.end)
+                    self.covering = False
+                    self.pending_actions = []
+                self.stage, self.backend, self.location = previous
 
     def partial(self) -> ValidationResult:
         result = self.result

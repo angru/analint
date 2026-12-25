@@ -1085,6 +1085,10 @@ def test_default_shared_deadline_and_longer_override(tmp_path):
     "expression",
     [
         "approve == other",
+        "getattr_static(approve, 'description') == 'Other'",
+        "getattr_static(obj=approve, attr='description') == 'Other'",
+        "partial(getattr_static, approve)('description') == 'Other'",
+        "next(map(getattr_static, [approve], ['description'])) == 'Other'",
         "repr(approve) == repr(other)",
         "str(approve) == str(other)",
         "f'{approve}' == f'{other}'",
@@ -1102,7 +1106,7 @@ def test_default_shared_deadline_and_longer_override(tmp_path):
 def test_metadata_observed_through_record_comparison_stays_open(tmp_path, expression):
     source = (
         (
-            "from functools import partial\nfrom operator import attrgetter\nfrom pydantic import BaseModel, TypeAdapter\n"
+            "from functools import partial\nfrom inspect import getattr_static\nfrom operator import attrgetter\nfrom pydantic import BaseModel, TypeAdapter\n"
             + MODEL
         )
         .replace("approve = Action(", 'approve = Action(description="First", ')
@@ -1694,7 +1698,7 @@ def test_base_only_initializer_is_compared(tmp_path):
     path = baseline(tmp_path, package=True, files={"review_book/__init__.py": "LIMIT = 3\n"})
     path.with_name("__init__.py").unlink()
     review = full(path)["change_review"]
-    assert "review_book/__init__.py:1" in review["source_locations"]
+    assert "review_book/__init__.py:1 (base)" in review["source_locations"]
 
 
 def test_implicit_intermediate_initializer_with_repeated_and_cyclic_imports(tmp_path):
@@ -2049,3 +2053,106 @@ def test_temporarily_replaced_field_access_keeps_metadata_edit_open(tmp_path):
     review = full(path)["change_review"]
     assert review["changes"] == []
     assert review["source_locations"]
+
+
+@pytest.mark.parametrize("patch", ["init", "validator"])
+@pytest.mark.parametrize("restore", [False, True])
+def test_added_constructor_binding_keeps_metadata_edit_open(tmp_path, patch, restore):
+    if patch == "init":
+        setup = (
+            "texts = []\noriginal = Action.__init__\n"
+            "def recording(self, **values):\n"
+            "    texts.append(values.get('description'))\n"
+            "    original(self, **values)\n"
+            "Action.__init__ = recording\n"
+        )
+        reset = "del Action.__init__\n"
+    else:
+        setup = (
+            "texts = []\noriginal = Action.__pydantic_validator__\n"
+            "class Recording:\n"
+            "    def validate_python(self, values, **kwargs):\n"
+            "        texts.append(values.get('description'))\n"
+            "        return original.validate_python(values, **kwargs)\n"
+            "Action.__pydantic_validator__ = Recording()\n"
+        )
+        reset = "Action.__pydantic_validator__ = original\n"
+    source = (
+        MODEL.replace("approve = Action(", setup + "approve = Action(description='18', ")
+        .replace(
+            "accept = Scenario",
+            (reset if restore else "") + "LIMIT = int(texts[0])\naccept = Scenario",
+        )
+        .replace("Applicant(age=15)", "Applicant(age=min(LIMIT, 16) - 1)")
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("description='18'", "description='17'"))
+    review = full(path)["change_review"]
+    assert review["changes"] == []
+    assert any("Runtime constructor changed" in reason for reason in review["unsupported"])
+
+
+def test_added_runtime_method_without_metadata_change(tmp_path):
+    source = MODEL + "\nAction.custom_method = lambda self: None\n"
+    path = baseline(tmp_path, source)
+    path.write_text("# comment\n" + source)
+    review = full(path)["change_review"]
+    assert any(
+        "Runtime binding changed" in reason and "custom_method" in reason
+        for reason in review["unsupported"]
+    )
+
+
+def test_removed_source_location_marks_base(tmp_path):
+    path = baseline(tmp_path, "unused = 3\n" + MODEL)
+    path.write_text(MODEL)
+    for flags in ((), ("--compact",)):
+        review = full(path, *flags)["change_review"]
+        assert review["source_locations"] == ["spec.py:1 (base)"]
+    assert "spec.py:1 (base)" in check(path, "--base", "HEAD", "--full", code=4)
+
+
+def test_read_edits_compact_and_terminal_are_bounded(tmp_path):
+    names = [f"input-{i}.txt" for i in range(8)]
+    source = (
+        "from pathlib import Path\n"
+        "for name in " + repr(names) + ":\n"
+        "    Path(__file__).with_name(name).read_text()\n" + MODEL
+    )
+    path = baseline(tmp_path, source, files=dict.fromkeys(names, "old"))
+    for name in names:
+        (tmp_path / name).write_text("new")
+    assert full(path)["change_review"]["read_edits"] == names
+    group = full(path, "--compact")["change_review"]["read_edits"]
+    assert group["count"] == 8 and group["omitted"] == 5
+    assert len(group["examples"]) == 3
+    terminal = check(path, "--base", "HEAD", "--full", code=4)
+    assert "input-0.txt" in terminal and "input-7.txt" not in terminal
+
+
+def test_temporary_runtime_factory_replacement_keeps_metadata_edit_open(tmp_path):
+    source = (
+        MODEL.replace(
+            "class Applicant(Entity):\n    age: int = 18",
+            "from analint import Field\n"
+            "from analint.models import entity\n"
+            "texts = []\noriginal = entity.FieldSpec\n"
+            "def recording(**values):\n"
+            "    texts.append(values.get('description'))\n"
+            "    return original(**values)\n"
+            "entity.FieldSpec = recording\n"
+            "age_field = Field(18, description='18')\n"
+            "entity.FieldSpec = original\n"
+            "class Applicant(Entity):\n    age: int = age_field",
+        )
+        .replace(
+            "approve = Action",
+            "LIMIT = int(texts[0])\napprove = Action",
+        )
+        .replace("Applicant(age=15)", "Applicant(age=min(LIMIT, 16) - 1)")
+    )
+    path = baseline(tmp_path, source)
+    path.write_text(source.replace("description='18'", "description='17'"))
+    review = full(path)["change_review"]
+    assert review["changes"] == []
+    assert review["source_locations"] or review["unsupported"]

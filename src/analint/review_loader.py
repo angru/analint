@@ -16,7 +16,7 @@ import sysconfig
 import tempfile
 import unicodedata
 from collections import namedtuple
-from collections.abc import Callable, Sequence, Set
+from collections.abc import Callable, Mapping, Sequence, Set
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from threading import Thread
@@ -66,10 +66,13 @@ def git(root: Path, *args: str, data: bytes | None = None, timeout: float | None
     return process.stdout
 
 
+def git_root(path: Path, timeout: float | None = None) -> Path:
+    raw = git(path.parent, "rev-parse", "--show-toplevel", timeout=timeout)
+    return Path(os.fsdecode(raw.rstrip(b"\n"))).resolve()
+
+
 def revision(path: Path, base: str) -> tuple[Path, Path, str]:
-    root = Path(
-        os.fsdecode(git(path.parent, "rev-parse", "--show-toplevel").rstrip(b"\n"))
-    ).resolve()
+    root = git_root(path)
     commit = git(root, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}")
     return root, path.relative_to(root), commit.decode().strip()
 
@@ -196,6 +199,12 @@ class Observation:
             metadata[cls] = {(name, name) for name in fields} | {
                 (i, name) for i, name in enumerate(positional) if name in fields
             }
+
+        def constructor(cls: Any) -> tuple:
+            members = tuple((name, id(value)) for name, value in vars(cls).items())
+            methods = (cls, cls.__init__, cls.__new__)
+            return members, tuple((method, getattr(method, "__code__", None)) for method in methods)
+
         reflection = (*DISPLAY, object, pydantic_main.BaseModel, object.__getattribute__)
         monitoring = sys.monitoring
         monitoring.use_tool_id(4, "analint review")
@@ -205,14 +214,38 @@ class Observation:
                 self.reasons.add("Cannot track all file reads in project threads")
             if any(arg is obj for obj in reflection):
                 self.observed_display.update(*DISPLAY.values())
-            elif type(arg) in DISPLAY and not isinstance(target, (FunctionType, MethodType, type)):
+            elif type(arg) in DISPLAY and not (
+                isinstance(target, (FunctionType, MethodType, type))
+                and str(target.__module__).startswith("analint.")
+            ):
                 self.observed_display.update(DISPLAY[type(arg)])
             site = tuple(list(code.co_positions())[offset // 2])
             fields = next((fields for cls, fields in metadata.items() if target is cls), set())
+            if fields and constructor(target) != constructors[target]:
+                self.reasons.add(f"Runtime constructor changed: {target.__name__}")
             calls = _CALLS.setdefault(code.co_filename, {})
             calls[site] = calls.get(site, fields) & fields
 
-        monitoring.register_callback(4, monitoring.events.CALL, call)
+        events = monitoring.events
+        monitoring.register_callback(4, events.CALL, call)
+
+        def entered(code: CodeType, offset: int) -> Any:
+            frame = sys._getframe(1)
+            if code not in self.codes and frame.f_globals.get("__name__", "").startswith(
+                ("analint.", "pydantic.")
+            ):
+                return monitoring.DISABLE
+            if self.active and code in self.codes and self.project_caller(constructor_codes):
+                self.observed_display.update(*DISPLAY.values())
+            elif self.active:
+                for value in frame.f_locals.values():
+                    if type(value) in DISPLAY and self.project_caller():
+                        self.observed_display.update(DISPLAY[type(value)])
+            return None
+
+        monitoring.register_callback(4, events.PY_START, entered)
+        monitoring.register_callback(4, events.PY_RESUME, entered)
+        monitoring.set_events(4, events.PY_START | events.PY_RESUME)
 
         # These operations traverse, copy or assign records without exposing display text.
         plumbing = {
@@ -244,6 +277,8 @@ class Observation:
         builder = getattr(dataclasses, "_FuncBuilder", None)
         generate = builder.add_fns_to_class if builder else dataclasses._create_fn  # ty: ignore[missing-attribute]
         self.generators = {generate.__code__, namedtuple.__code__}
+        constructors = {cls: constructor(cls) for cls in metadata}
+        constructor_codes = {code for _, methods in constructors.values() for _, code in methods}
         self.runtime = runtime_bindings()
 
         sys.addaudithook(self.audit)
@@ -269,10 +304,10 @@ class Observation:
             if isinstance(child, CodeType):
                 self.register_code(child)
 
-    def project_caller(self) -> bool:
+    def project_caller(self, codes: Set[CodeType] | None = None) -> bool:
         frame = sys._getframe(1)
         while frame:
-            if frame.f_code in self.codes:
+            if frame.f_code in (codes if codes is not None else self.codes):
                 return True
             frame = frame.f_back
         return False
@@ -335,36 +370,39 @@ class Observation:
             ):
                 self.reasons.add(f"Unverified executed code: {code.co_filename}")
 
-    def finish(self, snapshot: dict, root: Path, other_reads: Set[str] = frozenset()) -> None:
+    def finish(
+        self, snapshot: dict, prepared: PreparedModel, other_reads: Set[str] = frozenset()
+    ) -> None:
+        snapshot.update(describe_sources(prepared, self.root, self))
         modules = set(snapshot["syntax"])
         reads = (self.reads.keys() - modules) | self.direct_reads | other_reads
         reads |= modules - snapshot["loading_sources"]
-        snapshot["reads"] = {name: file_digest(root / name) for name in reads}
+        snapshot["reads"] = {name: file_digest(self.root / name) for name in reads}
         for name in reads & self.reads.keys():
             if snapshot["reads"][name] != self.reads[name]:
                 self.reasons.add(f"File changed during review: {name}")
-        for key, _ in self.runtime.items() - runtime_bindings().items():
-            self.reasons.add(f"Runtime binding changed: {'.'.join(key)}")
+        current = runtime_bindings()
+        for namespace, old in self.runtime.items():
+            for member, _ in old.items() ^ current.get(namespace, {}).items():
+                self.reasons.add(f"Runtime binding changed: {namespace}.{member}")
         snapshot["source_reasons"].extend(sorted(self.reasons))
 
 
 def runtime_bindings() -> dict:
-    def fingerprint(obj: Any) -> tuple[int, int]:
-        if isinstance(obj, (classmethod, staticmethod)):
-            obj = obj.__func__
-        return id(obj), id(getattr(obj, "__code__", None))
+    def functions(namespace: Mapping) -> dict:
+        return {
+            name: (id(obj), id(getattr(getattr(obj, "__func__", obj), "__code__", None)))
+            for name, obj in namespace.items()
+            if isinstance(obj, (FunctionType, type, classmethod, staticmethod))
+        }
 
     bindings = {}
     for name, module in list(sys.modules.items()):
-        if module is None or not (name == "analint" or name.startswith("analint.")):
-            continue
-        for attr, obj in vars(module).items():
-            if isinstance(obj, (FunctionType, type)):
-                bindings[name, attr] = fingerprint(obj)
+        if module is not None and (name == "analint" or name.startswith("analint.")):
+            bindings[name] = functions(vars(module))
+            for attr, obj in vars(module).items():
                 if isinstance(obj, type) and obj.__module__ == name:
-                    for member, value in vars(obj).items():
-                        if isinstance(value, (FunctionType, classmethod, staticmethod)):
-                            bindings[name, attr, member] = fingerprint(value)
+                    bindings[f"{name}.{attr}"] = functions(vars(obj))
     return bindings
 
 
@@ -397,7 +435,7 @@ def describe_sources(prepared: PreparedModel, root: Path, observation: Observati
 
 def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
     from analint.reporter.base import Code
-    from analint.review_snapshot import snapshot
+    from analint.review_snapshot import Snapshot
     from analint.validator.engine import _unloaded_file_warnings
 
     if prepared.load_errors or prepared.spec is None:
@@ -408,7 +446,7 @@ def describe_prepared(prepared: PreparedModel, root: Path, entry: Path) -> dict:
     warnings = [f for f in prepared.structural_findings if f.code == Code.ORPHAN]
     warnings.extend(_unloaded_file_warnings(entry.parent, prepared.modules))
     return {
-        **snapshot(prepared.spec, root),
+        **Snapshot(root).model(prepared.spec),
         "warnings": diagnostic_rows(warnings, root),
         "loading_sources": {str(path.relative_to(root)) for path in _LOADED_SOURCES},
     }
@@ -531,19 +569,18 @@ def worker(request: str) -> None:
     sys.path[:0] = payload["paths"]
     if payload["historical"]:
         sys.meta_path[:] = [HistoricalFinder(root, payload.get("project_names", set()))]
-        original = payload.get("original_root")
-        if original is not None:
-            temporary = path.parent.parent
+        original = payload["original_root"]
+        temporary = path.parent.parent
 
-            def prevent_current_reads(event: str, args: tuple) -> None:
-                if event == "open" and isinstance(args[0], (str, bytes)):
-                    file = Path(os.fsdecode(args[0])).resolve()
-                    if file.is_relative_to(original) and not (
-                        file.is_relative_to(temporary) or runtime_path(file)
-                    ):
-                        raise PermissionError(f"Historical access to current project: {file}")
+        def prevent_current_reads(event: str, args: tuple) -> None:
+            if event == "open" and isinstance(args[0], (str, bytes)):
+                file = Path(os.fsdecode(args[0])).resolve()
+                if file.is_relative_to(original) and not (
+                    file.is_relative_to(temporary) or runtime_path(file)
+                ):
+                    raise PermissionError(f"Historical access to current project: {file}")
 
-            sys.addaudithook(prevent_current_reads)
+        sys.addaudithook(prevent_current_reads)
     try:
         if "options" in payload:
             from analint.full_review import review_current
@@ -565,8 +602,7 @@ def worker(request: str) -> None:
                     observation.reasons.add(f"Historical checks could not complete: {exc}")
                 finally:
                     observation.active = False
-            result.update(describe_sources(prepared, root, observation))
-            observation.finish(result, root, set(payload["reads"]))
+            observation.finish(result, prepared, set(payload["reads"]))
         response = ("ok", result)
     except (SelectionError, OSError, ValueError) as exc:
         response = ("error", str(exc))
@@ -669,16 +705,7 @@ def validate_full(
         directory = Path(temp).resolve()
         try:
             try:
-                root = Path(
-                    os.fsdecode(
-                        git(
-                            entry.parent,
-                            "rev-parse",
-                            "--show-toplevel",
-                            timeout=max(0, end - monotonic()),
-                        ).rstrip(b"\n")
-                    )
-                ).resolve()
+                root = git_root(entry, max(0, end - monotonic()))
             except SelectionError:
                 root = entry.parent
             result = run_worker(

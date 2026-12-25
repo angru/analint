@@ -507,8 +507,10 @@ initial relations and exploration restrictions. Tags and domain fields named
 `name` or `description` participate in comparison. Literal display metadata on
 verified DSL constructors may be ignored when the project does not observe the
 field, including through record representations, comparisons, serialization or
-inspection of the supplied fields. Direct access to Python attribute hooks can
-also make display text part of the source comparison.
+inspection of the supplied fields. Passing records into unfamiliar Python code,
+invoking project callbacks from constructors, or changing runtime constructors
+can keep the edit open. Direct access to Python attribute hooks can also make
+display text part of the source comparison.
 Unchanged functions, loops, imports, decorators and parameter bindings can pass.
 
 Project files opened during loading or checks are compared across both trees,
@@ -521,7 +523,7 @@ File observation covers opens, including attempted opens. Filesystem metadata
 queries such as `Path.exists()` or `stat()` alone do not count as file reads.
 
 A different syntax tree with equal loaded values returns INCONCLUSIVE. Review
-the listed `file:line` locations, including the base line for removed syntax.
+the listed `file:line` locations. Removed syntax is marked `(base)`.
 Different code can produce different values tomorrow. Added, removed or changed
 rules and checks always require review, even if current validation passes.
 The report then states that no current check failed because of these changes.
@@ -531,7 +533,7 @@ When review remains open, read these sections of regular JSON:
 | Field | Evidence |
 | --- | --- |
 | `changes` | Removed, changed and added loaded declarations or components, including ordered occurrences with zero-based before/after indices where applicable. Values retain their types and stable references. |
-| `unsupported`, `source_locations`, `read_edits`, `new_diagnostics` | Unverified comparison fragments, bounded changed syntax locations, changed read files and new diagnostics. |
+| `unsupported`, `source_locations`, `read_edits`, `new_diagnostics` | Unverified comparison fragments, bounded changed syntax locations, changed read files and new diagnostics. Compact JSON and terminal output limit the read-file preview. |
 | `current_checks` | Whether the changed model passed all current checks. |
 | `example_trials`, `property_trials` | Progress, pending counts and eligibility of the completed current baseline. |
 | `rule_deletions.rows` | Current guard/effect deletion trials, including unchanged siblings and concrete parameter bindings. Each records example and property outcomes and a first failing check when detected. |

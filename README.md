@@ -716,7 +716,8 @@ and equal supported loaded models, no new diagnostics, and identical loaded
 project syntax aside from comments, formatting and verified display metadata.
 Changed read files or unverified inputs keep review open. Full review uses route
 locks read-only, including with `--fast`. Equal models with
-other syntax edits return INCONCLUSIVE with file and line locations. See the
+other syntax edits return INCONCLUSIVE with file and line locations, marking
+removed syntax with `(base)`. See the
 [full change review reference](docs/cli.md#full-change-review).
 The coverage allowance is shared across
 sliced action checks, including nested fallback calls. Reporting and process

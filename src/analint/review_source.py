@@ -68,10 +68,10 @@ def sources(
     return result, sorted(reasons)
 
 
-def changed_lines(before: tuple | None, after: tuple | None) -> list[int]:
+def changed_lines(before: tuple | None, after: tuple | None) -> list[str]:
     """Report original line numbers for changed syntax (base for removals)."""
     if before is None or after is None or before[0] != after[0]:
-        return [1]
+        return ["1 (base)" if after is None else "1"]
     lines = set()
 
     def compare(a: Any, b: Any, line: int = 1) -> None:
@@ -95,12 +95,13 @@ def changed_lines(before: tuple | None, after: tuple | None) -> list[int]:
                     for x, y in zip(a[i:j], b[k:end], strict=False):
                         compare(x, y, line)
                     paired = min(j - i, end - k)
-                    for item in a[i + paired : j] + b[k + paired : end]:
-                        lines.add(getattr(item, "lineno", line))
+                    for items, base in ((a[i + paired : j], True), (b[k + paired : end], False)):
+                        for item in items:
+                            lines.add((getattr(item, "lineno", line), base))
             return
         elif type(a) is type(b) and a == b:
             return
-        lines.add(getattr(b or a, "lineno", line))
+        lines.add((getattr(b or a, "lineno", line), False))
 
     compare(before[1], after[1])
-    return sorted(lines)
+    return [f"{line} (base)" if base else str(line) for line, base in sorted(lines)]

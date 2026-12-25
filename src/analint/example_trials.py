@@ -195,19 +195,6 @@ def example_skip_reason(spec: Spec, result: ValidationResult, *, valid: bool) ->
     return None
 
 
-def example_outcome(spec: Spec, examples: list[Scenario | Flow], trial: Trial) -> dict:
-    failed = first_failure(spec, examples, trial)
-    if failed is None:
-        return {"status": "missed" if examples else "untested"}
-    return {
-        "status": "detected",
-        "first_failure": {
-            "kind": "flow" if isinstance(failed, Flow) else "scenario",
-            "id": failed.id,
-        },
-    }
-
-
 def trial_status(row: dict) -> str:
     """Classify an occurrence from its replay evidence."""
     example, prop = row.get("example_status"), row.get("property_status")
@@ -223,16 +210,6 @@ def trial_status(row: dict) -> str:
     if prop == "interrupted":
         return "interrupted"
     return "unresolved"
-
-
-def record_example_outcome(row: dict, outcome: dict) -> None:
-    status = outcome.pop("status")
-    row.update(
-        example_status=status,
-        property_status="not_needed" if status == "detected" else "pending",
-        **outcome,
-    )
-    row["status"] = trial_status(row)
 
 
 def replay_example_trials(spec: Spec, result: ValidationResult, *, valid: bool) -> None:
@@ -256,14 +233,22 @@ def replay_example_trials(spec: Spec, result: ValidationResult, *, valid: bool) 
             if timer is not None:
                 timer.focus(f"action:{deletion_id(action.id, part, index, path)}")
             trial = deletion_trial(action, part, index, path)
-            outcome = example_outcome(spec, examples, trial)
+            failed = first_failure(spec, examples, trial)
+            status = "detected" if failed is not None else "missed" if examples else "untested"
             row = {
                 "action_id": action.id,
                 "component": part,
                 "index": index,
                 "rule": trial.rule,
+                "example_status": status,
+                "property_status": "not_needed" if status == "detected" else "pending",
             }
-            record_example_outcome(row, outcome)
+            if failed is not None:
+                row["first_failure"] = {
+                    "kind": "flow" if isinstance(failed, Flow) else "scenario",
+                    "id": failed.id,
+                }
+            row["status"] = trial_status(row)
             if path:
                 row["path"] = path
             rows.append(row)

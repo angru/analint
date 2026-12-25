@@ -550,9 +550,8 @@ def _print_change_review(review: dict) -> None:
             console.print(f"    {escape(location)}")
         if omitted := review["source_locations_omitted"]:
             console.print(f"    … {omitted} more locations.")
-    for name in review.get("read_edits", []):
-        console.print(f"  Changed file read during review: {escape(name)}")
     for section, label in (
+        ("read_edits", "Changed files read during review"),
         ("unsupported", "Unverified inputs or behavior"),
         ("new_diagnostics", "New diagnostics"),
     ):

@@ -15,7 +15,6 @@ from analint.review_loader import (
     Observation,
     checkpoint,
     describe_prepared,
-    describe_sources,
     diagnostics,
     historical_snapshot,
     revision,
@@ -119,7 +118,7 @@ def compare(before: dict, after: dict, commit: str) -> dict:
     for name in sorted(before["syntax"].keys() | after["syntax"].keys() | phase_changes):
         lines = changed_lines(before["syntax"].get(name), after["syntax"].get(name))
         if lines or name in phase_changes:
-            locations[name] = lines or [1]
+            locations[name] = lines or ["1"]
     places = [f"{name}:{line}" for name, lines in locations.items() for line in lines]
     read_edits = sorted(
         name for name, digest in before["reads"].items() if after["reads"].get(name) != digest
@@ -205,7 +204,16 @@ def preview(value: Any, limit: int = 170) -> str:
 
 def compact_review(review: dict) -> dict:
     result = dict(review)
-    for section in ("changes", "unsupported", "source_edits", "new_diagnostics"):
+    for section in (
+        "changes",
+        "unsupported",
+        "source_edits",
+        "read_edits",
+        "new_diagnostics",
+        "affected_actions",
+    ):
+        if section == "affected_actions" and section not in review:
+            continue
         values = review.get(section, [])
         if section == "changes":
             previews = [
@@ -219,19 +227,14 @@ def compact_review(review: dict) -> dict:
                 }
                 for item in values[:5]
             ]
+        elif section == "affected_actions":
+            previews = [item[:170] for item in values[:5]]
         else:
             previews = [preview(item) for item in values[:3]]
         result[section] = {
             "count": len(values),
             "examples": previews,
             "omitted": len(values) - len(previews),
-        }
-    if "affected_actions" in review:
-        ids = review["affected_actions"]
-        result["affected_actions"] = {
-            "count": len(ids),
-            "examples": [i[:170] for i in ids[:5]],
-            "omitted": max(0, len(ids) - 5),
         }
     if inventory := review.get("rule_deletions"):
         rows = inventory["rows"]
@@ -331,8 +334,7 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
         observation.active = True
         result = _validate_prepared(prepared, **options)
         observation.active = False
-        after.update(describe_sources(prepared, root, observation))
-        observation.finish(after, root)
+        observation.finish(after, prepared)
         after["diagnostics"] = diagnostics(result, root)
         timer.result = result
         current_passed = result.is_successful
@@ -353,8 +355,7 @@ def review_current(payload: dict, observation: Observation) -> ValidationResult:
             options if current_passed and not after["source_reasons"] else None,
         )
         observation.reasons.update(after["source_reasons"])
-        after.update(describe_sources(prepared, root, observation))
-        observation.finish(after, root, set(before["reads"]))
+        observation.finish(after, prepared, set(before["reads"]))
         timer.stage = "comparison"
         timer.focus("loaded comparison")
         report = compare(before, after, commit)

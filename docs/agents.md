@@ -101,7 +101,9 @@ separation does not sandbox side effects. Use only a revision you trust.
 Full review reads route locks without updating them, even with `--fast`.
 Follow `change_review.open_reasons` to removed and changed rules, checks and
 loaded registrations in `changes`. Inspect `unsupported`, `source_locations`, `read_edits`
-and `new_diagnostics` for uncertainty beyond the loaded comparison.
+and `new_diagnostics` for uncertainty beyond the loaded comparison. Locations
+marked `(base)` refer to the historical file. Regular JSON lists every changed
+read file.
 
 Read `rule_deletions.rows` for missed, untested, interrupted and unresolved
 trials. A detected deletion names the first failing current check. It cannot

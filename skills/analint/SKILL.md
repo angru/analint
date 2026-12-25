@@ -157,7 +157,9 @@ completed evidence and pending work; rerun against the same base with a larger
 INCONCLUSIVE unless a failure already takes precedence.
 Full review executes trusted historical Python in a separate process; process
 separation does not sandbox side effects. Follow `change_review.open_reasons`
-to `changes`, `unsupported`, `source_locations`, `read_edits` and `new_diagnostics`. Inspect
+to `changes`, `unsupported`, `source_locations`, `read_edits` and `new_diagnostics`. Locations
+marked `(base)` refer to the historical file. Regular JSON lists every changed
+read file. Inspect
 `rule_deletions.rows` for missed, untested, interrupted and unresolved trials.
 Detection identifies the first failing current check. It cannot establish that
 the check distinguishes the previous value or authorizes a weakening. Test
